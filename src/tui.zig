@@ -12180,7 +12180,9 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
 
     const text = self.file_ed.text();
     const total = filerange.lineCount(text);
-    const cursor_line = fileview.clampLine(text, self.file_ed.cursorLine());
+    // `Editor.cursorLine()` is 0-based (it was written as a row index for the
+    // old viewer); the gutter and the Ln counter are 1-based.
+    const cursor_line = fileview.clampLine(text, self.file_ed.cursorLine() + 1);
     const sel = self.fileEditorSelection();
     const status_bg = theme.brand_faint.fg;
 

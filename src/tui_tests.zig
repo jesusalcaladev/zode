@@ -2040,16 +2040,19 @@ test "file editor: the review surface shows a gutter, a change mark and the mode
     var found_number = false;
     var found_mark = false;
     var found_hint = false;
+    var found_ln = false;
     var r: u16 = 0;
     while (r < s.size.height) : (r += 1) {
         const row = rowText(s, r, &buf);
         if (std.mem.indexOf(u8, row, "1") != null and std.mem.indexOf(u8, row, "xalpha") != null) found_number = true;
         if (std.mem.indexOf(u8, row, "+xalpha") != null or std.mem.indexOf(u8, row, "+") != null) found_mark = true;
         if (std.mem.indexOf(u8, row, "Ctrl+Enter") != null) found_hint = true;
+        if (std.mem.indexOf(u8, row, "Ln 1/3") != null) found_ln = true;
     }
     try std.testing.expect(found_number);
     try std.testing.expect(found_mark);
     try std.testing.expect(found_hint);
+    try std.testing.expect(found_ln);
 
     _ = m.fileEditorHandleKey(.{ .codepoint = 'r', .mods = .{ .ctrl = true } });
     s = try drawTest(&m, a, 100, 24);

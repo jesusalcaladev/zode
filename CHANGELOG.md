@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Features
 
-- polish review editor caption and add review/board design scenes (tui) [`871e443d`](https://github.com/jesusalcaladev/zode/commit/871e443d)
+- polish review editor caption and add review/board design scenes (tui) [`6f25be71`](https://github.com/jesusalcaladev/zode/commit/6f25be71)
+
+### Bug Fixes
+
+- show 1-based cursor line in the review editor and align the review scene selection (tui) [`80d91090`](https://github.com/jesusalcaladev/zode/commit/80d91090)
 
 ## [0.3.0-beta.3] - 2026-11-27
 
