@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · bash · diff · review · board · ask · perm ·
+/// Scenes: welcome · turn · tools · compact · bash · diff · review · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
 const vaxis = @import("vaxis");
@@ -87,6 +87,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "turn", .fill = sceneTurn },
         .{ .name = "reasoning", .fill = sceneReasoning },
         .{ .name = "tools", .fill = sceneTools },
+        .{ .name = "compact", .fill = sceneCompact },
         .{ .name = "running", .fill = sceneRunning },
         .{ .name = "bash", .fill = sceneBash },
         .{ .name = "diff", .fill = sceneDiff },
@@ -368,6 +369,25 @@ fn sceneDiff(m: *tui.Model) void {
     _ = m.pushDiffLang(before, after, "zig", "");
     m.pushToolDone("Edit", "Edit  src/lib/theme.zig", 7, "x", null);
     m.pushInfoFmt("{d} tool results elided", .{3});
+}
+
+/// The default Claude-Code-like transcript: a compact two-line timeline per
+/// tool, real durations, heavy diffs folded away, and the answer on top.
+fn sceneCompact(m: *tui.Model) void {
+    m.quiet_output = true;
+    m.tool_lines_visible = true;
+    m.pushHeader(.idle);
+    m.pushKind(.user, "run the tests and tell me what changed");
+    m.pushToolStart("Bash", "zig build test");
+    m.toolRunEnd();
+    m.pushToolDone("Bash", "exit 0 · stdout 3 lines", 12400, "full output", true);
+    m.pushToolStart("Read", "src/lib/mentions.zig");
+    m.toolRunEnd();
+    m.pushToolDone("Read", "Read 104 lines", 9, "1|const std\n2|fn main()", null);
+    m.pushKindEx(.diff, "@@ -1 +1 @@\n-old\n+new", true);
+    m.streamStart();
+    m.streamDelta("All 2244 tests pass. The only change is the range mention in `mentions.zig`.\n");
+    m.streamEnd();
 }
 
 /// The full-surface code review view: gutter, syntax colours, a real change

@@ -4354,7 +4354,7 @@ test "a running tool clock appears only in the activity strip" {
     const s2 = try drawTest(&m, arena_state.allocator(), 92, 26);
     const all2 = allText(s2);
     try std.testing.expect(std.mem.indexOf(u8, all2, "Running") == null);
-    try std.testing.expect(std.mem.indexOf(u8, all2, "30000ms") != null);
+    try std.testing.expect(std.mem.indexOf(u8, all2, "30.0s") != null);
 }
 
 test "the strip names the phase: thinking, streaming or running a tool" {
@@ -8114,6 +8114,7 @@ test "quiet output: execution chatter is hidden, the answer and explicit command
     var m = Model.init(std.testing.allocator);
     defer m.deinit();
     m.quiet_output = true;
+    m.tool_lines_visible = false; // clean mode: no timeline at all
 
     m.pushKindEx(.tool_run, "*read*(src/tui.zig)", true);
     m.pushToolDone("read", "Read 100 lines", 3, "1|const std\n2|fn main()", null);
@@ -8127,11 +8128,52 @@ test "quiet output: execution chatter is hidden, the answer and explicit command
     try std.testing.expect(findRow(s, "the answer is here") != null);
 
     // Ctrl+R is an explicit request: it reveals the full result.
-    try std.testing.expect(m.toggleLastTool());
+    const toggled = m.toggleLastTool();
+    try std.testing.expect(toggled);
     var arena2_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena2_state.deinit();
     const s2 = try drawTest(&m, arena2_state.allocator(), 100, 30);
     try std.testing.expect(findRow(s2, "const std") != null);
+}
+
+test "compact output: the tool timeline stays visible, heavy output stays folded" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.quiet_output = true;
+    m.tool_lines_visible = true;
+
+    m.pushToolStart("bash", "zig build test");
+    m.pushToolDone("bash", "exit 0 · stdout 2 lines", 12400, "full output", true);
+    m.pushKindEx(.diff, "@@ -1 +1 @@\n-old\n+new", true);
+    m.pushKind(.assistant, "all green");
+
+    const s = try drawTest(&m, arena, 100, 30);
+    try std.testing.expect(findRow(s, "bash(zig build test)") != null);
+    try std.testing.expect(findRow(s, "exit 0 · stdout 2 lines") != null);
+    try std.testing.expect(findRow(s, "12.4s") != null);
+    try std.testing.expect(findRow(s, "all green") != null);
+    // The diff is real structured state, just not part of the default view.
+    try std.testing.expect(findRow(s, "-old") == null);
+}
+
+test "clean output: turning the tool lines off leaves only the answer" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.quiet_output = true;
+    m.tool_lines_visible = false;
+
+    m.pushToolStart("read", "src/tui.zig");
+    m.pushToolDone("read", "Read 100 lines", 3, "full", null);
+    m.pushKind(.assistant, "the answer is here");
+    const s = try drawTest(&m, arena, 100, 30);
+    try std.testing.expect(findRow(s, "read(src/tui.zig)") == null);
+    try std.testing.expect(findRow(s, "the answer is here") != null);
 }
 
 test "quiet output: ZODE_VERBOSE_OUTPUT=0 restores the tool transcript" {

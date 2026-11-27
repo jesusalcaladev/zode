@@ -7,6 +7,7 @@ const vxfw = vaxis.vxfw;
 const tui = @import("app").tui;
 const theme = @import("lib/theme.zig");
 const textcap = @import("lib/textcap.zig");
+const duration = @import("lib/duration.zig");
 const md = @import("lib/markdown.zig");
 const agent = @import("app").agent;
 const palette = @import("app").palette;
@@ -204,16 +205,17 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
             const ms = self.toolRunMillisLocked();
             var arg_buf: [96]u8 = undefined;
             const arg_shown = textcap.clipInto(tr.arg, 48, &arg_buf);
-            const secs = ms / 1000;
+            var dur_buf: [24]u8 = undefined;
+            const dur = duration.format(&dur_buf, ms);
             const line = if (ms == 0)
                 if (tr.arg.len == 0)
                     std.mem.print(&tool_buf, "*{s}* running", .{tr.name}) catch ""
                 else
                     std.mem.print(&tool_buf, "*{s}*({s}) running", .{ tr.name, arg_shown }) catch ""
             else if (tr.arg.len == 0)
-                std.mem.print(&tool_buf, "*{s}* running · {d}.{d}s", .{ tr.name, secs, (ms % 1000) / 100 }) catch ""
+                std.mem.print(&tool_buf, "*{s}* running · {s}", .{ tr.name, dur }) catch ""
             else
-                std.mem.print(&tool_buf, "*{s}*({s}) running · {d}.{d}s", .{ tr.name, arg_shown, secs, (ms % 1000) / 100 }) catch "";
+                std.mem.print(&tool_buf, "*{s}*({s}) running · {s}", .{ tr.name, arg_shown, dur }) catch "";
             // Copied here, while `tool_buf` is certainly alive and `tr.name` /
             // `tr.arg` cannot be freed under us: `toolRunEnd` frees them from
             // the worker thread as soon as it runs.

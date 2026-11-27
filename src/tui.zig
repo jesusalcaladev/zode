@@ -24,6 +24,7 @@ const hl = @import("lib/highlight.zig");
 const filerange = @import("lib/filerange.zig");
 const fileview = @import("lib/fileview.zig");
 const textcap = @import("lib/textcap.zig");
+const duration = @import("lib/duration.zig");
 const prompthistory = @import("lib/prompthistory.zig");
 const typecheck_mod = @import("lib/typecheck.zig");
 const sleepz = @import("lib/sleep.zig");
@@ -1896,6 +1897,10 @@ pub const Model = struct {
     /// state but folded out of the transcript until the user asks for it
     /// (Ctrl+R for the last tool result, /diff for diffs, alt+t for reasoning).
     quiet_output: bool = false,
+    /// Compact transcript: the two-line tool timeline stays visible (as in
+    /// Claude Code), while diffs, reasoning and full results stay folded.
+    /// `ZODE_VERBOSE_OUTPUT=clean` turns these lines off as well.
+    tool_lines_visible: bool = true,
 
     /// Permission dialog (fixed buffers, no churn between threads).
     perm_tool: [64]u8 = undefined,
@@ -2354,6 +2359,10 @@ pub const Model = struct {
         /// in full (Ctrl+R, /diff, alt+t still work) but folded out of the
         /// transcript while quiet output is on.
         quiet_hidden: bool = false,
+        /// Set by an explicit reveal (Ctrl+R): wins over the default folding
+        /// in clean/compact mode. A paragraph the user asked to see must get a
+        /// real height in BOTH the layout tree and the paint loop.
+        force_visible: bool = false,
         /// The text, or the COMPRESSED text when the paragraph is cold.
         ///
         /// See `is_cold`. A cold paragraph keeps its bytes as `zjsonl`
@@ -5025,10 +5034,19 @@ pub const Model = struct {
     pub fn paraVisible(self: *const Model, idx: usize) bool {
         if (idx >= self.paras.items.len) return false;
         const p = self.paras.items[idx];
-        // `quiet_hidden` is already a decision made at enqueue time: an
-        // explicit `pushKindEx(..., true)` must stay folded even when the
-        // global quiet-output switch is off.
-        if (p.quiet_hidden) return false;
+        // An explicit reveal beats the default folding. Without this, Ctrl+R
+        // in clean mode swapped the text but the layout kept the row at zero
+        // height — a paragraph that was both "shown" and invisible.
+        if (!p.force_visible) {
+            // `quiet_hidden` is already a decision made at enqueue time: an
+            // explicit `pushKindEx(..., true)` must stay folded even when the
+            // global quiet-output switch is off.
+            if (p.quiet_hidden) return false;
+            // Compact mode keeps the timeline's two lines per tool visible.
+            // They are the map of what the agent did; the full result stays
+            // behind Ctrl+R. `clean` is the only mode that removes them.
+            if (!self.tool_lines_visible and (p.kind == .tool_run or p.kind == .tool_res)) return false;
+        }
         if (self.view_mode != .focus) return true;
         return switch (p.kind) {
             .tool_run, .tool_res, .diff => false,
@@ -6859,7 +6877,7 @@ pub const Model = struct {
         else
             std.fmt.allocPrint(self.allocator, "*{s}*({s})", .{ tool, display_arg }) catch return;
         defer self.allocator.free(line);
-        self.pushKindEx(.tool_run, line, self.quiet_output);
+        self.pushKindEx(.tool_run, line, self.quiet_output and !self.tool_lines_visible);
 
         // Registers the tool in progress for the "running" line. Own copies:
         // `arg` comes from a worker arena that is freed at the end of the turn.
@@ -7030,10 +7048,12 @@ pub const Model = struct {
         // the summary, append a Ctrl+R hint so the user knows the tool result
         // is condensed and can be expanded to the full transcript.
         const can_expand = result.len > 0 and !std.mem.eql(u8, result, summary);
+        var dur_buf: [24]u8 = undefined;
+        const dur = duration.format(&dur_buf, ms);
         const line = if (can_expand)
-            std.mem.print(&line_buf, "*{s}* · {d}ms · ^R^", .{ display_head, ms }) catch display_head
+            std.mem.print(&line_buf, "*{s}* · {s} · ^R^", .{ display_head, dur }) catch display_head
         else
-            std.mem.print(&line_buf, "*{s}* · {d}ms", .{ display_head, ms }) catch display_head;
+            std.mem.print(&line_buf, "*{s}* · {s}", .{ display_head, dur }) catch display_head;
 
         // Three copies: the paragraph's (pending), the summary and the full
         // result (for Ctrl+R). All gpa-owned.
@@ -7053,7 +7073,11 @@ pub const Model = struct {
         self.lock();
         defer self.unlock();
         if (self.last_tool) |*lt| lt.deinit(self.allocator);
-        self.pending.append(self.allocator, .{ .kind = .tool_res, .text = copy, .quiet_hidden = self.quiet_output }) catch {
+        self.pending.append(self.allocator, .{
+            .kind = .tool_res,
+            .text = copy,
+            .quiet_hidden = self.quiet_output and !self.tool_lines_visible,
+        }) catch {
             self.allocator.free(copy);
             self.allocator.free(full);
             self.allocator.free(sum);
@@ -7909,6 +7933,7 @@ pub const Model = struct {
         // output it was folded; revealing it here keeps Ctrl+R and /diff
         // working without polluting the default transcript.
         p.quiet_hidden = false;
+        p.force_visible = true;
         self.refreshViewHeights();
         // The word-level diff belongs to the WHOLE diff: a preview is a
         // summary and its highlights are noise, so expanding it turns them

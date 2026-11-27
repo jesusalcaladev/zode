@@ -2,6 +2,7 @@ const std = @import("std");
 const pluginstore_mod = @import("lib/pluginstore.zig");
 const posix = std.posix;
 const sleepz = @import("lib/sleep.zig");
+const duration = @import("lib/duration.zig");
 const vaxis = @import("vaxis");
 const env_mod = @import("lib/env.zig");
 const builtin = @import("builtin");
@@ -5327,11 +5328,12 @@ fn pushTurnSummary(m: *tui.Model) void {
         if (s.files.items.len == 0 and s.yolo_open.items.len == 0 and s.denied == 0) return;
         var quiet_buf: [192]u8 = undefined;
         const board_hint: []const u8 = if (s.files.items.len > 0) " · /file board" else "";
-        const compact = std.mem.print(&quiet_buf, "Turn: {d} file{s} changed · {d}.{d}s{s}", .{
+        var dur_buf: [24]u8 = undefined;
+        const dur = duration.format(&dur_buf, ms);
+        const compact = std.mem.print(&quiet_buf, "Turn: {d} file{s} changed · {s}{s}", .{
             s.files.items.len,
             if (s.files.items.len == 1) "" else "s",
-            ms / 1000,
-            (ms % 1000) / 100,
+            dur,
             board_hint,
         }) catch return;
         m.pushFeedback(compact);

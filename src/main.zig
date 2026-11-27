@@ -429,9 +429,22 @@ fn runTui(init: std.process.Init) !u8 {
     // context into a notification queue that is still alive at this point.
     defer agent.fireLifecycleHook(gpa, .SessionEnd, "tui");
     model.environ = init.environ_map;
-    // Clean transcript by default. `ZODE_VERBOSE_OUTPUT=1` restores the old
-    // tool-by-tool paragraphs and end-of-turn stats.
-    model.quiet_output = !agent.envTruthyIn(init.environ_map, "ZODE_VERBOSE_OUTPUT", false);
+    // Transcript presentation, three levels:
+    //   compact (default): two-line tool timeline, diffs/reasoning folded;
+    //   clean:              answer only (`ZODE_VERBOSE_OUTPUT=clean`);
+    //   verbose:            everything, including end-of-turn stats (`=1`).
+    const output_mode = init.environ_map.get("ZODE_VERBOSE_OUTPUT") orelse "compact";
+    if (std.ascii.eqlIgnoreCase(output_mode, "clean")) {
+        model.quiet_output = true;
+        model.tool_lines_visible = false;
+    } else if (std.ascii.eqlIgnoreCase(output_mode, "compact")) {
+        model.quiet_output = true;
+        model.tool_lines_visible = true;
+    } else {
+        const verbose = agent.envTruthyIn(init.environ_map, "ZODE_VERBOSE_OUTPUT", false);
+        model.quiet_output = !verbose;
+        model.tool_lines_visible = true;
+    }
     model.nerd_icons = lang_icons.nerdIconsEnabled(init.environ_map);
     agent.status_model_target = &model;
     // Scrubbed child env: bash/bg tools inherit only safe vars, never keys.
