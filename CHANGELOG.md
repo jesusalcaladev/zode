@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- polish review editor caption and add review/board design scenes (tui) [`871e443d`](https://github.com/jesusalcaladev/zode/commit/871e443d)
+
 ## [0.3.0-beta.3] - 2026-11-27
 
 ### Features

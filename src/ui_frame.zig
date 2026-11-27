@@ -22,8 +22,8 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · bash · diff · ask · perm · palette ·
-///         config · plan · long · all
+/// Scenes: welcome · turn · tools · bash · diff · review · board · ask · perm ·
+///         palette · config · plan · long · all
 const std = @import("std");
 const vaxis = @import("vaxis");
 const vxfw = vaxis.vxfw;
@@ -89,6 +89,8 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "running", .fill = sceneRunning },
         .{ .name = "bash", .fill = sceneBash },
         .{ .name = "diff", .fill = sceneDiff },
+        .{ .name = "review", .fill = sceneReview },
+        .{ .name = "board", .fill = sceneBoard },
         .{ .name = "bigwrite", .fill = sceneBigWrite },
         .{ .name = "ask", .fill = sceneAsk },
         .{ .name = "perm", .fill = scenePerm },
@@ -365,6 +367,41 @@ fn sceneDiff(m: *tui.Model) void {
     _ = m.pushDiffLang(before, after, "zig", "");
     m.pushToolDone("Edit", "Edit  src/lib/theme.zig", 7, "x", null);
     m.pushInfoFmt("{d} tool results elided", .{3});
+}
+
+/// The full-surface code review view: gutter, syntax colours, a real change
+/// marker and a Vim-style line selection staged for the prompt.
+fn sceneReview(m: *tui.Model) void {
+    m.pushHeader(.idle);
+    m.pushKind(.user, "review the parser and explain lines 4-8");
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(m.allocator);
+    for (1..26) |n| {
+        if (n == 4) body.appendSlice(m.allocator, "fn parseRange(text: []const u8) ?Range {\n") catch {} else
+            body.print(m.allocator, "const line_{d}: usize = {d}; // sample code\n", .{ n, n * 3 }) catch {};
+    }
+    m.file_ed.load(body.items) catch {};
+    m.file_ed_path = m.allocator.dupe(u8, "src/lib/filerange.zig") catch null;
+    m.file_ed_baseline = m.allocator.dupe(u8, body.items) catch null;
+    m.file_ed_active = true;
+    m.file_ed_visual = true;
+    m.file_ed_anchor = 0;
+    m.file_ed.cursor = 80;
+    m.file_ed_sel = .{ .first = 4, .last = 8 };
+    m.file_ed_added = 2;
+    m.file_ed_removed = 1;
+    m.fileEditorSetNotice("Selection L4-8 · Ctrl+Enter adds it to the prompt");
+}
+
+/// The file-intelligence board: one card per touched file, with real stats.
+fn sceneBoard(m: *tui.Model) void {
+    m.pushHeader(.idle);
+    m.pushKind(.user, "show me the files the agent touched");
+    m.recordFileIntel("src/tui.zig", null, 148, 32, false, .modified);
+    m.recordFileIntel("src/lib/mentions.zig", null, 61, 9, false, .modified);
+    m.recordFileIntel("src/lib/filerange.zig", null, 95, 0, true, .created);
+    m.recordFileIntel("docs/commands.md", null, 22, 3, false, .modified);
+    _ = m.openFileBoard();
 }
 
 /// A `write` of a 600-line file: the diff does not fit, so it collapses into

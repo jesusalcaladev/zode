@@ -11999,15 +11999,22 @@ fn paintEditorColumn(
     const select_bg = theme.brand_faint.fg;
     const change_bg = theme.diff_add_line_bg.bg;
 
+    var start_y = y;
+    var body_rows = rows;
     if (label) |name| {
+        // The caption owns its own row; painting the body over it would hide
+        // the one line that says what the view means.
+        p.fillRange(x, x + width, y, " ", .{ .bg = theme.brand_faint.fg });
         _ = p.putClipped(x + 1, y, name, width -| 2, theme.code_lang);
+        start_y = y + 1;
+        body_rows = rows -| 1;
     }
 
     var state = hl.State{};
     var i: usize = 0;
-    while (i < rows) : (i += 1) {
+    while (i < body_rows) : (i += 1) {
         const ln = win.first + i;
-        const row = y + @as(u16, @intCast(i));
+        const row = start_y + @as(u16, @intCast(i));
         if (row >= p.height) break;
         const line = filerange.lineAt(text, ln);
         const changed = ln - 1 < marks.len and marks[ln - 1] == .changed;
