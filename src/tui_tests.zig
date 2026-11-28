@@ -2064,6 +2064,32 @@ test "file editor: the review surface shows a gutter, a change mark and the mode
     try std.testing.expect(found_diff);
 }
 
+test "file editor: split view shows both the opened file and the current buffer" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+    try m.file_ed.load("old line\ncurrent line\n");
+    m.file_ed_baseline = try arena.dupe(u8, "old line\nother line\n");
+    m.file_ed_active = true;
+    m.file_ed_pane = .split;
+    const s = try drawTest(&m, arena, 110, 30);
+    var buf: [256]u8 = undefined;
+    var found_opened = false;
+    var found_current = false;
+    var found_body = false;
+    for (0..s.size.height) |r| {
+        const row = rowText(s, @intCast(r), &buf);
+        if (std.mem.indexOf(u8, row, "OPENED") != null) found_opened = true;
+        if (std.mem.indexOf(u8, row, "CURRENT") != null) found_current = true;
+        if (std.mem.indexOf(u8, row, "current line") != null) found_body = true;
+    }
+    try std.testing.expect(found_opened);
+    try std.testing.expect(found_current);
+    try std.testing.expect(found_body);
+}
+
 test "file board: touched files become cards with real stats and open in the editor" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -3383,6 +3409,17 @@ test "search: an invalid regex says so instead of silently finding nothing" {
         }
     }
     try std.testing.expect(found);
+}
+
+test "help: the output-mode and file-board keys are discoverable" {
+    var has_cycle = false;
+    var has_board = false;
+    for (commands_mod.shortcuts) |s| {
+        if (std.mem.eql(u8, s.key, "ctrl+y")) has_cycle = true;
+        if (std.mem.eql(u8, s.key, "ctrl+b")) has_board = true;
+    }
+    try std.testing.expect(has_cycle);
+    try std.testing.expect(has_board);
 }
 
 test "toast: a clipped UTF-8 notification never paints a broken grapheme" {

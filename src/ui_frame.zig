@@ -405,6 +405,7 @@ fn sceneErrors(m: *tui.Model) void {
     m.toolRunEnd();
     m.pushToolDone("Bash", "exit 1 · stderr 1 line", 840, "error: 401 Unauthorized", false);
     m.pushError("Provider key rejected (401). Check ZODE_API_KEY and retry.");
+    m.pushNotifTone("Provider key rejected · check ZODE_API_KEY", .err);
     m.streamStart();
     m.streamDelta("The key was rejected; the request never reached the model.\n");
     m.streamEnd();
