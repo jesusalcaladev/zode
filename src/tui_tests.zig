@@ -8221,6 +8221,29 @@ test "tool summary: the failure marker comes from the structured verdict" {
     try std.testing.expect(std.mem.indexOf(u8, bad_text, "✗ custom wording") != null);
 }
 
+test "shell output: a !cmd shows its command, duration and full output" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.pushShellTranscript("echo line-one && echo line-two", "line-one\nline-two\n", 12400);
+
+    const s = try drawTest(&m, arena_state.allocator(), 100, 24);
+    var buf: [256]u8 = undefined;
+    var found_cmd = false;
+    var found_dur = false;
+    var found_out = false;
+    for (0..s.size.height) |r| {
+        const row = rowText(s, @intCast(r), &buf);
+        if (std.mem.indexOf(u8, row, "$ echo line-one") != null) found_cmd = true;
+        if (std.mem.indexOf(u8, row, "12.4s") != null) found_dur = true;
+        if (std.mem.indexOf(u8, row, "line-two") != null) found_out = true;
+    }
+    try std.testing.expect(found_cmd);
+    try std.testing.expect(found_dur);
+    try std.testing.expect(found_out);
+}
+
 test "clean output still shows failed tools: a failure is not execution noise" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

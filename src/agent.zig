@@ -8402,8 +8402,10 @@ pub fn shellOutputArrived(m: *tui.Model, so: tui.ShellOut) void {
         clipped;
 
     // Always VISIBLE, not a collapsed tool result: the user ran this to see it,
-    // and Ctrl+R to expand what they just asked for would be perverse.
-    m.pushInfoFmt("$ {s}\n{s}", .{ so.cmd, so.text });
+    // and Ctrl+R to expand what they just asked for would be perverse. The
+    // header uses the same compact language as the tool timeline, and the
+    // output keeps every line (no 140-column summary clipping).
+    m.pushShellTranscript(so.cmd, so.text, so.ms);
     const s = ensureSession(m, m.allocator);
     s.append(.user, text) catch {};
     s.flush();

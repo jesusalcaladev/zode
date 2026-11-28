@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - expose Ctrl+Y/Ctrl+B in help and cover the editor split view (tui) [`2d647bf8`](https://github.com/jesusalcaladev/zode/commit/2d647bf8)
 - use one readable duration format in the activity strip (tui) [`e9e2a18c`](https://github.com/jesusalcaladev/zode/commit/e9e2a18c)
 - open the file board directly from the review editor (tui) [`fde578a2`](https://github.com/jesusalcaladev/zode/commit/fde578a2)
-- show real change totals in the file board footer (tui) [`d065381c`](https://github.com/jesusalcaladev/zode/commit/d065381c)
+- show real change totals in the file board footer (tui) [`15fce500`](https://github.com/jesusalcaladev/zode/commit/15fce500)
+- **BREAKING CHANGE:** give !cmd output the same compact header and duration as tools (tui) [`598b0e1f`](https://github.com/jesusalcaladev/zode/commit/598b0e1f)
 
 ### Bug Fixes
 

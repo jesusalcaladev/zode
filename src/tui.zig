@@ -6749,6 +6749,16 @@ pub const Model = struct {
     }
 
 
+    /// The visible half of a `!` command: one compact header with the real
+    /// duration, then the FULL output. Kept here (not in the session writer) so
+    /// presentation can be tested without creating a session.
+    pub fn pushShellTranscript(self: *Model, cmd: []const u8, text: []const u8, ms: u64) void {
+        var dur_buf: [24]u8 = undefined;
+        const dur = duration.format(&dur_buf, ms);
+        self.pushInfoFmt("*$ {s}* · {s}", .{ cmd, dur });
+        if (text.len > 0) self.pushInfo(text);
+    }
+
     /// From the worker: hand the result of a `!` command over. Takes OWNERSHIP of
     /// both strings (they are freed here on failure and in `deinit` otherwise).
     pub fn pushShellOut(self: *Model, cmd: []u8, text: []u8, ms: u64) void {
