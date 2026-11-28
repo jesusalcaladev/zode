@@ -890,9 +890,10 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 // to open the review editor. This runs AFTER the rail and the
                 // composer caret so those keep their own click targets, and
                 // BEFORE text selection so a click does not swallow the link.
-                if (self.fileLinkAt(m)) |path| {
-                    if (self.openFileEditor(path)) {
-                        self.pushInfoFmt("file: opened {s} from the transcript", .{path});
+                if (self.fileLinkTarget(m)) |target| {
+                    if (self.openFileEditor(target.path)) {
+                        if (target.spec) |spec| self.fileEditorGotoSpec(spec);
+                        self.pushInfoFmt("file: opened {s} from the transcript", .{target.path});
                         ctx.redraw = true;
                         return;
                     }

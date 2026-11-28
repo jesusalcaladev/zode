@@ -824,6 +824,29 @@ fn isPathTokenChar(c: u8) bool {
     };
 }
 
+/// Decimal digits into a caller-owned buffer, in place. No temporary slice
+/// ever escapes, which keeps the goto field clear of memaudit's stack-buffer
+/// rule without giving up formatting.
+fn appendDecimal(buf: []u8, at: *usize, value: usize) void {
+    var tmp: [24]u8 = undefined;
+    var k: usize = 0;
+    var v = value;
+    while (v > 0) : (v /= 10) {
+        tmp[k] = @intCast('0' + (v % 10));
+        k += 1;
+    }
+    if (k == 0) {
+        tmp[0] = '0';
+        k = 1;
+    }
+    while (k > 0) {
+        k -= 1;
+        if (at.* >= buf.len) return;
+        buf[at.*] = tmp[k];
+        at.* += 1;
+    }
+}
+
 pub fn detectLinks(pa: std.mem.Allocator, text: []const u8) []const LinkSpan {
     var out: std.ArrayList(LinkSpan) = .empty;
     var i: usize = 0;
@@ -3600,6 +3623,27 @@ pub const Model = struct {
         self.file_ed_sel = null;
         self.file_ed.cursor = @min(start, self.file_ed.text().len);
         self.fileEditorAfterEdit();
+    }
+
+    /// Programmatic form of `Ctrl+G`, used by clickable `path:line` links.
+    /// Writes digits straight into the model-owned field: no stack buffer is
+    /// ever handed to a function that stores its slice (memaudit's rule).
+    pub fn fileEditorGotoSpec(self: *Model, spec: filerange.Spec) void {
+        var n: usize = 0;
+        switch (spec) {
+            .line => |line| appendDecimal(&self.file_ed_goto, &n, line),
+            .range => |r| {
+                appendDecimal(&self.file_ed_goto, &n, r.first);
+                if (n < self.file_ed_goto.len) {
+                    self.file_ed_goto[n] = '-';
+                    n += 1;
+                }
+                appendDecimal(&self.file_ed_goto, &n, r.last);
+            },
+        }
+        if (n == 0) return;
+        self.file_ed_goto_len = n;
+        self.fileEditorApplyGoto();
     }
 
     fn fileEditorApplyGoto(self: *Model) void {
@@ -8816,6 +8860,29 @@ pub const Model = struct {
             .row = @min(@as(u16, @intCast(mouse.row)), self.selectable_rows - 1),
             .col = @min(@as(u16, @intCast(mouse.col)), self.selectable_width - 1),
         };
+    }
+
+    pub const LinkTarget = struct {
+        path: []const u8,
+        spec: ?filerange.Spec = null,
+    };
+
+    /// `file:src/a.zig:40-120` is a link to a RANGE, not a file literally
+    /// named `a.zig:40-120`. Splitting it here is what makes a click on a
+    /// compiler error jump to the offending lines instead of failing to open.
+    pub fn fileLinkTarget(self: *const Model, mouse: vaxis.Mouse) ?LinkTarget {
+        const raw = self.fileLinkAt(mouse) orelse return null;
+        if (std.mem.lastIndexOfScalar(u8, raw, ':')) |colon| {
+            if (filerange.parse(raw[colon + 1 ..])) |spec| {
+                const path = raw[0..colon];
+                if (std.mem.indexOfScalar(u8, path, '/') != null or
+                    std.mem.indexOfScalar(u8, path, '.') != null)
+                {
+                    return .{ .path = path, .spec = spec };
+                }
+            }
+        }
+        return .{ .path = raw };
     }
 
     /// A click on a `file:` cell resolves to a real path. Only the painted

@@ -2128,6 +2128,45 @@ test "a painted file link resolves to the full path for click-to-open" {
     try std.testing.expectEqualStrings("/tmp/zode-click-card.zig", m.fileLinkAt(target.?).?);
 }
 
+test "a path:range link selects that range when the file opens" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const path = "/tmp/zode-link-range.txt";
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "l1\nl2\nl3\nl4\n" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    m.pushInfo("see " ++ path ++ ":2-3 for the bug");
+    const s = try drawTest(&m, a, 110, 30);
+    try m.snapshotSelectableHistory(s, 30);
+
+    var mouse: ?vaxis.Mouse = null;
+    for (0..m.selectable_rows) |row| {
+        const base = row * (@as(usize, m.selectable_width) + 1);
+        for (0..m.selectable_width) |col| {
+            if (m.link_map.items[base + col] != null) {
+                mouse = .{ .col = @intCast(col), .row = @intCast(row), .button = .left, .type = .press, .mods = .{} };
+                break;
+            }
+        }
+        if (mouse != null) break;
+    }
+    const link = m.fileLinkTarget(mouse.?).?;
+    try std.testing.expectEqualStrings(path, link.path);
+    try std.testing.expectEqual(@as(usize, 2), link.spec.?.asRange().first);
+    try std.testing.expectEqual(@as(usize, 3), link.spec.?.asRange().last);
+
+    try std.testing.expect(m.openFileEditor(link.path));
+    m.fileEditorGotoSpec(link.spec.?);
+    const sel = m.fileEditorSelection().?;
+    try std.testing.expectEqual(@as(usize, 2), sel.first);
+    try std.testing.expectEqual(@as(usize, 3), sel.last);
+}
+
 test "footer: vim mode and register are rendered as one short dim segment" {
     var m = Model.init(std.testing.allocator);
     defer m.deinit();
