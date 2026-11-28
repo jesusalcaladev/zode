@@ -3876,7 +3876,8 @@ pub const Model = struct {
     pub fn openFileBoard(self: *Model) bool {
         if (self.file_intel_len == 0) return false;
         if (self.file_ed_active) self.closeFileEditor();
-        self.file_board_sel = @min(self.file_board_sel, self.file_intel_len - 1);
+        // The review queue opens on the most recent file, like `/file show`.
+        self.file_board_sel = self.file_intel_len - 1;
         self.file_board_active = true;
         self.requestRedraw();
         return true;
@@ -3910,6 +3911,16 @@ pub const Model = struct {
         }
         if (key.matches(vaxis.Key.down, .{}) or (!key.mods.ctrl and key.codepoint == 'j')) {
             self.fileBoardMove(1);
+            return true;
+        }
+        if (key.matches(vaxis.Key.home, .{}) or (!key.mods.ctrl and key.codepoint == 'g')) {
+            self.file_board_sel = 0;
+            self.requestRedraw();
+            return true;
+        }
+        if (key.matches(vaxis.Key.end, .{}) or (!key.mods.ctrl and key.codepoint == 'G')) {
+            self.file_board_sel = self.file_intel_len -| 1;
+            self.requestRedraw();
             return true;
         }
         if (key.matches(vaxis.Key.enter, .{})) {
@@ -12297,7 +12308,7 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
     var head_buf: [64]u8 = undefined;
     const head = std.mem.print(&head_buf, "{d} file{s} touched", .{ n, if (n == 1) "" else "s" }) catch "";
     _ = p.putClipped(width -| (@as(u16, @intCast(head.len)) + 1), 0, head, width, theme.ink2);
-    _ = p.putClipped(1, 1, "↑↓ select · Enter open in editor · Ctrl+D jump to diff · Esc close", width -| 2, theme.key_hint);
+    _ = p.putClipped(1, 1, "↑↓/j k select · g/G first/last · Enter open in editor · Ctrl+D jump to diff · Esc close", width -| 2, theme.key_hint);
 
     var max_change: usize = 1;
     for (self.file_intel[0..n]) |e| max_change = @max(max_change, e.added + e.removed);

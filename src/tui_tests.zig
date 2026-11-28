@@ -2064,6 +2064,26 @@ test "file editor: the review surface shows a gutter, a change mark and the mode
     try std.testing.expect(found_diff);
 }
 
+test "file board: g and G jump to the first and last card" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+    m.recordFileIntel("src/a.zig", null, 1, 0, false, .modified);
+    m.recordFileIntel("src/b.zig", null, 1, 0, false, .modified);
+    m.recordFileIntel("src/c.zig", null, 1, 0, false, .modified);
+    try std.testing.expect(m.openFileBoard());
+    try std.testing.expectEqual(@as(usize, 2), m.file_board_sel);
+
+    _ = m.fileBoardHandleKey(.{ .codepoint = 'g' });
+    try std.testing.expectEqual(@as(usize, 0), m.file_board_sel);
+    _ = m.fileBoardHandleKey(.{ .codepoint = 'j' });
+    try std.testing.expectEqual(@as(usize, 1), m.file_board_sel);
+    _ = m.fileBoardHandleKey(.{ .codepoint = 'G' });
+    try std.testing.expectEqual(@as(usize, 2), m.file_board_sel);
+}
+
 test "file board: a created file keeps its operation word on net cards" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
