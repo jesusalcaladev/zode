@@ -212,8 +212,9 @@ Set the transcript presentation without leaving the keyboard: `/output compact`,
 
 Full-surface card board of every file touched by the agent in this session,
 with real `+added / −removed` stats, a relative magnitude bar and a clickable
-path. `↑↓` select, `Enter` open in the editor, `Ctrl+D` jump to the diff, `Esc`
-close. `Ctrl+B` opens it from anywhere (also from inside a running session).
+path. `↑↓`/`j k` select, `g/G` jump to the ends, `Enter` open in the editor,
+`Ctrl+Enter` stage `@path` in the prompt, `Ctrl+D` jump to the diff, `Esc` close.
+`Ctrl+B` opens it from anywhere (also from inside a running session).
 
 ### `/glob <pattern>`
 

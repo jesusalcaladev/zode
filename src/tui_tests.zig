@@ -2135,6 +2135,16 @@ test "file editor: the review surface shows a gutter, a change mark and the mode
     try std.testing.expect(found_diff);
 }
 
+test "file board: Ctrl+Enter stages the focused file as a prompt mention" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.recordFileIntel("src/lib/filerange.zig", null, 3, 0, false, .modified);
+    try std.testing.expect(m.openFileBoard());
+    _ = m.fileBoardHandleKey(.{ .codepoint = vaxis.Key.enter, .mods = .{ .ctrl = true } });
+    try std.testing.expect(!m.file_board_active);
+    try std.testing.expect(std.mem.indexOf(u8, m.ed.text(), "@src/lib/filerange.zig ") != null);
+}
+
 test "file board: g and G jump to the first and last card" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

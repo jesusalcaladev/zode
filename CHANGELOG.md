@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fast navigation in the file board and focus the newest file (tui) [`9eede4ca`](https://github.com/jesusalcaladev/zode/commit/9eede4ca)
 - g/G navigation in the diff viewer too (tui) [`25d7dec6`](https://github.com/jesusalcaladev/zode/commit/25d7dec6)
 - literal in-file search with highlights and n/N navigation (tui) [`d4ba0f15`](https://github.com/jesusalcaladev/zode/commit/d4ba0f15)
-- case-insensitive in-file search with Ctrl+I (tui) [`be5e748c`](https://github.com/jesusalcaladev/zode/commit/be5e748c)
+- case-insensitive in-file search with Ctrl+I (tui) [`b27651b1`](https://github.com/jesusalcaladev/zode/commit/b27651b1)
+- stage a file mention from the board with Ctrl+Enter (tui) [`36e90a3a`](https://github.com/jesusalcaladev/zode/commit/36e90a3a)
 
 ### Bug Fixes
 

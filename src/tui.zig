@@ -4064,6 +4064,14 @@ pub const Model = struct {
             _ = self.showFileIntelFocus(idx, true);
             return true;
         }
+        if (key.matches(vaxis.Key.enter, .{ .ctrl = true })) {
+            const e = &self.file_intel[self.file_board_sel];
+            var buf: [filesview.path_max + 4]u8 = undefined;
+            const msg = std.mem.print(&buf, "@{s} ", .{e.pathOf()}) catch return true;
+            self.closeFileBoard();
+            insertIntoInput(self, msg);
+            return true;
+        }
         // Any other key closes the board instead of leaking into the composer.
         return true;
     }
@@ -12458,7 +12466,7 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
     var head_buf: [64]u8 = undefined;
     const head = std.mem.print(&head_buf, "{d} file{s} touched", .{ n, if (n == 1) "" else "s" }) catch "";
     _ = p.putClipped(width -| (@as(u16, @intCast(head.len)) + 1), 0, head, width, theme.ink2);
-    _ = p.putClipped(1, 1, "↑↓/j k select · g/G first/last · Enter open in editor · Ctrl+D jump to diff · Esc close", width -| 2, theme.key_hint);
+    _ = p.putClipped(1, 1, "↑↓/j k select · g/G ends · Enter open · Ctrl+Enter mention in prompt · Ctrl+D diff · Esc close", width -| 2, theme.key_hint);
 
     var max_change: usize = 1;
     for (self.file_intel[0..n]) |e| max_change = @max(max_change, e.added + e.removed);
