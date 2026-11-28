@@ -214,6 +214,14 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 try self.armTick(ctx);
                 return;
             }
+            // Ctrl+Y: cycle transcript output (compact → clean → verbose).
+            // Everything stays in the session; only the presentation changes.
+            if (key.matches('y', .{ .ctrl = true })) {
+                _ = self.cycleOutputMode();
+                ctx.redraw = true;
+                try self.armTick(ctx);
+                return;
+            }
             // Ctrl+L: clear the view.
             if (key.matches('l', .{ .ctrl = true })) {
                 self.clearHistory();

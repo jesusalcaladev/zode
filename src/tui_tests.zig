@@ -8159,6 +8159,39 @@ test "compact output: the tool timeline stays visible, heavy output stays folded
     try std.testing.expect(findRow(s, "-old") == null);
 }
 
+test "Ctrl+Y cycles compact → clean → verbose with the same structured history" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.setOutputMode(.compact);
+
+    m.pushToolStart("read", "src/tui.zig");
+    m.pushToolDone("read", "Read 100 lines", 3, "full result", null);
+    m.pushKindEx(.diff, "@@ -1 +1 @@\n-old\n+new", true);
+    m.pushKind(.assistant, "the answer");
+
+    {
+        const s = try drawTest(&m, arena, 100, 30);
+        try std.testing.expect(findRow(s, "Read 100 lines") != null);
+        try std.testing.expect(findRow(s, "-old") == null);
+    }
+    try std.testing.expect(m.cycleOutputMode() == .clean);
+    {
+        const s = try drawTest(&m, arena, 100, 30);
+        try std.testing.expect(findRow(s, "Read 100 lines") == null);
+        try std.testing.expect(findRow(s, "the answer") != null);
+    }
+    try std.testing.expect(m.cycleOutputMode() == .verbose);
+    {
+        const s = try drawTest(&m, arena, 100, 30);
+        try std.testing.expect(findRow(s, "Read 100 lines") != null);
+        try std.testing.expect(findRow(s, "-old") != null);
+    }
+    try std.testing.expect(m.cycleOutputMode() == .compact);
+}
+
 test "parallel timeline: every call in a wave keeps its own line and duration" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

@@ -5054,6 +5054,49 @@ pub const Model = struct {
         };
     }
 
+    pub const OutputMode = enum { compact, clean, verbose };
+
+    pub fn outputMode(self: *const Model) OutputMode {
+        if (!self.quiet_output) return .verbose;
+        return if (self.tool_lines_visible) .compact else .clean;
+    }
+
+    /// Presentation-only switch, no session/model state changes. The folded
+    /// bytes are already in `paras`; this decides which of them get a row.
+    pub fn setOutputMode(self: *Model, mode: OutputMode) void {
+        self.quiet_output = mode != .verbose;
+        self.tool_lines_visible = mode != .clean;
+        self.lock();
+        for (self.paras.items) |*p| {
+            p.quiet_hidden = switch (mode) {
+                .verbose => false,
+                .compact => p.kind == .diff or p.reasoning,
+                .clean => p.kind == .diff or p.kind == .tool_run or p.kind == .tool_res or p.reasoning,
+            };
+            p.force_visible = false;
+        }
+        self.unlock();
+        self.refreshViewHeights();
+    }
+
+    pub fn cycleOutputMode(self: *Model) OutputMode {
+        const next: OutputMode = switch (self.outputMode()) {
+            .compact => .clean,
+            .clean => .verbose,
+            .verbose => .compact,
+        };
+        self.setOutputMode(next);
+        const label: []const u8 = switch (next) {
+            .compact => "compact · tool timeline, heavy output folded",
+            .clean => "clean · answer only",
+            .verbose => "verbose · everything in the transcript",
+        };
+        var buf: [96]u8 = undefined;
+        const msg = std.mem.print(&buf, "Output: {s}", .{label}) catch "Output changed";
+        self.pushNotification(msg);
+        return next;
+    }
+
     /// Recomputes all paragraph heights after the view mode changed. Hidden
     /// paragraphs get height 0 so both the scroll bar and the anchor derive
     /// from the same compact layout.
