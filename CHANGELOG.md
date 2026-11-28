@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - cycle transcript output modes at runtime with Ctrl+Y (tui) [`24ab3218`](https://github.com/jesusalcaladev/zode/commit/24ab3218)
 - show the active output mode in the footer (tui) [`0eca29f6`](https://github.com/jesusalcaladev/zode/commit/0eca29f6)
 - structured tones for notification toasts (tui) [`96b83cc7`](https://github.com/jesusalcaladev/zode/commit/96b83cc7)
-- expose Ctrl+Y/Ctrl+B in help and cover the editor split view (tui) [`0e2a5888`](https://github.com/jesusalcaladev/zode/commit/0e2a5888)
+- expose Ctrl+Y/Ctrl+B in help and cover the editor split view (tui) [`2d647bf8`](https://github.com/jesusalcaladev/zode/commit/2d647bf8)
+- use one readable duration format in the activity strip (tui) [`57b1b416`](https://github.com/jesusalcaladev/zode/commit/57b1b416)
 
 ### Bug Fixes
 

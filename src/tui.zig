@@ -12527,26 +12527,29 @@ pub fn drawStateFooter(
     } else if (running_tool) {
         legend = "Running";
         const ms = self.toolRunMillis();
-        detail = std.mem.print(&detail_buf, "{s} · {d}.{d}s", .{
+        var d_buf: [24]u8 = undefined;
+        detail = std.mem.print(&detail_buf, "{s} · {s}", .{
             running_tool_name.?,
-            ms / 1000,
-            (ms % 1000) / 100,
+            duration.format(&d_buf, ms),
         }) catch "";
     } else if (act.streaming) {
         legend = "Streaming";
         const ms = self.busyMillis();
-        detail = std.mem.print(&detail_buf, "{d}.{d}s", .{ ms / 1000, (ms % 1000) / 100 }) catch "";
+        var d_buf: [24]u8 = undefined;
+        detail = duration.format(&d_buf, ms);
     } else if (act.busy) {
         legend = "Thinking";
         const ms = self.busyMillis();
+        var d_buf: [24]u8 = undefined;
         // A reasoning model used to be indistinguishable from a hung one: only
         // the clock moved. The atomic char count grows as deltas arrive, which
         // answers "is it alive?" without adding a row to the viewport.
         const reasoning = self.reason_live_chars.load(.seq_cst);
+        const dur = duration.format(&d_buf, ms);
         detail = if (reasoning > 0)
-            std.mem.print(&detail_buf, "{d}.{d}s · ◇ {d} chars", .{ ms / 1000, (ms % 1000) / 100, reasoning }) catch ""
+            std.mem.print(&detail_buf, "{s} · ◇ {d} chars", .{ dur, reasoning }) catch ""
         else
-            std.mem.print(&detail_buf, "{d}.{d}s", .{ ms / 1000, (ms % 1000) / 100 }) catch "";
+            dur;
     } else {
         // Idle: the agent's own last word, if it said one ("done", "ready").
         legend = self.status();

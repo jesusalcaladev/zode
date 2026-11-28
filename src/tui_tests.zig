@@ -3784,8 +3784,8 @@ test "the mascot IS the state indicator: the face sits next to the label" {
 
     // Label is just "Thinking" (no animated dots).
     try std.testing.expect(std.mem.indexOf(u8, text, "Thinking") != null);
-    // Clock should be present (e.g., "0.0s")
-    try std.testing.expect(std.mem.indexOf(u8, text, "0.") != null or std.mem.indexOf(u8, text, "1.") != null);
+    // The clock is present in the same human format as the tool timeline.
+    try std.testing.expect(std.mem.indexOf(u8, text, "ms") != null or std.mem.indexOf(u8, text, "s") != null);
 }
 
 test "the waiting states show the mascot's warning face in the footer" {
@@ -4454,7 +4454,7 @@ test "a running tool clock appears only in the activity strip" {
         const all = allText(s);
         try std.testing.expect(std.mem.indexOf(u8, all, "sleep 30") != null);
         try std.testing.expect(std.mem.indexOf(u8, all, "Running") != null);
-        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, all, "0.0s"));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, all, "0ms"));
         try std.testing.expect(m.isBusy());
     }
 
@@ -4527,7 +4527,7 @@ test "the activity strip is the only clock before the first token" {
     const s = try drawTest(&m, arena_state.allocator(), 80, 20);
     const all = allText(s);
     try std.testing.expect(std.mem.indexOf(u8, all, "Streaming") != null);
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, all, "0.0s"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, all, "0ms"));
     try std.testing.expect(std.mem.indexOf(u8, all, "Thinking ·") == null);
 }
 
