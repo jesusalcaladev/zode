@@ -2064,6 +2064,27 @@ test "file editor: the review surface shows a gutter, a change mark and the mode
     try std.testing.expect(found_diff);
 }
 
+test "file board: a created file keeps its operation word on net cards" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+    m.recordFileIntel("src/new.zig", null, 12, 0, true, .created);
+    try std.testing.expect(m.openFileBoard());
+    const s = try drawTest(&m, arena, 110, 30);
+    var buf: [256]u8 = undefined;
+    var found = false;
+    for (0..s.size.height) |r| {
+        const row = rowText(s, @intCast(r), &buf);
+        if (std.mem.indexOf(u8, row, "new.zig") != null) {
+            found = true;
+            try std.testing.expect(std.mem.indexOf(u8, row, "created") != null);
+        }
+    }
+    try std.testing.expect(found);
+}
+
 test "file editor: Ctrl+B hands off from the file to the review board" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

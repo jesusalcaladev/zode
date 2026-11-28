@@ -7323,12 +7323,14 @@ pub const Model = struct {
     }
 
     fn fileIntelOpWord(e: *const FileIntelEntry) []const u8 {
-        return if (e.is_net) "net" else switch (e.op) {
+        // A created/deleted file stays created/deleted even when the card is
+        // a net card: "net" describes modified files, not the operation.
+        return switch (e.op) {
             .created => "created",
             .deleted => "deleted",
             .renamed => "renamed",
             .restored => "restored",
-            else => "changed",
+            else => if (e.is_net) "net" else "changed",
         };
     }
 
@@ -7512,12 +7514,12 @@ pub const Model = struct {
             const chip = lang_icons.forPath(path, false);
             const base = filechange.pathParts(path).base;
             const has_label = chip.label.len > 0 and !std.mem.eql(u8, chip.label, base);
-            const op_word: []const u8 = if (is_net) "net" else switch (operation) {
+            const op_word: []const u8 = switch (operation) {
                 .created => "created",
                 .deleted => "deleted",
                 .renamed => "renamed",
                 .restored => "restored",
-                else => "changed",
+                else => if (is_net) "net" else "changed",
             };
             var path_buf: [200]u8 = undefined;
             const shown_path = filechange.shortenPathInto(&path_buf, path, 64);
