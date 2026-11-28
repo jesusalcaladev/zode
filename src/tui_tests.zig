@@ -8159,6 +8159,35 @@ test "compact output: the tool timeline stays visible, heavy output stays folded
     try std.testing.expect(findRow(s, "-old") == null);
 }
 
+test "parallel timeline: every call in a wave keeps its own line and duration" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.quiet_output = true;
+    m.tool_lines_visible = true;
+
+    m.pushKindEx(.tool_run, "*3 tools in parallel*", false);
+    m.pushToolStart("Grep", "filerange.zig");
+    m.pushToolDone("Grep", "3 matches", 42, "3 matches", null);
+    m.pushToolStart("Read", "mentions.zig");
+    m.pushToolDone("Read", "Read 104 lines", 1240, "1|const std", null);
+    m.pushToolStart("Grep", "fileview.zig");
+    m.pushToolDone("Grep", "7 matches", 56, "7 matches", null);
+    m.pushKind(.assistant, "range handling is centralized");
+
+    const s = try drawTest(&m, arena, 100, 30);
+    const h1 = findRow(s, "Grep(filerange.zig)").?;
+    const r1 = findRow(s, "3 matches").?;
+    const h2 = findRow(s, "Read(mentions.zig)").?;
+    const r2 = findRow(s, "Read 104 lines · 1.2s").?;
+    const h3 = findRow(s, "Grep(fileview.zig)").?;
+    // A result must sit between its own header and the next call's header.
+    try std.testing.expect(h1 < r1 and r1 < h2 and h2 < r2 and r2 < h3);
+    try std.testing.expect(findRow(s, "range handling is centralized") != null);
+}
+
 test "clean output: turning the tool lines off leaves only the answer" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

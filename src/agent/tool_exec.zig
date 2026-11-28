@@ -4,6 +4,7 @@ const tui = @import("app").tui;
 const session_mod = @import("../session.zig");
 const tools_mod = @import("../tools/dispatch.zig");
 const permrules = @import("../lib/permrules.zig");
+const duration = @import("../lib/duration.zig");
 const turn_types = @import("turn_types.zig");
 
 pub const TurnCtx = turn_types.TurnCtx;
@@ -64,12 +65,18 @@ pub fn runParallelBatch(
     const n = to - from;
     const t0 = std.Io.Timestamp.now(io, .real).nanoseconds;
 
-    for (t.calls.items[from..to]) |call| {
-        const arg = ops.toolArgSummary(ops.ctx, call.name, call.args_json, arena);
-        m.pushToolStart(call.name, arg);
-    }
+    // ONE group header while the wave runs: putting all the per-call headers
+    // up front and all the results afterwards makes a 3-tool batch unreadable
+    // (you cannot tell which result came from which call). The header/result
+    // pairs are emitted in call order below; the footer clock answers "is it
+    // still working?" while the threads run.
     var batch_buf: [128]u8 = undefined;
-    const batch_label = std.mem.print(&batch_buf, "{d} searches in parallel", .{n}) catch "searching";
+    // A wave can hold reads, greps and edits at once. Calling all of them
+    // "searches" was a lie the strip told about work it was not doing.
+    const batch_label = std.mem.print(&batch_buf, "{d} tools in parallel", .{n}) catch "working";
+    var group_buf: [160]u8 = undefined;
+    const group_label = std.mem.print(&group_buf, "*{s}*", .{batch_label}) catch "*Batch*";
+    m.pushKindEx(.tool_run, group_label, m.quiet_output and !m.tool_lines_visible);
     ops.setStatusTooling(ops.ctx, batch_label);
     m.toolRunEnd();
 
@@ -90,6 +97,9 @@ pub fn runParallelBatch(
         return .{ .ok = ok, .denied = denied };
     };
     @memset(results, .{ .name = "", .args = "", .id = "", .text = "", .ms = 0, .err = false });
+    for (t.calls.items[from..to], 0..) |call, k| {
+        results[k].args = ops.toolArgSummary(ops.ctx, call.name, call.args_json, arena);
+    }
 
     const Ctx = struct {
         call: TurnCtx.Call,
@@ -136,13 +146,15 @@ pub fn runParallelBatch(
     for (results, 0..) |r, k| {
         const call = t.calls.items[from + k];
         if (r.text.len == 0 and r.err) {
-            m.pushToolDone(call.name, "failed", r.ms, "the parallel search failed", false);
-            s.appendToolResult(call.id, call.name, "the parallel search failed") catch {};
+            m.pushToolStart(call.name, r.args);
+            m.pushToolDone(call.name, "failed", r.ms, "the parallel call failed", false);
+            s.appendToolResult(call.id, call.name, "the parallel call failed") catch {};
             continue;
         }
         ok += 1;
         ops.noteTool(ops.ctx);
         const summary = ops.toolResultSummary(ops.ctx, call.name, r.text, arena);
+        m.pushToolStart(call.name, r.args);
         m.pushToolDone(call.name, summary, r.ms, r.text, !r.err);
         ops.capStoreAppendToolResult(ops.ctx, call.id, call.name, r.text, arena, budget);
         if (!r.err) m.allocator.free(r.text);
@@ -150,11 +162,11 @@ pub fn runParallelBatch(
 
     const total_ms = elapsedMs(io, t0);
     var sum_buf: [128]u8 = undefined;
-    const sum = std.mem.print(&sum_buf, "{d} searches in parallel · {d}.{d}s", .{
+    var dur_buf: [24]u8 = undefined;
+    const sum = std.mem.print(&sum_buf, "{d} tools in parallel · {s}", .{
         n,
-        total_ms / 1000,
-        (total_ms % 1000) / 100,
-    }) catch "searches";
+        duration.format(&dur_buf, total_ms),
+    }) catch "tools in parallel";
     ops.setStatusTooling(ops.ctx, sum);
     return .{ .ok = ok, .denied = 0 };
 }

@@ -22,7 +22,8 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · bash · diff · review · board · ask · perm ·
+/// Scenes: welcome · turn · tools · compact · errors · batch · stream · bash · diff ·
+///         review · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
 const vaxis = @import("vaxis");
@@ -88,6 +89,9 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "reasoning", .fill = sceneReasoning },
         .{ .name = "tools", .fill = sceneTools },
         .{ .name = "compact", .fill = sceneCompact },
+        .{ .name = "errors", .fill = sceneErrors },
+        .{ .name = "batch", .fill = sceneBatch },
+        .{ .name = "stream", .fill = sceneStream },
         .{ .name = "running", .fill = sceneRunning },
         .{ .name = "bash", .fill = sceneBash },
         .{ .name = "diff", .fill = sceneDiff },
@@ -388,6 +392,56 @@ fn sceneCompact(m: *tui.Model) void {
     m.streamStart();
     m.streamDelta("All 2244 tests pass. The only change is the range mention in `mentions.zig`.\n");
     m.streamEnd();
+}
+
+/// Errors must be the most visible thing in the transcript: a failed tool and
+/// a harness error use different wording but the same unambiguous `✗` rail.
+fn sceneErrors(m: *tui.Model) void {
+    m.quiet_output = true;
+    m.tool_lines_visible = true;
+    m.pushHeader(.idle);
+    m.pushKind(.user, "try the request again");
+    m.pushToolStart("Bash", "curl -sS https://opencode.ai/inference/v1/models");
+    m.toolRunEnd();
+    m.pushToolDone("Bash", "exit 1 · stderr 1 line", 840, "error: 401 Unauthorized", false);
+    m.pushError("Provider key rejected (401). Check ZODE_API_KEY and retry.");
+    m.streamStart();
+    m.streamDelta("The key was rejected; the request never reached the model.\n");
+    m.streamEnd();
+}
+
+/// A parallel wave: every call gets its own header and result line, in the
+/// order the model issued them, with the real per-call duration.
+fn sceneBatch(m: *tui.Model) void {
+    m.quiet_output = true;
+    m.tool_lines_visible = true;
+    m.pushHeader(.idle);
+    m.pushKind(.user, "check the three modules for range handling");
+    const calls = [_][2][]const u8{
+        .{ "Grep", "src/lib/filerange.zig" },
+        .{ "Read", "src/lib/mentions.zig" },
+        .{ "Grep", "src/lib/fileview.zig" },
+    };
+    m.pushKindEx(.tool_run, "*3 tools in parallel*", false);
+    m.pushToolStart("Grep", calls[0][1]);
+    m.pushToolDone("Grep", "3 matches", 42, "3 matches", null);
+    m.pushToolStart("Read", calls[1][1]);
+    m.pushToolDone("Read", "Read 104 lines", 9, "1|const std\n2|fn main()", null);
+    m.pushToolStart("Grep", calls[2][1]);
+    m.pushToolDone("Grep", "7 matches", 56, "7 matches", null);
+    m.streamStart();
+    m.streamDelta("Range handling lives in `filerange.zig`; the other two consume it.\n");
+    m.streamEnd();
+}
+
+/// A half-written answer, including a fenced block, is rendered live — not
+/// dumped as raw markdown while the stream is still open.
+fn sceneStream(m: *tui.Model) void {
+    m.pushHeader(.idle);
+    m.pushKind(.user, "explain the range parser");
+    m.streamStart();
+    m.streamDelta("The parser keeps the endpoints 1-based:\n\n```zig\nconst r = parse(\"40-120\").?;\n");
+    // No streamEnd: the draw takes the live-paragraph branch on purpose.
 }
 
 /// The full-surface code review view: gutter, syntax colours, a real change
