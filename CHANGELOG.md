@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING CHANGE:** give !cmd output the same compact header and duration as tools (tui) [`149e6270`](https://github.com/jesusalcaladev/zode/commit/149e6270)
 - add /output command for scriptable transcript modes (tui) [`4dea4653`](https://github.com/jesusalcaladev/zode/commit/4dea4653)
 - fast navigation in the file board and focus the newest file (tui) [`9eede4ca`](https://github.com/jesusalcaladev/zode/commit/9eede4ca)
-- g/G navigation in the diff viewer too (tui) [`feb69bab`](https://github.com/jesusalcaladev/zode/commit/feb69bab)
+- g/G navigation in the diff viewer too (tui) [`25d7dec6`](https://github.com/jesusalcaladev/zode/commit/25d7dec6)
 
 ### Bug Fixes
 
@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - make tool header/result pairs dense in the transcript (tui) [`7710c3c2`](https://github.com/jesusalcaladev/zode/commit/7710c3c2)
 - paint failed tools with the error rail and keep them visible (tui) [`98d6dfe9`](https://github.com/jesusalcaladev/zode/commit/98d6dfe9)
 - keep explicit file operations on board cards instead of labeling them net (tui) [`a8edce55`](https://github.com/jesusalcaladev/zode/commit/a8edce55)
+
+### Documentation
+
+- audit every TUI surface and fix the ask scene sample (tui) [`6da3685c`](https://github.com/jesusalcaladev/zode/commit/6da3685c)
 
 ## [0.3.0-beta.3] - 2026-11-27
 

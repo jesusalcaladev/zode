@@ -529,9 +529,9 @@ fn sceneBigWrite(m: *tui.Model) void {
 
 fn sceneAsk(m: *tui.Model) void {
     m.pushHeader(.idle);
-    m.pushKind(.user, "instala las dependencias");
+    m.pushKind(.user, "install the dependencies");
     m.streamStart();
-    m.streamDelta("Necesito tu decision antes de seguir.\n");
+    m.streamDelta("I need your decision before continuing.\n");
     m.streamEnd();
     // Set ask state directly (like scenePerm) to avoid blocking on waitAskAnswer
     // Inline freeAskStringsLocked:
@@ -541,15 +541,16 @@ fn sceneAsk(m: *tui.Model) void {
     m.ask_options.clearRetainingCapacity();
     m.ask_question = null;
     m.ask_header = null;
-    const q = "Arranco los tests con tu API key, o un build que no la necesita?";
-    const h = "zode necesita tu decision";
+    const q = "Should I run the tests with your API key, or use a build that needs none?";
+    const h = "zode needs your decision";
     m.ask_question = m.allocator.dupe(u8, q) catch null;
     m.ask_header = m.allocator.dupe(u8, h) catch null;
+    // The dialog always appends its own free-text option; adding one here
+    // showed the same choice twice.
     const opts = [_][]const u8{
-        "Arrancar los tests con la key del entorno",
-        "Solo el build, sin key",
-        "Los dos en paralelo",
-        "escribir mi propia respuesta",
+        "Run the tests with the key from the environment",
+        "Only the build, without a key",
+        "Both in parallel",
     };
     for (opts) |o| {
         m.ask_options.append(m.allocator, m.allocator.dupe(u8, o) catch "") catch {};
