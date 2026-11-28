@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - show 1-based cursor line in the review editor and align the review scene selection (tui) [`c8768da4`](https://github.com/jesusalcaladev/zode/commit/c8768da4)
 - interleave tool headers and results in parallel batches (tui) [`c957f68e`](https://github.com/jesusalcaladev/zode/commit/c957f68e)
 - click file:line links jumps to the referenced range (tui) [`6f5c00b4`](https://github.com/jesusalcaladev/zode/commit/6f5c00b4)
-- clip UTF-8 notifications by grapheme, not by byte (tui) [`a681817b`](https://github.com/jesusalcaladev/zode/commit/a681817b)
+- clip UTF-8 notifications by grapheme, not by byte (tui) [`d33da3fd`](https://github.com/jesusalcaladev/zode/commit/d33da3fd)
+- make tool header/result pairs dense in the transcript (tui) [`6adbd602`](https://github.com/jesusalcaladev/zode/commit/6adbd602)
 
 ## [0.3.0-beta.3] - 2026-11-27
 

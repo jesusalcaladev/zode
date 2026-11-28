@@ -8294,6 +8294,10 @@ test "parallel timeline: every call in a wave keeps its own line and duration" {
     const h3 = findRow(s, "Grep(fileview.zig)").?;
     // A result must sit between its own header and the next call's header.
     try std.testing.expect(h1 < r1 and r1 < h2 and h2 < r2 and r2 < h3);
+    // And the pair is dense: the rail is its own separator. Different tools
+    // still get a blank row so a wave reads as separate calls.
+    try std.testing.expect(!hasBlankRowBetween(s, "Grep(filerange.zig)", "3 matches"));
+    try std.testing.expect(hasBlankRowBetween(s, "3 matches", "Read(mentions.zig)"));
     try std.testing.expect(findRow(s, "range handling is centralized") != null);
 }
 

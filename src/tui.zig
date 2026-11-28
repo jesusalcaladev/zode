@@ -5363,8 +5363,13 @@ pub const Model = struct {
         // header ends here" without spending two more rows on whitespace, and it
         // is the same mark the popup and the input box already use, so it is not
         // a new idea in the middle of the screen.
-        const after_banner = idx > 0 and self.paras.items[idx - 1].kind == .banner;
-        if (idx > 0 and p_.kind != .banner) {
+        const prev_kind = if (idx > 0) self.paras.items[idx - 1].kind else null;
+        const after_banner = prev_kind == .banner;
+        // A tool result belongs to the header above it: the rail already says
+        // "this came from that call". A blank row between them doubled the
+        // height of every tool and broke the compact timeline's density.
+        const tight_tool_pair = prev_kind == .tool_run and p_.kind == .tool_res;
+        if (idx > 0 and p_.kind != .banner and !tight_tool_pair) {
             const grown = try para_arena.allocator().alloc(PLine, lines.len + 1);
             // IN FRONT, not behind: the blank row separates this paragraph
             // from the previous one. Placed at the end, the gap showed up
