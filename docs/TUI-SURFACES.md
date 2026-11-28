@@ -16,7 +16,7 @@ visible instead of assumed.
 | File cards | `file_intel`, `FileIntelEntry` | `file diff: emits a compact file change card…`, `file board:` family | `board`, `review` | done |
 | File editor / board | `file_ed_*`, `file_board_*` | `file editor:` + `file board:` family | `review`, `board` | done |
 | Ask / question dialog | ask state, options | `ask:` family in `tui_tests.zig` | `ask` | done (English sample text, no duplicate option) |
-| Permission dialog | runtime verdict + rule | `permissions:` family | `perm` | done |
+| Permission dialog | runtime verdict + rule | `permissions:` family | `perm` (sets `perm_active`, shows rule + 4 options) | done |
 | Palette / pickers | `Palette`, `PickerItem` | palette and picker tests in `src/palette.zig` | `palette`, `models`, `Session`, `Providers`, `Connect`, `Suggested`, `Model` | done |
 | Settings | `configmenu` sections | `settings: the screen shows sections…` | `config`, `config-style`, `config-agents` | done |
 | Search | `search_matches`, regex flag | `search:` family | `scroll` | done |

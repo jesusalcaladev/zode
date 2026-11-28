@@ -490,7 +490,7 @@ fn sceneBoard(m: *tui.Model) void {
 /// hundred rows of diff proves nothing about how a big change reads.
 fn sceneBigWrite(m: *tui.Model) void {
     m.pushHeader(.idle);
-    m.pushKind(.user, "escribe el modulo de la lista de tareas");
+    m.pushKind(.user, "write the task list module");
     m.pushToolStart("Write", "src/lib/taskstore.zig");
     m.toolRunEnd();
 
@@ -566,16 +566,22 @@ fn sceneAsk(m: *tui.Model) void {
 
 fn scenePerm(m: *tui.Model) void {
     m.pushHeader(.idle);
-    m.pushKind(.user, "instala las dependencias");
+    m.pushKind(.user, "install the dependencies");
     m.pushToolStart("Bash", "npm install");
     // In the app the dialog is answered from a second thread; here the same
-    // state is set directly, which is exactly what `permView` reads.
+    // state is set directly, which is exactly what `permView` reads. The
+    // `perm_active` flag is required: without it the draw skips the modal and
+    // the scene silently exercised only the tool timeline.
     @memcpy(m.perm_tool[0..4], "Bash");
     m.perm_tool_len = 4;
     const detail = "npm install --no-audit --no-fund";
     @memcpy(m.perm_detail[0..detail.len], detail);
     m.perm_detail_len = detail.len;
+    const rule = "project .zode/permissions.json";
+    @memcpy(m.perm_rule[0..rule.len], rule);
+    m.perm_rule_len = rule.len;
     m.perm_answer = .none;
+    m.perm_active = true;
 }
 
 fn scenePalette(m: *tui.Model) void {

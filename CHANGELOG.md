@@ -32,10 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - make tool header/result pairs dense in the transcript (tui) [`7710c3c2`](https://github.com/jesusalcaladev/zode/commit/7710c3c2)
 - paint failed tools with the error rail and keep them visible (tui) [`98d6dfe9`](https://github.com/jesusalcaladev/zode/commit/98d6dfe9)
 - keep explicit file operations on board cards instead of labeling them net (tui) [`a8edce55`](https://github.com/jesusalcaladev/zode/commit/a8edce55)
+- make the permission scene exercise the real modal (tui) [`2931a6cb`](https://github.com/jesusalcaladev/zode/commit/2931a6cb)
 
 ### Documentation
 
-- audit every TUI surface and fix the ask scene sample (tui) [`6da3685c`](https://github.com/jesusalcaladev/zode/commit/6da3685c)
+- audit every TUI surface and fix the ask scene sample (tui) [`2b77d244`](https://github.com/jesusalcaladev/zode/commit/2b77d244)
 
 ## [0.3.0-beta.3] - 2026-11-27
 
