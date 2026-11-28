@@ -2151,16 +2151,20 @@ test "file board: touched files become cards with real stats and open in the edi
     var found_title = false;
     var found_path = false;
     var found_stats = false;
+    var found_totals = false;
     var r: u16 = 0;
     while (r < s.size.height) : (r += 1) {
         const row = rowText(s, r, &buf);
         if (std.mem.indexOf(u8, row, "FILE INTELLIGENCE") != null) found_title = true;
         if (std.mem.indexOf(u8, row, "card.txt") != null) found_path = true;
         if (std.mem.indexOf(u8, row, "+12 -3") != null) found_stats = true;
+        if (std.mem.indexOf(u8, row, "review queue") != null and
+            std.mem.indexOf(u8, row, "+12") != null) found_totals = true;
     }
     try std.testing.expect(found_title);
     try std.testing.expect(found_path);
     try std.testing.expect(found_stats);
+    try std.testing.expect(found_totals);
 
     _ = m.fileBoardHandleKey(.{ .codepoint = vaxis.Key.enter });
     try std.testing.expect(!m.file_board_active);

@@ -12340,9 +12340,15 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
     }
     const foot = height - 1;
     p.fillRange(0, width, foot, " ", .{ .bg = theme.brand_faint.fg });
-    var foot_buf: [96]u8 = undefined;
-    const foot_text = std.mem.print(&foot_buf, "review queue · {d} of {d}", .{
-        if (n == 0) 0 else self.file_board_sel + 1, n,
+    var total_add: usize = 0;
+    var total_rem: usize = 0;
+    for (self.file_intel[0..n]) |e| {
+        total_add += e.added;
+        total_rem += e.removed;
+    }
+    var foot_buf: [128]u8 = undefined;
+    const foot_text = std.mem.print(&foot_buf, "review queue · {d}/{d} · +{d} −{d}", .{
+        if (n == 0) 0 else self.file_board_sel + 1, n, total_add, total_rem,
     }) catch "";
     _ = p.putClipped(1, foot, foot_text, width -| 2, theme.key_hint);
 }
