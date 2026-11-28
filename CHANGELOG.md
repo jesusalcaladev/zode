@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - show the active output mode in the footer (tui) [`0eca29f6`](https://github.com/jesusalcaladev/zode/commit/0eca29f6)
 - structured tones for notification toasts (tui) [`96b83cc7`](https://github.com/jesusalcaladev/zode/commit/96b83cc7)
 - expose Ctrl+Y/Ctrl+B in help and cover the editor split view (tui) [`2d647bf8`](https://github.com/jesusalcaladev/zode/commit/2d647bf8)
-- use one readable duration format in the activity strip (tui) [`57b1b416`](https://github.com/jesusalcaladev/zode/commit/57b1b416)
+- use one readable duration format in the activity strip (tui) [`e9e2a18c`](https://github.com/jesusalcaladev/zode/commit/e9e2a18c)
 
 ### Bug Fixes
 
@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - click file:line links jumps to the referenced range (tui) [`6f5c00b4`](https://github.com/jesusalcaladev/zode/commit/6f5c00b4)
 - clip UTF-8 notifications by grapheme, not by byte (tui) [`d33da3fd`](https://github.com/jesusalcaladev/zode/commit/d33da3fd)
 - make tool header/result pairs dense in the transcript (tui) [`7710c3c2`](https://github.com/jesusalcaladev/zode/commit/7710c3c2)
+- paint failed tools with the error rail and keep them visible (tui) [`e23f5d1f`](https://github.com/jesusalcaladev/zode/commit/e23f5d1f)
 
 ## [0.3.0-beta.3] - 2026-11-27
 

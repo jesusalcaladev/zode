@@ -7111,34 +7111,39 @@ pub const Model = struct {
         // The ✗ marker is presentation only; the verdict comes from the tool
         // result (`ok`), never from sniffing the rendered summary. `null` is
         // the legacy fallback for callers that have no structured verdict.
-        var fail_head_buf: [184]u8 = undefined;
-        const display_head: []const u8 = blk: {
+        var failed_result = false;
+        // The verdict comes from the tool result (`ok`), never from sniffing
+        // the rendered summary. `null` is the legacy fallback for callers with
+        // no structured verdict; the keyword check below is only for those.
+        {
             const s = std.mem.trimStart(u8, head, " \t");
-            if (s.len == 0) break :blk head;
-            // UTF-8 ✗ is 3 bytes; also accept ASCII markers.
-            if (std.mem.startsWith(u8, s, "\xe2\x9c\x97") or std.mem.startsWith(u8, s, "!")) break :blk head;
-            if (ok == true) break :blk head;
-            var failed = ok == false;
-            if (!failed) {
-                const prefixes = [_][]const u8{ "error", "denied", "refused", "failed", "panic", "aborted", "killed" };
-                for (prefixes) |pfx| {
-                    if (s.len >= pfx.len and std.ascii.eqlIgnoreCase(s[0..pfx.len], pfx)) {
-                        const boundary = if (s.len == pfx.len)
-                            true
-                        else blk_b: {
-                            const c = s[pfx.len];
-                            break :blk_b (c == ':' or c == ' ' or c == ',' or c == '!' or c == '.');
-                        };
-                        if (boundary) {
-                            failed = true;
-                            break;
+            if (s.len > 0 and ok != true) {
+                failed_result = ok == false;
+                if (!failed_result and
+                    !std.mem.startsWith(u8, s, "\xe2\x9c\x97") and
+                    !std.mem.startsWith(u8, s, "!"))
+                {
+                    const prefixes = [_][]const u8{ "error", "denied", "refused", "failed", "panic", "aborted", "killed" };
+                    for (prefixes) |pfx| {
+                        if (s.len >= pfx.len and std.ascii.eqlIgnoreCase(s[0..pfx.len], pfx)) {
+                            const boundary = if (s.len == pfx.len)
+                                true
+                            else blk_b: {
+                                const c = s[pfx.len];
+                                break :blk_b (c == ':' or c == ' ' or c == ',' or c == '!' or c == '.');
+                            };
+                            if (boundary) {
+                                failed_result = true;
+                                break;
+                            }
                         }
                     }
                 }
             }
-            if (failed) break :blk std.mem.print(&fail_head_buf, "\xe2\x9c\x97 {s}", .{head}) catch head;
-            break :blk head;
-        };
+        }
+        // The ✗ comes from the `.error_msg` prefix below, not from the text:
+        // one marker, painted with the error role, never two.
+        const display_head: []const u8 = head;
         // Marked summary and dim time: you read "what happened" and then "how
         // long it took" without them mixing. When the full result differs from
         // the summary, append a Ctrl+R hint so the user knows the tool result
@@ -7169,10 +7174,13 @@ pub const Model = struct {
         self.lock();
         defer self.unlock();
         if (self.last_tool) |*lt| lt.deinit(self.allocator);
+        const result_kind: md.Kind = if (failed_result) .error_msg else .tool_res;
         self.pending.append(self.allocator, .{
-            .kind = .tool_res,
+            .kind = result_kind,
             .text = copy,
-            .quiet_hidden = self.quiet_output and !self.tool_lines_visible,
+            // A failure is never execution noise: it stays visible even in
+            // clean mode, where successful tool lines are folded away.
+            .quiet_hidden = if (failed_result) false else (self.quiet_output and !self.tool_lines_visible),
         }) catch {
             self.allocator.free(copy);
             self.allocator.free(full);

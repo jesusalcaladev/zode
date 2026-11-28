@@ -8177,6 +8177,24 @@ test "tool summary: the failure marker comes from the structured verdict" {
     try std.testing.expect(std.mem.indexOf(u8, bad_text, "✗ custom wording") != null);
 }
 
+test "clean output still shows failed tools: a failure is not execution noise" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.quiet_output = true;
+    m.tool_lines_visible = false;
+
+    m.pushToolStart("read", "ok.txt");
+    m.pushToolDone("read", "Read 4 lines", 3, "body", true);
+    m.pushToolStart("bash", "false");
+    m.pushToolDone("bash", "command failed", 5, "body", false);
+
+    const s = try drawTest(&m, arena_state.allocator(), 100, 20);
+    try std.testing.expect(findRow(s, "Read 4 lines") == null);
+    try std.testing.expect(findRow(s, "✗ command failed") != null);
+}
+
 test "input: Ctrl+V with no image and no clipboard tool fails with a toast" {
     var m = Model.init(std.testing.allocator);
     defer m.deinit();
