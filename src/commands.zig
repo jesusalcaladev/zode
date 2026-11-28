@@ -2770,6 +2770,31 @@ pub fn cmdGit(m: *tui.Model, arg: ?[]const u8) void {
     m.pushInfoOwned(owned);
 }
 
+/// `/output [compact|clean|verbose]`: the scriptable form of Ctrl+Y.
+pub fn cmdOutput(m: *tui.Model, arg: ?[]const u8) void {
+    const a = std.mem.trim(u8, arg orelse "", " \t\r\n");
+    if (a.len == 0) {
+        const current: []const u8 = switch (m.outputMode()) {
+            .compact => "compact · tool timeline, heavy output folded",
+            .clean => "clean · answer only",
+            .verbose => "verbose · everything in the transcript",
+        };
+        m.pushInfoFmt("output: {s} (Ctrl+Y to cycle)", .{current});
+        return;
+    }
+    if (std.ascii.eqlIgnoreCase(a, "compact")) {
+        m.setOutputMode(.compact);
+    } else if (std.ascii.eqlIgnoreCase(a, "clean")) {
+        m.setOutputMode(.clean);
+    } else if (std.ascii.eqlIgnoreCase(a, "verbose")) {
+        m.setOutputMode(.verbose);
+    } else {
+        m.pushInfo("usage: /output [compact|clean|verbose]");
+        return;
+    }
+    m.pushInfoFmt("output: {s}", .{a});
+}
+
 pub fn cmdDiff(m: *tui.Model, arg: ?[]const u8) void {
     const a = std.mem.trim(u8, arg orelse "", " \t\r\n");
     if (std.mem.eql(u8, a, "next") or std.mem.eql(u8, a, "n")) {
@@ -2961,6 +2986,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/files", .desc = "the files the model has read, and the ones it changed" },
     .{ .key = "/file", .desc = "changed file intelligence: /file | list|show | next|prev | copy|open", .key_hint = "list|next|prev|copy|open" },
     .{ .key = "/diff", .desc = "uncommitted changes, timeline diff nav, or modal viewer for changed files (/diff view)" },
+    .{ .key = "/output", .desc = "transcript output: compact | clean | verbose (no arg: report the current mode)" },
     .{ .key = "/git", .desc = "read-only Git overview (branch, status, recent commits)", .palette_visible = true },
     .{ .key = "/github", .desc = "GitHub integration status: repo/auth context and native `github` tool ops", .palette_visible = true },
     .{ .key = "/hunk", .desc = "navigate hunks in the last diff: /hunk next|prev (also alt+] / alt+[)", .key_hint = "next|prev" },

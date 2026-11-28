@@ -3455,6 +3455,23 @@ test "search: an invalid regex says so instead of silently finding nothing" {
     try std.testing.expect(found);
 }
 
+test "/output sets and reports the transcript mode" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.setOutputMode(.compact);
+    commands_mod.cmdOutput(&m, "clean");
+    try std.testing.expect(m.outputMode() == .clean);
+    commands_mod.cmdOutput(&m, "verbose");
+    try std.testing.expect(m.outputMode() == .verbose);
+    commands_mod.cmdOutput(&m, "nonsense");
+    try std.testing.expect(m.outputMode() == .verbose);
+    commands_mod.cmdOutput(&m, null);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const s = try drawTest(&m, arena_state.allocator(), 100, 20);
+    try std.testing.expect(findRow(s, "output:") != null);
+}
+
 test "help: the output-mode and file-board keys are discoverable" {
     var has_cycle = false;
     var has_board = false;

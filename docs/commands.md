@@ -199,6 +199,12 @@ external `$EDITOR` is spawned and the terminal is never suspended.
 Clicking a file path printed in the transcript (including a file card) opens
 that file in the same editor.
 
+### `/output`
+
+Set the transcript presentation without leaving the keyboard: `/output compact`,
+`/output clean`, `/output verbose`. With no argument it reports the current mode.
+`Ctrl+Y` cycles through the same three states.
+
 ### `/file board`
 
 Full-surface card board of every file touched by the agent in this session,

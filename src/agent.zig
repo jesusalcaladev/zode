@@ -3064,6 +3064,8 @@ pub fn submit(m: *tui.Model, input: []const u8) !void {
         commands_mod.cmdHunk(m, arg);
     } else if (std.mem.eql(u8, cmd, "diff")) {
         commands_mod.cmdDiff(m, arg);
+    } else if (std.mem.eql(u8, cmd, "output")) {
+        commands_mod.cmdOutput(m, arg);
     } else if (std.mem.eql(u8, cmd, "git")) {
         commands_mod.cmdGit(m, arg);
     } else if (std.mem.eql(u8, cmd, "github")) {
