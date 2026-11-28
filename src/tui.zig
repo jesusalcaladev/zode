@@ -3750,6 +3750,13 @@ pub const Model = struct {
             self.requestRedraw();
             return true;
         }
+        if (key.matches('b', .{ .ctrl = true })) {
+            // The editor owns every key, so the global Ctrl+B never reaches it.
+            // Close the file first, then show the touched-files review queue.
+            self.closeFileEditor();
+            if (!self.openFileBoard()) self.pushInfo("file: no changed files to put on the board");
+            return true;
+        }
         if (key.matches('r', .{ .ctrl = true })) {
             self.file_ed_pane = switch (self.file_ed_pane) {
                 .code => .diff,

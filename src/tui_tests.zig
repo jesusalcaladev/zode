@@ -2064,6 +2064,25 @@ test "file editor: the review surface shows a gutter, a change mark and the mode
     try std.testing.expect(found_diff);
 }
 
+test "file editor: Ctrl+B hands off from the file to the review board" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const path = "/tmp/zode-editor-to-board.txt";
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "body\n" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    m.recordFileIntel(path, null, 1, 0, false, .modified);
+    try std.testing.expect(m.openFileEditor(path));
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'b', .mods = .{ .ctrl = true } });
+    try std.testing.expect(!m.file_ed_active);
+    try std.testing.expect(m.file_board_active);
+}
+
 test "file editor: split view shows both the opened file and the current buffer" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
