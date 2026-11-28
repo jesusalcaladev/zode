@@ -12,13 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - polish review editor caption and add review/board design scenes (tui) [`6f25be71`](https://github.com/jesusalcaladev/zode/commit/6f25be71)
 - compact tool timeline by default with human-readable durations (tui) [`e2db9f03`](https://github.com/jesusalcaladev/zode/commit/e2db9f03)
 - cycle transcript output modes at runtime with Ctrl+Y (tui) [`24ab3218`](https://github.com/jesusalcaladev/zode/commit/24ab3218)
-- show the active output mode in the footer (tui) [`d361a341`](https://github.com/jesusalcaladev/zode/commit/d361a341)
+- show the active output mode in the footer (tui) [`0eca29f6`](https://github.com/jesusalcaladev/zode/commit/0eca29f6)
 
 ### Bug Fixes
 
 - show 1-based cursor line in the review editor and align the review scene selection (tui) [`c8768da4`](https://github.com/jesusalcaladev/zode/commit/c8768da4)
 - interleave tool headers and results in parallel batches (tui) [`c957f68e`](https://github.com/jesusalcaladev/zode/commit/c957f68e)
 - click file:line links jumps to the referenced range (tui) [`6f5c00b4`](https://github.com/jesusalcaladev/zode/commit/6f5c00b4)
+- clip UTF-8 notifications by grapheme, not by byte (tui) [`a681817b`](https://github.com/jesusalcaladev/zode/commit/a681817b)
 
 ## [0.3.0-beta.3] - 2026-11-27
 

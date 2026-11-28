@@ -10496,19 +10496,27 @@ pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const
     const toast_h: u16 = 3;
     if (y + toast_h >= height) return;
     const max_text_w: u16 = if (width > 2 * pad + 8) width - 2 * pad - 4 else 8;
-    const text_w: u16 = @min(@as(u16, @intCast(@min(text.len, 60))), max_text_w);
+    // Measure COLUMNS, not bytes: clipping a UTF-8 notification by byte count
+    // cut graphemes in half and painted U+FFFD into the toast.
+    var cols: u16 = 0;
+    var it = vaxis.unicode.graphemeIterator(text);
+    while (it.next()) |g| {
+        cols += p.measure(g.bytes(text));
+        if (cols >= 60) {
+            cols = 60;
+            break;
+        }
+    }
+    const text_w: u16 = @min(cols, max_text_w);
     const toast_w: u16 = @min(@max(text_w + 4, 20), width -| 2 * pad);
     const toast_x: u16 = width -| toast_w -| pad;
 
     drawRoundedBox(p, toast_x, y, toast_w, toast_h, theme.code_bg, theme.line_bright);
 
-    // Text, centered and clipped to the box.
+    // Left aligned inside the box, clipped by GRAPHEMES through putClipped.
     const inner_w: u16 = if (toast_w > 4) toast_w - 4 else 0;
-    const draw_w: u16 = @min(text_w, inner_w);
-    if (draw_w == 0) return;
-    const text_x: u16 = toast_x + 2 + (inner_w -| draw_w) / 2;
-    const shown = text[0..@min(text.len, draw_w)];
-    _ = p.putText(text_x, y + 1, shown, theme.ink);
+    if (inner_w == 0) return;
+    _ = p.putClipped(toast_x + 2, y + 1, text, inner_w, theme.ink);
 }
 
 /// The prompt. No box, no borders, no top rule of its own: the hairline above

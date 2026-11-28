@@ -3371,6 +3371,26 @@ test "search: an invalid regex says so instead of silently finding nothing" {
     try std.testing.expect(std.mem.indexOf(u8, note, "invalid regex") != null);
 }
 
+test "toast: a clipped UTF-8 notification never paints a broken grapheme" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.pushNotification("Guardado ✓ ñandú ñandú ñandú ñandú ñandú ñandú ñandú ñandú");
+    const s = try drawTest(&m, arena_state.allocator(), 60, 16);
+    var buf: [512]u8 = undefined;
+    var found = false;
+    var r: u16 = 0;
+    while (r < s.size.height) : (r += 1) {
+        const row = rowText(s, r, &buf);
+        if (std.mem.indexOf(u8, row, "Guardado") != null) {
+            found = true;
+            try std.testing.expect(std.mem.indexOf(u8, row, "\u{fffd}") == null);
+        }
+    }
+    try std.testing.expect(found);
+}
+
 test "search: a /regex query marks every branch with byte offsets" {
     const text = "x foo_12 y bar_7 z";
     try std.testing.expect(tui.searchIsRegex("/foo_[0-9]+|bar_[0-9]+"));
