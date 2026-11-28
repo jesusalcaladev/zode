@@ -188,7 +188,8 @@ external `$EDITOR` is spawned and the terminal is never suspended.
 - `Ctrl+S` saves and refreshes the diff baseline; `Esc` closes (twice when dirty).
 - `Ctrl+R` cycles Code → Diff (against the file as opened) → side-by-side split.
 - `Ctrl+F` searches inside the file (literal, case-sensitive): `Enter` jumps to
-  the first hit, `n`/`N` walk the hits, `Esc` cancels the search prompt.
+  the first hit, `n`/`N` walk the hits, `Ctrl+I` toggles case-insensitive
+  matching inside the prompt, and `Esc` cancels it.
 - `v` enters Vim-style visual-line selection (`j`/`k` extend, `y` sends to the
   prompt, `d` deletes); `Ctrl+G` accepts `40` (jump) or `40-120` (select a range).
 - `Ctrl+Enter` stages `@path:first-last` in the composer. Type your instruction

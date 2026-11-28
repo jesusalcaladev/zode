@@ -2068,6 +2068,27 @@ test "file editor: Ctrl+F finds every hit and n/N walks the same offsets" {
     try std.testing.expect(found_prompt);
 }
 
+test "file editor: Ctrl+I makes the search case-insensitive" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const path = "/tmp/zode-editor-icase.txt";
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "Needle one\nneedle two\n" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'f', .mods = .{ .ctrl = true } });
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'i', .mods = .{ .ctrl = true } });
+    try std.testing.expect(m.file_ed_search_icase);
+    for ("NEEDLE") |c| _ = m.fileEditorHandleKey(.{ .codepoint = c });
+    _ = m.fileEditorHandleKey(.{ .codepoint = vaxis.Key.enter });
+    try std.testing.expectEqual(@as(usize, 2), m.file_ed_search_hits.items.len);
+}
+
 test "file editor: the review surface shows a gutter, a change mark and the mode" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

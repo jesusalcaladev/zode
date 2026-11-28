@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fast navigation in the file board and focus the newest file (tui) [`9eede4ca`](https://github.com/jesusalcaladev/zode/commit/9eede4ca)
 - g/G navigation in the diff viewer too (tui) [`25d7dec6`](https://github.com/jesusalcaladev/zode/commit/25d7dec6)
 - literal in-file search with highlights and n/N navigation (tui) [`d4ba0f15`](https://github.com/jesusalcaladev/zode/commit/d4ba0f15)
+- case-insensitive in-file search with Ctrl+I (tui) [`be5e748c`](https://github.com/jesusalcaladev/zode/commit/be5e748c)
 
 ### Bug Fixes
 
@@ -41,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Tests
 
-- add a design scene for in-file search (ui) [`f1a7425f`](https://github.com/jesusalcaladev/zode/commit/f1a7425f)
+- add a design scene for in-file search (ui) [`a9409c94`](https://github.com/jesusalcaladev/zode/commit/a9409c94)
 
 ## [0.3.0-beta.3] - 2026-11-27
 

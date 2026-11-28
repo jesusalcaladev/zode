@@ -1545,6 +1545,7 @@ pub const Model = struct {
     file_ed_search_len: usize = 0,
     file_ed_search_hits: std.ArrayList(usize) = .empty,
     file_ed_search_idx: usize = 0,
+    file_ed_search_icase: bool = false,
     /// code → diff → split, cycled with Ctrl+R in the editor.
     file_ed_pane: enum { code, diff, split } = .code,
     file_ed_notice: [128]u8 = undefined,
@@ -3545,6 +3546,7 @@ pub const Model = struct {
         self.file_ed_search_len = 0;
         self.file_ed_search_hits.clearRetainingCapacity();
         self.file_ed_search_idx = 0;
+        self.file_ed_search_icase = false;
         self.file_ed_pane = .code;
         self.fileEditorRefreshMarks();
         self.fileEditorSetNotice("v select · Ctrl+R diff · Ctrl+Enter selection to prompt · Ctrl+S save");
@@ -3685,10 +3687,22 @@ pub const Model = struct {
         }
         self.file_ed_search_hits.clearRetainingCapacity();
         const text = self.file_ed.text();
+        // Lowercasing preserves byte offsets for ASCII, so the hits stay
+        // valid pointers into the ORIGINAL buffer the painter reads.
+        const haystack = if (self.file_ed_search_icase)
+            std.ascii.allocLowerString(self.allocator, text) catch text
+        else
+            text;
+        defer if (self.file_ed_search_icase and haystack.ptr != text.ptr) self.allocator.free(haystack);
+        const needle = if (self.file_ed_search_icase)
+            std.ascii.allocLowerString(self.allocator, q) catch q
+        else
+            q;
+        defer if (self.file_ed_search_icase and needle.ptr != q.ptr) self.allocator.free(needle);
         var pos: usize = 0;
-        while (std.mem.indexOfPos(u8, text, pos, q)) |at| {
+        while (std.mem.indexOfPos(u8, haystack, pos, needle)) |at| {
             self.file_ed_search_hits.append(self.allocator, at) catch break;
-            pos = at + q.len;
+            pos = at + needle.len;
         }
         if (self.file_ed_search_hits.items.len == 0) {
             self.fileEditorSetNotice("No matches in this file");
@@ -3814,6 +3828,11 @@ pub const Model = struct {
             if (key.matches(vaxis.Key.backspace, .{})) {
                 self.file_ed_search_len -|= 1;
                 self.requestRedraw();
+                return true;
+            }
+            if (key.matches('i', .{ .ctrl = true })) {
+                self.file_ed_search_icase = !self.file_ed_search_icase;
+                self.fileEditorSetNotice(if (self.file_ed_search_icase) "Search: case-insensitive" else "Search: case-sensitive");
                 return true;
             }
             const cp = key.codepoint;
@@ -12307,6 +12326,7 @@ fn paintEditorColumn(
     cursor_line: usize,
     label: ?[]const u8,
     search: []const u8,
+    search_icase: bool,
 ) void {
     if (width < 8 or rows == 0) return;
     const gutter_digits = @max(diffview.digits(win.last), 1);
@@ -12379,8 +12399,14 @@ fn paintEditorColumn(
         }
         // Search hits are painted last, from the SAME byte offsets n/N uses.
         if (search.len > 0) {
+            var hay = line;
+            var needle = search;
+            if (search_icase) {
+                hay = std.ascii.allocLowerString(p.arena, line) catch line;
+                needle = std.ascii.allocLowerString(p.arena, search) catch search;
+            }
             var from: usize = 0;
-            while (std.mem.indexOfPos(u8, line, from, search)) |at| {
+            while (std.mem.indexOfPos(u8, hay, from, needle)) |at| {
                 const prefix = line[0..at];
                 var col: u16 = 0;
                 var pit = vaxis.unicode.graphemeIterator(prefix);
@@ -12388,7 +12414,7 @@ fn paintEditorColumn(
                 var hit_style = theme.selected;
                 hit_style.bg = theme.brand_faint.fg;
                 _ = p.putClipped(text_x + col, row, search, text_w -| col, hit_style);
-                from = at + search.len;
+                from = at + needle.len;
             }
         }
     }
@@ -12563,11 +12589,11 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
         const body_y: u16 = 3;
         const body_rows: usize = if (height > 5) height - 5 else 1;
         const left_win = fileview.windowFor(baseline, cursor_line, body_rows);
-        paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null, "");
-        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, half -| 1, sel, cursor_line, null, search_text);
+        paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null, "", false);
+        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, half -| 1, sel, cursor_line, null, search_text, self.file_ed_search_icase);
     } else {
         paintEditorColumn(p, text, self.file_ed_marks, lang, win, 0, 2, rows, width, sel, cursor_line,
-            if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null, search_text);
+            if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null, search_text, self.file_ed_search_icase);
     }
 
     // ── status bar: notice + selection + mode ────────────────────
