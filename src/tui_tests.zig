@@ -2031,6 +2031,43 @@ test "file editor: Ctrl+G 2-3 selects a range and Ctrl+Enter stages it in the pr
     try std.testing.expect(std.mem.indexOf(u8, m.ed.text(), "Review ") != null);
 }
 
+test "file editor: Ctrl+F finds every hit and n/N walks the same offsets" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const path = "/tmp/zode-editor-find.txt";
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "alpha needle one\nbeta\nomega needle two\n" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'f', .mods = .{ .ctrl = true } });
+    for ("needle") |c| _ = m.fileEditorHandleKey(.{ .codepoint = c });
+    try std.testing.expect(m.file_ed_search_active);
+    _ = m.fileEditorHandleKey(.{ .codepoint = vaxis.Key.enter });
+    try std.testing.expectEqual(@as(usize, 2), m.file_ed_search_hits.items.len);
+    const first = m.file_ed_search_hits.items[0];
+    try std.testing.expectEqual(@as(usize, first + "needle".len), m.file_ed.cursor);
+
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'n' });
+    try std.testing.expectEqual(@as(usize, 1), m.file_ed_search_idx);
+    try std.testing.expectEqual(@as(usize, m.file_ed_search_hits.items[1] + "needle".len), m.file_ed.cursor);
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'n' });
+    try std.testing.expectEqual(@as(usize, 0), m.file_ed_search_idx);
+
+    const s = try drawTest(&m, a, 100, 30);
+    var buf: [256]u8 = undefined;
+    var found_prompt = false;
+    for (0..s.size.height) |r| {
+        if (std.mem.indexOf(u8, rowText(s, @intCast(r), &buf), "2 matches") != null) found_prompt = true;
+    }
+    try std.testing.expect(found_prompt);
+}
+
 test "file editor: the review surface shows a gutter, a change mark and the mode" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

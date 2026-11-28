@@ -1538,6 +1538,13 @@ pub const Model = struct {
     file_ed_goto_active: bool = false,
     file_ed_goto: [32]u8 = undefined,
     file_ed_goto_len: usize = 0,
+    /// In-file search: byte offsets of every hit, so n/N and the painter use
+    /// exactly the same matches (no re-parsing of rendered text).
+    file_ed_search_active: bool = false,
+    file_ed_search_buf: [64]u8 = undefined,
+    file_ed_search_len: usize = 0,
+    file_ed_search_hits: std.ArrayList(usize) = .empty,
+    file_ed_search_idx: usize = 0,
     /// code → diff → split, cycled with Ctrl+R in the editor.
     file_ed_pane: enum { code, diff, split } = .code,
     file_ed_notice: [128]u8 = undefined,
@@ -2815,6 +2822,7 @@ pub const Model = struct {
         if (self.file_ed_path) |p| self.allocator.free(p);
         if (self.file_ed_baseline) |b| self.allocator.free(b);
         if (self.file_ed_marks.len > 0) self.allocator.free(self.file_ed_marks);
+        self.file_ed_search_hits.deinit(self.allocator);
         for (self.link_uris.items) |u| self.allocator.free(u);
         self.link_uris.deinit(self.allocator);
         self.link_map.deinit(self.allocator);
@@ -3533,6 +3541,10 @@ pub const Model = struct {
         self.file_ed_anchor = 0;
         self.file_ed_goto_active = false;
         self.file_ed_goto_len = 0;
+        self.file_ed_search_active = false;
+        self.file_ed_search_len = 0;
+        self.file_ed_search_hits.clearRetainingCapacity();
+        self.file_ed_search_idx = 0;
         self.file_ed_pane = .code;
         self.fileEditorRefreshMarks();
         self.fileEditorSetNotice("v select · Ctrl+R diff · Ctrl+Enter selection to prompt · Ctrl+S save");
@@ -3548,6 +3560,8 @@ pub const Model = struct {
         self.file_ed_sel = null;
         self.file_ed_goto_active = false;
         self.file_ed_goto_len = 0;
+        self.file_ed_search_active = false;
+        self.file_ed_search_len = 0;
         self.file_ed_pane = .code;
         self.file_ed_notice_len = 0;
         self.requestRedraw();
@@ -3660,6 +3674,55 @@ pub const Model = struct {
         self.fileEditorApplyGoto();
     }
 
+    /// Case-sensitive literal search over the buffer. The offsets are kept in
+    /// one array so the caret and the painted highlights cannot disagree.
+    pub fn fileEditorApplySearch(self: *Model) void {
+        const q = self.file_ed_search_buf[0..self.file_ed_search_len];
+        self.file_ed_search_active = false;
+        if (q.len == 0) {
+            self.fileEditorSetNotice("Search needs a word");
+            return;
+        }
+        self.file_ed_search_hits.clearRetainingCapacity();
+        const text = self.file_ed.text();
+        var pos: usize = 0;
+        while (std.mem.indexOfPos(u8, text, pos, q)) |at| {
+            self.file_ed_search_hits.append(self.allocator, at) catch break;
+            pos = at + q.len;
+        }
+        if (self.file_ed_search_hits.items.len == 0) {
+            self.fileEditorSetNotice("No matches in this file");
+            return;
+        }
+        var idx: usize = 0;
+        while (idx < self.file_ed_search_hits.items.len and self.file_ed_search_hits.items[idx] < self.file_ed.cursor) idx += 1;
+        if (idx == self.file_ed_search_hits.items.len) idx = 0;
+        self.fileEditorSearchSelect(idx);
+        var buf: [96]u8 = undefined;
+        const msg = std.mem.print(&buf, "{d} matches · n/N to move · Ctrl+Enter sends the line", .{self.file_ed_search_hits.items.len}) catch "Matches found";
+        self.fileEditorSetNotice(msg);
+    }
+
+    fn fileEditorSearchSelect(self: *Model, idx: usize) void {
+        if (self.file_ed_search_hits.items.len == 0) return;
+        self.file_ed_search_idx = idx % self.file_ed_search_hits.items.len;
+        const q = self.file_ed_search_buf[0..self.file_ed_search_len];
+        const at = self.file_ed_search_hits.items[self.file_ed_search_idx];
+        self.file_ed.cursor = @min(at + q.len, self.file_ed.text().len);
+        self.file_ed_visual = false;
+        self.file_ed_sel = null;
+        self.requestRedraw();
+    }
+
+    pub fn fileEditorSearchNext(self: *Model, delta: i8) void {
+        const n = self.file_ed_search_hits.items.len;
+        if (n == 0) return;
+        const cur: isize = @intCast(self.file_ed_search_idx);
+        const step: isize = if (delta > 0) 1 else -1;
+        const next = @mod(cur + step, @as(isize, @intCast(n)));
+        self.fileEditorSearchSelect(@intCast(next));
+    }
+
     fn fileEditorApplyGoto(self: *Model) void {
         const spec = filerange.parse(self.file_ed_goto[0..self.file_ed_goto_len]);
         self.file_ed_goto_active = false;
@@ -3736,6 +3799,32 @@ pub const Model = struct {
             return true;
         }
 
+        // The search prompt owns keys until Enter or Esc, exactly like Ctrl+G.
+        if (self.file_ed_search_active) {
+            if (key.matches(vaxis.Key.escape, .{})) {
+                self.file_ed_search_active = false;
+                self.file_ed_search_len = 0;
+                self.requestRedraw();
+                return true;
+            }
+            if (key.matches(vaxis.Key.enter, .{})) {
+                self.fileEditorApplySearch();
+                return true;
+            }
+            if (key.matches(vaxis.Key.backspace, .{})) {
+                self.file_ed_search_len -|= 1;
+                self.requestRedraw();
+                return true;
+            }
+            const cp = key.codepoint;
+            if (!ctrl and !alt and cp >= 32 and cp < 127 and self.file_ed_search_len < self.file_ed_search_buf.len) {
+                self.file_ed_search_buf[self.file_ed_search_len] = @intCast(cp);
+                self.file_ed_search_len += 1;
+                self.requestRedraw();
+            }
+            return true;
+        }
+
         if (key.matches(vaxis.Key.escape, .{})) {
             if (self.file_ed_visual) {
                 self.file_ed_visual = false;
@@ -3784,6 +3873,16 @@ pub const Model = struct {
             self.file_ed_goto_active = true;
             self.file_ed_goto_len = 0;
             self.requestRedraw();
+            return true;
+        }
+        if (key.matches('f', .{ .ctrl = true })) {
+            self.file_ed_search_active = true;
+            self.file_ed_search_len = 0;
+            self.requestRedraw();
+            return true;
+        }
+        if (!ctrl and !alt and (key.codepoint == 'n' or key.codepoint == 'N') and self.file_ed_search_hits.items.len > 0) {
+            self.fileEditorSearchNext(if (key.codepoint == 'n') 1 else -1);
             return true;
         }
         if (ctrl and (key.codepoint == 'z' or key.codepoint == 'Z')) {
@@ -12207,6 +12306,7 @@ fn paintEditorColumn(
     sel: ?filerange.Range,
     cursor_line: usize,
     label: ?[]const u8,
+    search: []const u8,
 ) void {
     if (width < 8 or rows == 0) return;
     const gutter_digits = @max(diffview.digits(win.last), 1);
@@ -12275,6 +12375,20 @@ fn paintEditorColumn(
                 var st = seg.style;
                 st.bg = bg;
                 col = p.putClipped(col, row, seg.text, text_x + text_w - col, st);
+            }
+        }
+        // Search hits are painted last, from the SAME byte offsets n/N uses.
+        if (search.len > 0) {
+            var from: usize = 0;
+            while (std.mem.indexOfPos(u8, line, from, search)) |at| {
+                const prefix = line[0..at];
+                var col: u16 = 0;
+                var pit = vaxis.unicode.graphemeIterator(prefix);
+                while (pit.next()) |g| col += p.measure(g.bytes(prefix));
+                var hit_style = theme.selected;
+                hit_style.bg = theme.brand_faint.fg;
+                _ = p.putClipped(text_x + col, row, search, text_w -| col, hit_style);
+                from = at + search.len;
             }
         }
     }
@@ -12426,12 +12540,13 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
     // ── always-visible shortcuts: discoverability is the UX ──────
     p.fillRange(0, width, 1, " ", .{ .bg = status_bg });
     _ = p.putClipped(1, 1,
-        "Ctrl+S save · Ctrl+R code/diff/split · v select · Ctrl+G line · Ctrl+Enter add to prompt · Esc close",
+        "Ctrl+S save · Ctrl+R code/diff/split · Ctrl+F find · v select · Ctrl+G line · Ctrl+Enter add to prompt · Esc close",
         width -| 2, theme.key_hint);
 
     const rows: usize = height - 3;
     const win = fileview.windowFor(text, cursor_line, rows);
     const lang = if (self.file_ed_path) |path| lang_icons.forPath(path, false).label else "text";
+    const search_text: []const u8 = self.file_ed_search_buf[0..self.file_ed_search_len];
     const pane: []const u8 = switch (self.file_ed_pane) {
         .code => "CODE",
         .diff => "DIFF",
@@ -12448,17 +12563,21 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
         const body_y: u16 = 3;
         const body_rows: usize = if (height > 5) height - 5 else 1;
         const left_win = fileview.windowFor(baseline, cursor_line, body_rows);
-        paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null);
-        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, half -| 1, sel, cursor_line, null);
+        paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null, "");
+        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, half -| 1, sel, cursor_line, null, search_text);
     } else {
         paintEditorColumn(p, text, self.file_ed_marks, lang, win, 0, 2, rows, width, sel, cursor_line,
-            if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null);
+            if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null, search_text);
     }
 
     // ── status bar: notice + selection + mode ────────────────────
     const foot = height - 1;
     p.fillRange(0, width, foot, " ", .{ .bg = status_bg });
-    if (self.file_ed_notice_len > 0) {
+    if (self.file_ed_search_active) {
+        var sb: [128]u8 = undefined;
+        const label = std.mem.print(&sb, " /{s}_  Enter find · Esc cancel", .{search_text}) catch " /_";
+        _ = p.putClipped(1, foot, label, width -| 30, theme.brand);
+    } else if (self.file_ed_notice_len > 0) {
         _ = p.putClipped(1, foot, self.file_ed_notice[0..self.file_ed_notice_len], width -| 30, theme.hint);
     }
     var sel_buf: [64]u8 = undefined;

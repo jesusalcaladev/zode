@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - add /output command for scriptable transcript modes (tui) [`4dea4653`](https://github.com/jesusalcaladev/zode/commit/4dea4653)
 - fast navigation in the file board and focus the newest file (tui) [`9eede4ca`](https://github.com/jesusalcaladev/zode/commit/9eede4ca)
 - g/G navigation in the diff viewer too (tui) [`25d7dec6`](https://github.com/jesusalcaladev/zode/commit/25d7dec6)
+- literal in-file search with highlights and n/N navigation (tui) [`1024a148`](https://github.com/jesusalcaladev/zode/commit/1024a148)
 
 ### Bug Fixes
 
@@ -32,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - make tool header/result pairs dense in the transcript (tui) [`7710c3c2`](https://github.com/jesusalcaladev/zode/commit/7710c3c2)
 - paint failed tools with the error rail and keep them visible (tui) [`98d6dfe9`](https://github.com/jesusalcaladev/zode/commit/98d6dfe9)
 - keep explicit file operations on board cards instead of labeling them net (tui) [`a8edce55`](https://github.com/jesusalcaladev/zode/commit/a8edce55)
-- make the permission scene exercise the real modal (tui) [`2931a6cb`](https://github.com/jesusalcaladev/zode/commit/2931a6cb)
+- make the permission scene exercise the real modal (tui) [`e2cc417b`](https://github.com/jesusalcaladev/zode/commit/e2cc417b)
 
 ### Documentation
 
