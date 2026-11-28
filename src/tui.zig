@@ -12694,6 +12694,21 @@ pub fn drawStateFooter(
         }
     }
 
+    // Presentation mode is a fact about what the user is seeing: a tiny chip
+    // at the TAIL of the right group, so it is the first thing dropped on a
+    // narrow row — the model and the context gauge keep their space.
+    const mode_label: []const u8 = switch (self.outputMode()) {
+        .compact => "cmp",
+        .clean => "clean",
+        .verbose => "verb",
+    };
+    if (rn + 2 < right.len) {
+        right[rn] = .{ .text = " · ", .style = theme.line };
+        rn += 1;
+        right[rn] = .{ .text = mode_label, .style = theme.brand_soft };
+        rn += 1;
+    }
+
     // The right group gives up pieces, from the tail, until the state fits.
     //
     // The tail is the cost first, then the scroll hint, the throughput and the

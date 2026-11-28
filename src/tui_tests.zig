@@ -8198,6 +8198,23 @@ test "compact output: the tool timeline stays visible, heavy output stays folded
     try std.testing.expect(findRow(s, "-old") == null);
 }
 
+test "footer shows the active output mode as a small chip" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.setOutputMode(.compact);
+    var buf: [512]u8 = undefined;
+    const s = try drawTest(&m, arena_state.allocator(), 110, 30);
+    const foot = rowText(s, s.size.height - 1, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, foot, "cmp") != null);
+
+    m.setOutputMode(.verbose);
+    const s2 = try drawTest(&m, arena_state.allocator(), 110, 30);
+    const foot2 = rowText(s2, s2.size.height - 1, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, foot2, "verb") != null);
+}
+
 test "Ctrl+Y cycles compact → clean → verbose with the same structured history" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
