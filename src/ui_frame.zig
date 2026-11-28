@@ -23,7 +23,7 @@
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
 /// Scenes: welcome · turn · tools · compact · errors · batch · stream · bash · diff ·
-///         review · board · ask · perm ·
+///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
 const vaxis = @import("vaxis");
@@ -96,6 +96,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "bash", .fill = sceneBash },
         .{ .name = "diff", .fill = sceneDiff },
         .{ .name = "review", .fill = sceneReview },
+        .{ .name = "find", .fill = sceneFind },
         .{ .name = "board", .fill = sceneBoard },
         .{ .name = "bigwrite", .fill = sceneBigWrite },
         .{ .name = "ask", .fill = sceneAsk },
@@ -468,6 +469,25 @@ fn sceneReview(m: *tui.Model) void {
     m.file_ed_added = 2;
     m.file_ed_removed = 1;
     m.fileEditorSetNotice("Selection L4-8 · Ctrl+Enter adds it to the prompt");
+}
+
+/// In-file search inside the review editor: the caret sits on the first hit
+/// and every occurrence is highlighted from the same byte offsets.
+fn sceneFind(m: *tui.Model) void {
+    m.pushHeader(.idle);
+    m.pushKind(.user, "find the range parser call");
+    const body =
+        \\const a = parse("40-120") orelse return;
+        \\const b = otherCall();
+        \\const c = parse("1-5") orelse return;
+        \\
+    ;
+    m.file_ed.load(body) catch {};
+    m.file_ed_path = m.allocator.dupe(u8, "src/lib/filerange.zig") catch null;
+    m.file_ed_active = true;
+    @memcpy(m.file_ed_search_buf[0..6], "parse(");
+    m.file_ed_search_len = 6;
+    m.fileEditorApplySearch();
 }
 
 /// The file-intelligence board: one card per touched file, with real stats.
