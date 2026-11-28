@@ -1703,6 +1703,19 @@ test "footer: the right-hand group fits and is not cut" {
     try std.testing.expect(std.mem.indexOf(u8, row, "kimi") != null);
 }
 
+test "diff viewer: g and G jump to the first and last changed file" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.recordFileIntel("src/a.zig", null, 1, 0, false, .modified);
+    m.recordFileIntel("src/b.zig", null, 1, 0, false, .modified);
+    m.recordFileIntel("src/c.zig", null, 1, 0, false, .modified);
+    try std.testing.expect(m.openDiffViewer());
+    _ = m.diffViewerHandleKey(.{ .codepoint = 'g' });
+    try std.testing.expectEqual(@as(usize, 0), m.diff_viewer_sel);
+    _ = m.diffViewerHandleKey(.{ .codepoint = 'G' });
+    try std.testing.expectEqual(@as(usize, 2), m.diff_viewer_sel);
+}
+
 test "diff viewer: f folds a hunk into a one-line marker" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - show real change totals in the file board footer (tui) [`15fce500`](https://github.com/jesusalcaladev/zode/commit/15fce500)
 - **BREAKING CHANGE:** give !cmd output the same compact header and duration as tools (tui) [`149e6270`](https://github.com/jesusalcaladev/zode/commit/149e6270)
 - add /output command for scriptable transcript modes (tui) [`4dea4653`](https://github.com/jesusalcaladev/zode/commit/4dea4653)
-- fast navigation in the file board and focus the newest file (tui) [`4f6bd04a`](https://github.com/jesusalcaladev/zode/commit/4f6bd04a)
+- fast navigation in the file board and focus the newest file (tui) [`9eede4ca`](https://github.com/jesusalcaladev/zode/commit/9eede4ca)
+- g/G navigation in the diff viewer too (tui) [`feb69bab`](https://github.com/jesusalcaladev/zode/commit/feb69bab)
 
 ### Bug Fixes
 

@@ -3339,6 +3339,16 @@ pub const Model = struct {
             self.diff_viewer_scroll = 0;
             return true;
         }
+        if (key.matches(vaxis.Key.home, .{}) or (!key.mods.ctrl and key.codepoint == 'g')) {
+            self.diff_viewer_sel = 0;
+            self.diff_viewer_scroll = 0;
+            return true;
+        }
+        if (key.matches(vaxis.Key.end, .{}) or (!key.mods.ctrl and key.codepoint == 'G')) {
+            self.diff_viewer_sel = n - 1;
+            self.diff_viewer_scroll = 0;
+            return true;
+        }
         if (key.matches(vaxis.Key.page_down, .{}) or key.codepoint == 6) { // ctrl+f
             self.diff_viewer_scroll +|= 10;
             return true;
@@ -13073,7 +13083,7 @@ pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) voi
     var title_buf: [96]u8 = undefined;
     const title = std.mem.print(&title_buf, " Diff viewer  ({d}/{d} files) ", .{ sel + 1, n }) catch " Diff viewer ";
     _ = p.putText(x0 + 2, y0, title, theme.accent_bold);
-    const hint = " ↑↓ file · PgUp/PgDn · f fold · s side-by-side · Enter jump · Esc close ";
+    const hint = " ↑↓/j k file · g/G ends · PgUp/PgDn · f fold · s side-by-side · Enter jump · Esc close ";
     _ = p.putClipped(x0 + 2, y0 + box_h - 1, hint, box_w -| 4, theme.hint);
 
     // File list area
