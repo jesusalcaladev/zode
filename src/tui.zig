@@ -77,9 +77,13 @@ pub const StatusKind = enum {
 
 /// 33.9: transient notifications channel (absolutely positioned, no layout shift).
 pub const Notification = struct {
+    pub const Tone = enum { info, warn, err };
+
     text: [160]u8 = undefined,
     len: usize = 0,
     frames: u64 = 0,
+    /// Structured tone: the painter never guesses severity from the text.
+    tone: Tone = .info,
 
     pub fn slice(self: *const Notification) []const u8 {
         return self.text[0..self.len];
@@ -3168,7 +3172,7 @@ pub const Model = struct {
         if (searchIsRegex(q)) {
             const re = regex.Regex.compile(searchPattern(q));
             if (!re.isValid()) {
-                self.pushNotification("Search: invalid regex (check [ ] or trailing \\)");
+                self.pushNotifTone("Search: invalid regex (check [ ] or trailing \\)", .warn);
                 return;
             }
         }
@@ -3191,7 +3195,7 @@ pub const Model = struct {
         if (n == 0) {
             // A toast, not a transcript paragraph: search feedback used to be
             // appended to the session and re-sent to the model on later turns.
-            if (self.search_has_query) self.pushNotification("Search: no matches");
+            if (self.search_has_query) self.pushNotifTone("Search: no matches", .warn);
             return false;
         }
         if (forward) {
@@ -3216,7 +3220,7 @@ pub const Model = struct {
             self.runTranscriptSearch();
             self.closeTranscriptSearch();
             if (self.search_matches.items.len == 0 and self.search_query_len > 0) {
-                self.pushNotification("Search: no matches");
+                self.pushNotifTone("Search: no matches", .warn);
             } else if (self.search_matches.items.len > 0) {
                 var note_buf: [64]u8 = undefined;
                 const note = std.mem.print(&note_buf, "Search: {d}/{d}", .{ self.search_current + 1, self.search_matches.items.len }) catch "Search";
@@ -8962,6 +8966,10 @@ pub const Model = struct {
     /// Push a transient notification (33.9). Absolutely positioned; no layout shift.
     /// Keeps a bounded queue (drops the oldest when full). Safe to call from UI thread.
     pub fn pushNotification(self: *Model, text: []const u8) void {
+        self.pushNotifTone(text, .info);
+    }
+
+    pub fn pushNotifTone(self: *Model, text: []const u8, tone: Notification.Tone) void {
         if (text.len == 0) return;
         if (self.notification_len == max_notifications) {
             // Drop oldest: shift left.
@@ -8975,6 +8983,7 @@ pub const Model = struct {
         const nlen = @min(text.len, n.text.len);
         @memcpy(n.text[0..nlen], text[0..nlen]);
         n.len = nlen;
+        n.tone = tone;
         n.frames = 240; // ~4s at 60fps
         self.notification_len += 1;
         self.requestRedraw();
@@ -10495,12 +10504,12 @@ pub fn drawCopyToast(p: *Painter, width: u16, height: u16, text: []const u8) voi
 }
 
 /// 33.9: transient notification toast, absolutely positioned at (top-right, y).
-pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const u8, y: u16) void {
+pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const u8, tone: Notification.Tone, y: u16) void {
     if (width < 10 or height < 4) return;
     const pad: u16 = 2;
     const toast_h: u16 = 3;
     if (y + toast_h >= height) return;
-    const max_text_w: u16 = if (width > 2 * pad + 8) width - 2 * pad - 4 else 8;
+    const max_text_w: u16 = if (width > 2 * pad + 10) width - 2 * pad - 6 else 8;
     // Measure COLUMNS, not bytes: clipping a UTF-8 notification by byte count
     // cut graphemes in half and painted U+FFFD into the toast.
     var cols: u16 = 0;
@@ -10513,15 +10522,27 @@ pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const
         }
     }
     const text_w: u16 = @min(cols, max_text_w);
-    const toast_w: u16 = @min(@max(text_w + 4, 20), width -| 2 * pad);
+    const toast_w: u16 = @min(@max(text_w + 6, 22), width -| 2 * pad);
     const toast_x: u16 = width -| toast_w -| pad;
 
     drawRoundedBox(p, toast_x, y, toast_w, toast_h, theme.code_bg, theme.line_bright);
 
-    // Left aligned inside the box, clipped by GRAPHEMES through putClipped.
-    const inner_w: u16 = if (toast_w > 4) toast_w - 4 else 0;
+    // A structured tone glyph, then left-aligned text clipped by GRAPHEMES
+    // through putClipped. No severity is sniffed out of the rendered string.
+    const glyph: []const u8 = switch (tone) {
+        .info => "·",
+        .warn => "!",
+        .err => "✗",
+    };
+    const glyph_style: vaxis.Style = switch (tone) {
+        .info => theme.hint,
+        .warn => theme.warn,
+        .err => theme.err,
+    };
+    const inner_w: u16 = if (toast_w > 6) toast_w - 6 else 0;
     if (inner_w == 0) return;
-    _ = p.putClipped(toast_x + 2, y + 1, text, inner_w, theme.ink);
+    _ = p.putClipped(toast_x + 2, y + 1, glyph, 2, glyph_style);
+    _ = p.putClipped(toast_x + 4, y + 1, text, inner_w, theme.ink);
 }
 
 /// The prompt. No box, no borders, no top rule of its own: the hairline above

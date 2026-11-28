@@ -3369,6 +3369,20 @@ test "search: an invalid regex says so instead of silently finding nothing" {
     try std.testing.expect(m.notification_len > 0);
     const note = m.notifications[0].slice();
     try std.testing.expect(std.mem.indexOf(u8, note, "invalid regex") != null);
+    try std.testing.expectEqual(tui.Notification.Tone.warn, m.notifications[0].tone);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const s = try drawTest(&m, arena_state.allocator(), 90, 20);
+    var buf: [256]u8 = undefined;
+    var found = false;
+    for (0..s.size.height) |r| {
+        const row = rowText(s, @intCast(r), &buf);
+        if (std.mem.indexOf(u8, row, "invalid regex") != null) {
+            found = true;
+            try std.testing.expect(std.mem.indexOf(u8, row, "!") != null);
+        }
+    }
+    try std.testing.expect(found);
 }
 
 test "toast: a clipped UTF-8 notification never paints a broken grapheme" {

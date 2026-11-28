@@ -524,7 +524,7 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
                 continue;
             }
             self.notifications[i].frames -= 1;
-            tui.drawNotificationToast(&p, width, height, self.notifications[i].slice(), notif_y);
+            tui.drawNotificationToast(&p, width, height, self.notifications[i].slice(), self.notifications[i].tone, notif_y);
             notif_y +|= 4;
             i += 1;
         }
