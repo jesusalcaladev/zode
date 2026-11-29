@@ -168,6 +168,9 @@ const skill_cmd = @import("agent/skill_cmd.zig");
 const tool_messages = @import("agent/tool_messages.zig");
 const tool_worktree = @import("agent/tool_worktree.zig");
 const cmd_dispatch = @import("agent/cmd_dispatch.zig");
+const tool_review = @import("agent/tool_review.zig");
+const tool_memory = @import("agent/tool_memory.zig");
+const tool_config = @import("agent/tool_config.zig");
 
 // The `/help` tables live with the commands they document. Re-exported because
 // the palette builds its items from `commands`, and that is not a commands
@@ -5643,135 +5646,18 @@ fn worktreeCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, aren
 /// already allowed (`Config(<key>)` in the persisted allowlist). Secrets are
 /// never reachable — the whitelist has no credential keys, and an unknown key
 /// is refused with the full list.
-fn configCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, _arena: std.mem.Allocator, budget: *ResultBudget) usize {
-    var astate = std.heap.ArenaAllocator.init(m.allocator);
-    defer astate.deinit();
-    const arena = astate.allocator();
-    _ = _arena;
-
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, call.args_json, .{}) catch {
-        const msg = "config needs operation=get|set and a key. Example: {\"operation\":\"get\",\"key\":\"model\"}.";
-        m.pushToolDone("config", "malformed arguments", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
+/// The config tool lives in `agent/tool_config.zig`.
+fn configOps() tool_config.Ops {
+    return .{
+        .read_only = struct { fn f() bool { return read_only; } }.f,
+        .is_always_allowed = isAlwaysAllowed,
+        .set_always_allowed = setAlwaysAllowed,
+        .to_setting = configmenuToSetting,
+        .cap_store = capStoreAppendToolResult,
     };
-    if (parsed != .object) {
-        const msg = "config needs a JSON object with operation and key.";
-        m.pushToolDone("config", "malformed arguments", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    }
-    const obj = parsed.object;
-    const op_v = obj.get("operation") orelse {
-        const msg = "config needs operation=get|set.";
-        m.pushToolDone("config", "missing operation", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    };
-    if (op_v != .string) {
-        const msg = "operation must be the string \"get\" or \"set\".";
-        m.pushToolDone("config", "bad operation", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    }
-    const is_set = std.ascii.eqlIgnoreCase(op_v.string, "set");
-    if (!is_set and !std.ascii.eqlIgnoreCase(op_v.string, "get")) {
-        const msg = "operation must be get or set.";
-        m.pushToolDone("config", "bad operation", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    }
-    const key_v = obj.get("key") orelse {
-        const msg = "config needs a key.";
-        m.pushToolDone("config", "missing key", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    };
-    if (key_v != .string) {
-        const msg = "key must be a string.";
-        m.pushToolDone("config", "bad key", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    }
-
-    // Whitelist first: an unknown key is refused WITH the list of known ones.
-    const key = configkeys_mod.fromName(key_v.string) orelse {
-        const msg = configkeys_mod.unknownKeyText(arena, key_v.string) catch "unknown config key";
-        m.pushToolDone("config", "unknown key", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    };
-
-    // Secrets are never returned, even on a get. (No credential key is in the
-    // whitelist today; this keeps the invariant explicit if one is added.)
-    if (key.isSecret()) {
-        const msg = configkeys_mod.secretPresenceText(arena, key.name(), false) catch "value never shown";
-        m.pushToolDone("config", "value masked", 0, msg, true);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    }
-
-    if (!is_set) {
-        const cs = configmenuToSetting(key);
-        const value = commands_mod.settingsValue(m, cs);
-        defer m.allocator.free(value);
-        const msg = std.fmt.allocPrint(arena, "{s}: {s}", .{ key.name(), value }) catch key.name();
-        m.pushToolDone("config", "get", 0, msg, true);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    }
-
-    // set: validate the value first (cheap, before any dialog or write).
-    const value_v = obj.get("value") orelse {
-        const msg = "config set needs a `value`.";
-        m.pushToolDone("config", "missing value", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    };
-    if (value_v != .string or !configkeys_mod.validValue(key, value_v.string)) {
-        const msg = std.fmt.allocPrint(arena, "invalid value for {s}. {s}", .{
-            key.name(),
-            if (key.values()) |vs| std.fmt.allocPrint(arena, "Accepted: {s}", .{std.mem.join(arena, ", ", vs) catch ""}) catch "" else "any non-empty value",
-        }) catch "invalid value";
-        m.pushToolDone("config", "invalid value", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    }
-
-    // WRITE GATE: plan mode blocks; otherwise ask unless already allowed.
-    var subj_buf: [64]u8 = undefined;
-    const subject = configkeys_mod.permitSubject(key, &subj_buf) orelse "Config";
-    if (read_only) {
-        const msg = "PLAN MODE is on: config set is a write and did not run. End the plan for approval first.";
-        m.pushToolDone("config", "refused (plan mode)", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-        return 1;
-    }
-    if (key.needsWriteDialog() and !isAlwaysAllowed(subject)) {
-        const detail = std.fmt.allocPrint(arena, "change {s} to '{s}' for this session and future ones", .{ key.name(), value_v.string }) catch key.name();
-        const answer = m.requestPermission("config", detail);
-        switch (answer) {
-            .allow_always => {
-                setAlwaysAllowed(m, subject);
-            },
-            .allow => {},
-            else => {
-                const msg = "denied: permission required to change this setting.";
-                m.pushToolDone("config", "denied", 0, msg, false);
-                capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-                return 1;
-            },
-        }
-    }
-
-    // Apply the value to the live session, then persist the full snapshot so a
-    // single-key set does not erase other settings on disk.
-    commands_mod.applySettingValue(m, configmenuToSetting(key), value_v.string);
-    commands_mod.persistSettings(m);
-    const msg = std.fmt.allocPrint(arena, "{s} set to '{s}' (saved to config.json)", .{ key.name(), value_v.string }) catch "setting changed";
-    m.pushToolDone("config", "set", 0, msg, true);
-    capStoreAppendToolResult(m, s, call.id, "config", msg, arena, budget);
-    return 1;
+}
+fn configCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget) usize {
+    return tool_config.configCall(m, s, call, arena, budget, configOps());
 }
 
 fn configmenuToSetting(k: configkeys_mod.Key) configmenu.Setting {
@@ -5786,349 +5672,48 @@ fn configmenuToSetting(k: configkeys_mod.Key) configmenu.Setting {
     };
 }
 
-/// Phase 32.2: `advisor` — one independent LLM call at a checkpoint.
-///
-/// No arguments: the whole conversation is forwarded automatically. The
-/// advisor is a `task`-shaped subagent: effort low, read-only tools, no
-/// conversation it did not receive, no new transport. It sees the serialized
-/// session and the anti-sycophancy calibration; it cannot change anything.
-///
-/// The caller is responsible for making the deliverable DURABLE before calling
-/// (write the file, stage the change): this call takes time, and an unwritten
-/// result does not persist through it. The tool itself only advises.
-fn advisorCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, _arena: std.mem.Allocator, budget: *ResultBudget) usize {
-    var astate = std.heap.ArenaAllocator.init(m.allocator);
-    defer astate.deinit();
-    const arena = astate.allocator();
-    _ = _arena;
-
-    m.pushToolStart("advisor", "independent review of the conversation");
-
-    // Forward the WHOLE conversation: role + content of every message, in
-    // order. Tool calls and results are included as their text, so the advisor
-    // sees the evidence, not just the model's summary of it.
-    var wm: std.ArrayList(agentroles.WindowMsg) = .empty;
-    for (s.messages.items) |sm| {
-        if (isHarnessInternalUserMessage(sm.content)) continue;
-        const role_name: []const u8 = switch (sm.role) {
-            .system => "system",
-            .user => "user",
-            .assistant => "assistant",
-            .tool => "tool",
-        };
-        wm.append(arena, .{ .role = role_name, .content = sm.content }) catch break;
-    }
-    const transcript = agentroles.serializeWindow(arena, wm.items) catch "";
-
-    const prompt = std.fmt.allocPrint(arena,
-        "You are an independent advisor. Read the conversation below and give one short, specific piece of advice about the work in progress.\n" ++
-            "CALIBRATION: a passing self-test is NOT evidence the advice is wrong — it is evidence your test does not check what the advice is checking. " ++
-            "If your advice conflicts with data the agent already retrieved, say so plainly; do not assume the agent is wrong. " ++
-            "Be concrete: name the file, the step or the assumption. 'Looks good' is not advice.\n\n" ++
-            "--- conversation ---\n{s}\n--- end ---\n",
-        .{transcript},
-    ) catch "Advise on the conversation above.";
-
-    const task = subagent_mod.Task{
-        .description = "independent checkpoint advice",
-        .prompt = prompt,
-        .role = "explore", // read-only tool set, effort low (the default)
+/// Review tools live in `agent/tool_review.zig`.
+fn reviewOps() tool_review.Ops {
+    return .{
+        .io = io_global,
+        .turn_files = struct {
+            fn f() []const []const u8 { return turn_stats.files.items; }
+        }.f,
+        .note_review = struct {
+            fn f(m_: *tui.Model) void { m_.auto_check.gate.noteReview(); }
+        }.f,
+        .note_reviews = struct {
+            fn f() void { turn_stats.reviews += 1; }
+        }.f,
+        .set_not_repo = struct {
+            fn f(m_: *tui.Model) void { m_.auto_check.gate.reviewable = false; }
+        }.f,
+        .run_subagent = runSubagent,
+        .cap_store = capStoreAppendToolResult,
     };
-    var rep = subagent_mod.Report{};
-    const text = runSubagent(m, task, &rep);
-    m.pushToolDone("advisor", "advice", 0, text, true);
-    capStoreAppendToolResult(m, s, call.id, "advisor", text, arena, budget);
-    return 1;
 }
-
-/// `writes` at the moment of the review, so an edit afterwards makes the diff unreviewed
-/// again — the same staleness arithmetic the verification uses, for the same reason.
-fn reviewCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, _arena: std.mem.Allocator, budget: *ResultBudget) usize {
-    var astate = std.heap.ArenaAllocator.init(m.allocator);
-    defer astate.deinit();
-    const arena = astate.allocator();
-    _ = _arena;
-
-    m.pushToolStart("review", "your own diff");
-
-    if (turn_stats.files.items.len == 0) {
-        const none =
-            "Nothing to review: you have not changed a file this turn, so there is no " ++
-            "diff of yours to read.";
-        m.pushToolDone("review", "nothing to review", 0, none, true);
-        capStoreAppendToolResult(m, s, call.id, "review", none, arena, budget);
-        return 1;
-    }
-
-    // The diff of the turn's own files, and ONLY those. `git diff -- <paths>` with the
-    // paths this turn produced; without them a review in a dirty tree is a review of
-    // the whole repository, which is not a review of anything.
-    var argv: std.ArrayList(u8) = .empty;
-    argv.appendSlice(arena, "git diff --") catch {};
-    for (turn_stats.files.items) |f| {
-        argv.append(arena, ' ') catch {};
-        argv.appendSlice(arena, f) catch {};
-    }
-
-    const r = bg_tool.runForeground(arena, io_global, argv.items, 20, 64 * 1024) catch |err| {
-        const msg = std.fmt.allocPrint(
-            arena,
-            "could not read the diff ({t}). If this is not a git repository there is nothing to review with, and the harness cannot require it.",
-            .{err},
-        ) catch "could not read the diff";
-        m.pushToolDone("review", "no diff", 0, msg, true);
-        capStoreAppendToolResult(m, s, call.id, "review", msg, arena, budget);
-        return 1;
-    };
-
-    if (std.mem.startsWith(u8, r.stdout, "fatal:") or std.mem.startsWith(u8, r.stderr, "fatal:")) {
-        // Not a repository, or no git. The same direction as `cannot_verify`: the
-        // reviewable flag is cleared so the gate stops asking for something that cannot
-        // be produced, and the model is told why in one sentence.
-        m.auto_check.gate.reviewable = false;
-        const msg = review_mod.notARepoText;
-        m.pushToolDone("review", "not a git repository", 0, msg, true);
-        capStoreAppendToolResult(m, s, call.id, "review", msg, arena, budget);
-        return 1;
-    }
-
-    var out: std.ArrayList(u8) = .empty;
-    if (r.stdout.len == 0) {
-        // An empty diff with files touched happens: the model wrote a file identical to
-        // what was already there, or committed it. Either way there is nothing to read,
-        // and a review step that says so is more useful than a diff of zero bytes with
-        // eight checklist items above it.
-        out.appendSlice(arena, "The diff of the files you changed this turn is EMPTY: they match what is already in the repository. Nothing to review.") catch {};
-    } else {
-        out.appendSlice(arena, r.stdout) catch {};
-        if (r.stdout[r.stdout.len - 1] != '\n') out.append(arena, '\n') catch {};
-        if (r.truncated) out.appendSlice(arena, bg_tool.foreground_truncation_notice) catch {};
-    }
-
-    const body = review_mod.checklist(arena, turn_stats.files.items, r.stdout.len) catch
-        "Read the diff above and look at it.";
-    out.appendSlice(arena, "\n") catch {};
-    out.appendSlice(arena, body) catch {};
-
-    // The record. AFTER the diff is in hand, never before: a review that produced
-    // nothing must not count, or the model satisfies the gate by calling `review` in a
-    // project where git cannot see the change.
-    m.auto_check.gate.noteReview();
-    turn_stats.reviews += 1;
-
-    const text = out.items;
-    m.pushToolDone("review", std.fmt.allocPrint(arena, "{d} file(s), ~{d} KB", .{
-        turn_stats.files.items.len,
-        r.stdout.len / 1024,
-    }) catch "your own diff", 0, text, null);
-    capStoreAppendToolResult(m, s, call.id, "review", text, arena, budget);
-    return 1;
+fn advisorCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget) usize {
+    return tool_review.dispatch(m, s, call, arena, budget, reviewOps(), "advisor");
+}
+fn reviewCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget) usize {
+    return tool_review.dispatch(m, s, call, arena, budget, reviewOps(), "review");
 }
 
 /// into a broken turn.
-fn memoryCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, _arena: std.mem.Allocator, budget: *ResultBudget) usize {
-    var astate = std.heap.ArenaAllocator.init(m.allocator);
-    defer astate.deinit();
-    const arena = astate.allocator();
-    _ = _arena;
-
-    const gpa = m.allocator;
-    const v = std.json.parseFromSliceLeaky(std.json.Value, arena, call.args_json, .{}) catch {
-        const bad = "The `memory` call needs {\"operation\": \"search|list|get|pending|approve|propose\", ...}.";
-        m.pushToolDone("memory", "malformed arguments", 0, bad, false);
-        capStoreAppendToolResult(m, s, call.id, "memory", bad, arena, budget);
-        return 1;
+/// The memory tool lives in `agent/tool_memory.zig`.
+fn memoryOps() tool_memory.Ops {
+    return .{
+        .io = io_global,
+        .cwd = struct { fn f() []const u8 { return project_info.cwd(); } }.f,
+        .root = struct { fn f() ?[]const u8 { return project_info.root(); } }.f,
+        .sanitize_id = sanitizeMemoryId,
+        .cap_store = capStoreAppendToolResult,
     };
-    var op: []const u8 = "search";
-    var query: []const u8 = "";
-    var id: []const u8 = "";
-    var title: []const u8 = "";
-    var body: []const u8 = "";
-    var tags: []const u8 = "";
-    var budget_bytes: usize = 4000;
-    if (v == .object) {
-        if (v.object.get("operation")) |x| {
-            if (x == .string) op = x.string;
-        }
-        if (v.object.get("query")) |x| {
-            if (x == .string) query = x.string;
-        }
-        if (v.object.get("id")) |x| {
-            if (x == .string) id = x.string;
-        }
-        if (v.object.get("title")) |x| {
-            if (x == .string) title = x.string;
-        }
-        if (v.object.get("body")) |x| {
-            if (x == .string) body = x.string;
-        }
-        if (v.object.get("tags")) |x| {
-            if (x == .string) tags = x.string;
-        }
-        if (v.object.get("budget")) |x| {
-            if (x == .integer and x.integer > 0) budget_bytes = @intCast(@min(x.integer, 64 * 1024));
-        }
-    }
-
-    const cwd = project_info.cwd();
-    const repo_root = project_info.root();
-    var store = memory_store.Store.discover(gpa, io_global, cwd, repo_root) catch
-        memory_store.Store{ .gpa = gpa, .io = io_global };
-    defer store.deinit();
-
-    var out: []u8 = &.{};
-    var owned = false;
-    defer if (owned and out.len > 0) gpa.free(out);
-
-    const annotateStaleness = struct {
-        fn run(alloc: std.mem.Allocator, io: std.Io, cwd_path: []const u8, root: ?[]const u8, entries: []memory_mod.Entry) void {
-            for (entries) |*e| {
-                e.staleness = memory_mod.stalenessNote(alloc, io, cwd_path, root, e.*);
-            }
-        }
-        fn freeNotes(alloc: std.mem.Allocator, entries: []memory_mod.Entry) void {
-            for (entries) |*e| {
-                if (e.staleness.len > 0) alloc.free(@constCast(e.staleness));
-                e.staleness = "";
-            }
-        }
-    };
-
-    if (std.ascii.eqlIgnoreCase(op, "list")) {
-        var buf: [memory_mod.max_scan_entries]memory_mod.Entry = undefined;
-        const entries = store.loadAll(&buf) catch &.{};
-        defer store.freeEntries(@constCast(entries));
-        annotateStaleness.run(gpa, io_global, cwd, repo_root, @constCast(entries));
-        defer annotateStaleness.freeNotes(gpa, @constCast(entries));
-        out = memory_mod.renderList(gpa, entries) catch @constCast("(could not list memories)");
-        owned = out.ptr != "(could not list memories)".ptr;
-    } else if (std.ascii.eqlIgnoreCase(op, "get")) {
-        if (id.len == 0) {
-            out = @constCast("memory get requires `id`.");
-        } else {
-            var buf: [memory_mod.max_scan_entries]memory_mod.Entry = undefined;
-            const entries = store.loadAll(&buf) catch &.{};
-            defer store.freeEntries(@constCast(entries));
-            var found_idx: ?usize = null;
-            for (entries, 0..) |e, i| if (std.mem.eql(u8, e.id, id)) {
-                found_idx = i;
-                break;
-            };
-            if (found_idx) |fi| {
-                var one_arr = [_]memory_mod.Entry{entries[fi]};
-                annotateStaleness.run(gpa, io_global, cwd, repo_root, &one_arr);
-                defer annotateStaleness.freeNotes(gpa, &one_arr);
-                const r = memory_mod.consult(gpa, &one_arr, "", @max(budget_bytes, 1024)) catch null;
-                if (r) |res| {
-                    out = res.text;
-                    owned = true;
-                } else out = @constCast("(could not read memory)");
-            } else {
-                out = std.fmt.allocPrint(gpa, "No approved memory with id \"{s}\". Use `pending`/`list`.", .{id}) catch @constCast("memory not found");
-                owned = out.ptr != "memory not found".ptr;
-            }
-        }
-    } else if (std.ascii.eqlIgnoreCase(op, "pending")) {
-        // Show pending proposals (files in pending/).
-        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        if (store.root.len == 0) {
-            // Try resolving so we can tell the user where proposals would live.
-            var s2 = memory_store.Store.resolveForProject(gpa, io_global, cwd, repo_root, false) catch store;
-            defer if (s2.root.ptr != store.root.ptr) s2.deinit();
-            if (s2.root.len == 0) out = @constCast("[Pending memory proposals]\n(no project memory store yet)\n") else store = s2;
-        }
-        if (out.len == 0) {
-            const dir_path = store.pendingPath(&path_buf) orelse "";
-            if (dir_path.len == 0) {
-                out = @constCast("[Pending memory proposals]\n(no pending directory)\n");
-            } else {
-                var dir = std.Io.Dir.cwd().openDir(io_global, dir_path, .{ .iterate = true }) catch null;
-                if (dir) |*d| {
-                    defer d.close(io_global);
-                    var list: std.ArrayListUnmanaged(u8) = .empty;
-                    defer list.deinit(gpa);
-                    list.appendSlice(gpa, "[Pending memory proposals]\n") catch {};
-                    var n: usize = 0;
-                    var it = d.iterate();
-                    while (it.next(io_global) catch null) |ent| {
-                        if (ent.kind != .file or !std.mem.endsWith(u8, ent.name, ".md")) continue;
-                        list.appendSlice(gpa, "- ") catch {};
-                        list.appendSlice(gpa, ent.name[0 .. ent.name.len - 3]) catch {};
-                        list.appendSlice(gpa, " (approve with memory operation=approve id=...)\n") catch {};
-                        n += 1;
-                    }
-                    if (n == 0) list.appendSlice(gpa, "(no pending proposals)\n") catch {};
-                    out = list.toOwnedSlice(gpa) catch @constCast("(could not list pending proposals)");
-                    owned = true;
-                } else {
-                    out = @constCast("[Pending memory proposals]\n(no pending proposals)\n");
-                }
-            }
-        }
-    } else if (std.ascii.eqlIgnoreCase(op, "approve")) {
-        if (id.len == 0) {
-            out = @constCast("memory approve requires `id` of a pending proposal.");
-        } else {
-            var s2 = memory_store.Store.resolveForProject(gpa, io_global, cwd, repo_root, false) catch store;
-            defer if (s2.root.ptr != store.root.ptr) s2.deinit();
-            const ok = s2.approvePending(id) catch false;
-            if (ok) {
-                out = std.fmt.allocPrint(gpa, "Approved memory proposal \"{s}\". It is now in the project memory store.", .{id}) catch @constCast("Approved.");
-                owned = out.ptr != "Approved.".ptr;
-            } else {
-                out = std.fmt.allocPrint(gpa, "No pending proposal \"{s}\" to approve.", .{id}) catch @constCast("No pending proposal found.");
-                owned = out.ptr != "No pending proposal found.".ptr;
-            }
-        }
-    } else if (std.ascii.eqlIgnoreCase(op, "propose")) {
-        if (body.len == 0) {
-            out = @constCast("memory propose requires `body` (and ideally `title`/`evidence`). Proposal was not saved.");
-        } else {
-            var s2 = memory_store.Store.resolveForProject(gpa, io_global, cwd, repo_root, true) catch {
-                out = @constCast("Could not resolve the project memory store for this repository.");
-                m.pushToolDone("memory", "store unavailable", 0, out, true);
-                capStoreAppendToolResult(m, s, call.id, "memory", out, arena, budget);
-                return 1;
-            };
-            defer s2.deinit();
-            const use_title = if (title.len > 0) title else "Proposed memory";
-            var id_buf: [64]u8 = undefined;
-            const use_id = if (id.len > 0) id else blk: {
-                const ts = std.Io.Timestamp.now(io_global, .real).toSeconds();
-                break :blk std.mem.print(&id_buf, "proposal-{d}", .{ts}) catch "proposal";
-            };
-            s2.savePending(use_id, use_title, tags, "proposed by agent; user approval required", body) catch {
-                out = @constCast("Could not save the memory proposal.");
-                m.pushToolDone("memory", "save failed", 0, out, false);
-                capStoreAppendToolResult(m, s, call.id, "memory", out, arena, budget);
-                return 1;
-            };
-            out = std.fmt.allocPrint(gpa, "Saved pending memory proposal \"{s}\" ({s}). It is NOT durable until the user approves it. " ++
-                "Ask the user to approve with: memory operation=approve id={s}", .{ use_title, use_id, use_id }) catch @constCast("Saved pending proposal; user approval required.");
-            owned = out.ptr != "Saved pending proposal; user approval required.".ptr;
-        }
-    } else { // search (relevance-ranked recall)
-        var buf: [memory_mod.max_scan_entries]memory_mod.Entry = undefined;
-        const entries = store.loadAll(&buf) catch &.{};
-        defer store.freeEntries(@constCast(entries));
-        if (store.root.len == 0) {
-            out = @constCast("[Project memory]\n(no per-project memory store found; approved memories live in .zode/memory/)\n");
-        } else {
-            annotateStaleness.run(gpa, io_global, cwd, repo_root, @constCast(entries));
-            defer annotateStaleness.freeNotes(gpa, @constCast(entries));
-            const r = memory_mod.consult(gpa, entries, query, budget_bytes) catch null;
-            if (r) |res| {
-                out = res.text;
-                owned = true;
-            } else out = @constCast("(could not consult memory)");
-        }
-    }
-
-    const summary = std.fmt.allocPrint(arena, "memory({s})", .{op}) catch "memory";
-    m.pushToolDone("memory", summary, 0, out, null);
-    capStoreAppendToolResult(m, s, call.id, "memory", out, arena, budget);
-    return 1;
 }
+fn memoryCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget) usize {
+    return tool_memory.memoryCall(m, s, call, arena, budget, memoryOps());
+}
+
 fn askCallOps() tool_ask.Ops {
     return .{
         .is_bypass = struct {

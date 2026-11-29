@@ -63,7 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract session title generation (agent) [`9173836d`](https://github.com/jesusalcaladev/zode/commit/9173836d)
 - extract session replay (agent) [`3e50f475`](https://github.com/jesusalcaladev/zode/commit/3e50f475)
 - extract ask, skill command and message tools (agent) [`2d9ee812`](https://github.com/jesusalcaladev/zode/commit/2d9ee812)
-- extract worktree tool and command dispatch (agent) [`a3badb34`](https://github.com/jesusalcaladev/zode/commit/a3badb34)
+- extract worktree tool and command dispatch (agent) [`88034489`](https://github.com/jesusalcaladev/zode/commit/88034489)
+- extract review, memory and config tools (agent) [`1a43cb4a`](https://github.com/jesusalcaladev/zode/commit/1a43cb4a)
 
 ### Performance
 
