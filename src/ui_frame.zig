@@ -282,16 +282,16 @@ fn sceneWelcome(m: *tui.Model) void {
 
 fn sceneTurn(m: *tui.Model) void {
     m.pushHeader(.idle);
-    m.pushKind(.user, "reescribe el theme y dime qué contrasta mal");
+    m.pushKind(.user, "rewrite the theme and tell me what contrasts badly");
     m.pushToolStart("Read", "src/lib/theme.zig");
     m.toolRunEnd();
     m.pushToolDone("Read", "Read 60 lines", 3, "src/lib/theme.zig\n  60 lines\n", null);
     m.streamStart();
-    m.streamDelta("El problema real: `brand_faint` esta en 1.9:1 y lo usas ");
-    m.streamDelta("para texto, no solo para hairlines.\n\n");
-    m.streamDelta("- Cambia la rampa por una de cuatro niveles.\n");
-    m.streamDelta("- Cada color lleva su test de contraste.\n");
-    m.streamDelta("\nEs el unico cambio que hace falta:\n\n");
+    m.streamDelta("The real problem: `brand_faint` is at 1.9:1 and you use it ");
+    m.streamDelta("for text, not only for hairlines.\n\n");
+    m.streamDelta("- Change the ramp to four levels.\n");
+    m.streamDelta("- Each color gets its own contrast test.\n");
+    m.streamDelta("\nThis is the only change needed:\n\n");
     m.streamDelta("```zig\npub const ink = fg(0xf2f2f2); // 18:1\npub const line = fg(0x2e2e2e); // 1.6:1\n```\n");
     m.streamEnd();
 }
@@ -318,7 +318,7 @@ fn sceneRunning(m: *tui.Model) void {
     // takes the live-paragraph branch and the strip's clock path. This is the
     // state the user was reporting as indistinguishable from a freeze.
     m.pushHeader(.idle);
-    m.pushKind(.user, "corre los tests");
+    m.pushKind(.user, "run the tests");
     m.pushToolStart("Bash", "zig build test --summary all && ls -la src/lib");
     // Hold it open long enough for the clock to read something. `sleepMs` is
     // the bare `nanosleep`: going through the shared `Io` from here would take
@@ -329,7 +329,7 @@ fn sceneRunning(m: *tui.Model) void {
 
 fn sceneTools(m: *tui.Model) void {
     m.pushHeader(.idle);
-    m.pushKind(.user, "lee los tres ficheros y mira los tests");
+    m.pushKind(.user, "read the three files and check the tests");
     m.pushToolStart("Grep", "brand_faint");
     m.toolRunEnd();
     m.pushToolDone("Grep", "Grep  14 matches", 9, "x", null);
@@ -341,7 +341,7 @@ fn sceneTools(m: *tui.Model) void {
 
 fn sceneBash(m: *tui.Model) void {
     m.pushHeader(.idle);
-    m.pushKind(.user, "corre los tests");
+    m.pushKind(.user, "run the tests");
     m.pushToolStart("Bash", "zig build test --summary all");
     m.toolRunEnd();
     m.pushToolDone(
@@ -357,7 +357,7 @@ fn sceneBash(m: *tui.Model) void {
 
 fn sceneDiff(m: *tui.Model) void {
     m.pushHeader(.idle);
-    m.pushKind(.user, "arregla el contraste");
+    m.pushKind(.user, "fix the contrast");
     const before =
         \\pub const brand_faint: Style = .{ .fg = .{ .rgb = .{ 0x3b, 0x42, 0x61 } } };
         \\pub const rule: Style = brand_faint;
@@ -735,8 +735,8 @@ fn modelGroups() []const palette.Group {
 
 fn scenePlan(m: *tui.Model) void {
     m.pushHeader(.idle);
-    m.pushKind(.user, "reescribe el tema");
-    m.pushInfo("Voy a tocar el theme y los tests de contraste.");
+    m.pushKind(.user, "rewrite the theme");
+    m.pushInfo("I will touch the theme and the contrast tests.");
     var items = @as([3]plan_mod.Item, @splat(.{}));
     planItem(&items[0], "New ramp of 4 levels in theme.zig", .pending);
     planItem(&items[1], "Re-theme the syntax colors", .in_progress);
@@ -757,7 +757,7 @@ fn planItem(dst: *plan_mod.Item, text: []const u8, status: plan_mod.Status) void
 
 fn sceneLong(m: *tui.Model) void {
     m.pushHeader(.idle);
-    m.pushKind(.user, "dame un resumen del repo");
+    m.pushKind(.user, "give me a summary of the repo");
     m.pushToolStart("Task", "how is the tool split?");
     m.toolRunEnd();
     m.pushToolDone(
@@ -814,14 +814,14 @@ fn paletteGroups() []const palette.Group {
 /// of them can be judged from a frame that is sitting at the bottom.
 fn sceneScroll(m: *tui.Model) void {
     m.pushHeader(.idle);
-    m.pushKind(.user, "reescribe el theme y dime qué contrasta mal");
-    m.pushKind(.assistant, "El problema real: `brand_faint` esta en 1.9:1 y lo usas para texto, no solo para hairlines.");
-    m.pushKind(.user, "ahora hazlo, y anade el test de contraste");
-    m.pushKind(.assistant, "Hecho: la rampa tiene cuatro niveles y cada color lleva su test.");
+    m.pushKind(.user, "rewrite the theme and tell me what contrasts badly");
+    m.pushKind(.assistant, "The real problem: `brand_faint` is at 1.9:1 and you use it for text, not only hairlines.");
+    m.pushKind(.user, "now do it, and add the contrast test");
+    m.pushKind(.assistant, "Done: the ramp has four levels and each color has its test.");
     var i: usize = 0;
     while (i < 12) : (i += 1) {
-        m.pushInfoFmt("linea de relleno {d}", .{i});
-        m.pushKind(.assistant, "una respuesta de relleno, un poco mas larga que la anterior");
+        m.pushInfoFmt("filler line {d}", .{i});
+        m.pushKind(.assistant, "a filler answer, a little longer than the previous one");
     }
 }
 
@@ -831,7 +831,7 @@ fn sceneScrollAfter(m: *tui.Model) void {
     // Far enough up that the reader is INSIDE a turn and not in the hero: the
     // header names the turn, and in the hero there is no prompt yet.
     m.scrollBy(10);
-    m.pushKind(.assistant, "una respuesta que llego mientras el lector estaba en otro turno");
+    m.pushKind(.assistant, "an answer that arrived while the reader was on another turn");
 }
 
 /// Agent definitions section (Phase 9): default agent + New agent action.

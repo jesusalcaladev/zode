@@ -14,6 +14,7 @@ const remote_mod = @import("lib/remote.zig");
 const remotesync = @import("lib/remotesync.zig");
 const chat = @import("chat.zig");
 const filesview = @import("lib/filesview.zig");
+const duration = @import("lib/duration.zig");
 const readcache = @import("lib/readcache.zig");
 const init_mod = @import("lib/init.zig");
 const cost_mod = @import("lib/cost.zig");
@@ -2789,8 +2790,17 @@ pub fn cmdListening(m: *tui.Model, arg: ?[]const u8) void {
         return;
     }
     m.pushInfo("listening: waiting for these tasks");
+    const now_ms: u64 = if (m.io_ready)
+        @intCast(@divTrunc(std.Io.Timestamp.now(m.io, .real).nanoseconds, std.time.ns_per_ms))
+    else
+        0;
     for (m.listening.items.items) |*w| {
-        m.pushInfoFmt("  ◉ {s} {d} · {s}", .{ w.kind.word(), w.id, w.labelOf() });
+        var age_buf: [24]u8 = undefined;
+        const age: []const u8 = if (w.started_ms > 0)
+            duration.format(&age_buf, now_ms -| w.started_ms)
+        else
+            "";
+        m.pushInfoFmt("  ◉ {s} {d} · {s} · {s}", .{ w.kind.word(), w.id, w.labelOf(), age });
     }
 }
 
