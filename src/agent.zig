@@ -163,6 +163,9 @@ const auth_crypto = @import("agent/auth_crypto.zig");
 const last_model = @import("agent/last_model.zig");
 const session_titles = @import("agent/session_titles.zig");
 const session_replay = @import("agent/session_replay.zig");
+const tool_ask = @import("agent/tool_ask.zig");
+const skill_cmd = @import("agent/skill_cmd.zig");
+const tool_messages = @import("agent/tool_messages.zig");
 
 // The `/help` tables live with the commands they document. Re-exported because
 // the palette builds its items from `commands`, and that is not a commands
@@ -5808,159 +5811,21 @@ fn applyPlanCall(m: *tui.Model, args_json: []const u8, arena: std.mem.Allocator)
 /// ALSO raises a transient notification — the model initiated contact while
 /// the user may be looking away. Attachments that do not exist are a NAMED
 /// error: no silent drop, and nothing is rendered before the check.
-fn sendUserMessageCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, _arena: std.mem.Allocator, budget: *ResultBudget) usize {
-    var astate = std.heap.ArenaAllocator.init(m.allocator);
-    defer astate.deinit();
-    const arena = astate.allocator();
-    _ = _arena;
-
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, call.args_json, .{}) catch {
-        const msg = "send_user_message needs a JSON object with a `message`.";
-        m.pushToolDone("send_user_message", "malformed arguments", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "send_user_message", msg, arena, budget);
-        return 1;
-    };
-    if (parsed != .object) {
-        const msg = "send_user_message needs a JSON object with a `message`.";
-        m.pushToolDone("send_user_message", "malformed arguments", 0, msg, false);
-        capStoreAppendToolResult(m, s, call.id, "send_user_message", msg, arena, budget);
-        return 1;
-    }
-
-    const msg = usermessage_mod.parse(arena, parsed.object) catch |err| {
-        const text = tools_mod.describeError(arena, err, "send_user_message", call.args_json);
-        m.pushToolDone("send_user_message", "invalid message", 0, text, false);
-        capStoreAppendToolResult(m, s, call.id, "send_user_message", text, arena, budget);
-        return 1;
-    };
-
-    // Every attachment path must exist BEFORE anything is rendered.
-    if (usermessage_mod.missingAttachment(io_global, msg)) |bad| {
-        const text = usermessage_mod.missingAttachmentText(arena, bad) catch "an attachment path does not exist.";
-        m.pushToolDone("send_user_message", "attachment not found", 0, text, false);
-        capStoreAppendToolResult(m, s, call.id, "send_user_message", text, arena, budget);
-        return 1;
-    }
-
-    // Attachments: images go to the wire on the next request; diff/log paths
-    // are named in a note appended to the message text (their content stays
-    // readable via `read`). A missing path was already refused above.
-    var note: std.ArrayList(u8) = .empty;
-    for (msg.attachments) |att| {
-        note.appendSlice(arena, "\n\n[attachment: ") catch {};
-        note.appendSlice(arena, att.path) catch {};
-        note.appendSlice(arena, "]") catch {};
-    }
-    const full = if (note.items.len > 0)
-        std.fmt.allocPrint(arena, "{s}{s}", .{ msg.text, note.items }) catch msg.text
-    else
-        msg.text;
-
-    // The durable, user-facing answer: an assistant paragraph, not a log line.
-    m.pushKind(.assistant, full);
-    s.appendAssistant(full, null) catch {};
-
-    if (usermessage_mod.routesToNotification(msg.status)) {
-        // Toasts are short and plain; the full markdown message is in the
-        // transcript above. Keep the toast to the first line.
-        var short = msg.text;
-        if (std.mem.indexOfScalar(u8, short, '\n')) |nl| short = short[0..nl];
-        if (short.len > 140) short = short[0..140];
-        m.pushNotification(short);
-    }
-
-    const ack = std.fmt.allocPrint(arena, "message delivered to the user ({s})", .{msg.status.name()}) catch "message delivered";
-    m.pushToolDone("send_user_message", "delivered", 0, ack, true);
-    capStoreAppendToolResult(m, s, call.id, "send_user_message", ack, arena, budget);
-    return 1;
+/// Text-delivery tools live in `agent/tool_messages.zig`.
+fn messageOps() tool_messages.Ops {
+    return .{ .io = io_global, .ensure_session = ensureSession, .cap_store = capStoreAppendToolResult };
 }
-
-/// Phase 19: `schedule` — add/list/remove recurring prompts stored next to the
-/// session. Scheduled prompts arrive as ordinary user messages, so their tool
-/// calls go through the same permission gate as typed ones (no special case).
-fn scheduleCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, _arena: std.mem.Allocator, budget: *ResultBudget) usize {
-    var astate = std.heap.ArenaAllocator.init(m.allocator);
-    defer astate.deinit();
-    const arena = astate.allocator();
-    _ = _arena;
-
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, call.args_json, .{}) catch
-        return schedReply(m, s, call, arena, budget, "schedule needs a JSON object with operation=add|list|remove.", "malformed arguments");
-    if (parsed != .object) return schedReply(m, s, call, arena, budget, "schedule needs a JSON object.", "malformed arguments");
-    const obj = parsed.object;
-    const op_v = obj.get("operation") orelse return schedReply(m, s, call, arena, budget, "schedule needs operation=add|list|remove.", "missing operation");
-    if (op_v != .string) return schedReply(m, s, call, arena, budget, "operation must be a string.", "bad operation");
-
-    if (std.mem.eql(u8, op_v.string, "add")) {
-        const cron_v = obj.get("cron") orelse return schedReply(m, s, call, arena, budget, "add needs a 5-field cron expression.", "missing cron");
-        const prompt_v = obj.get("prompt") orelse return schedReply(m, s, call, arena, budget, "add needs a prompt.", "missing prompt");
-        if (cron_v != .string or prompt_v != .string) return schedReply(m, s, call, arena, budget, "cron and prompt must be strings.", "bad arguments");
-        const once = if (obj.get("once")) |v| (v == .bool and v.bool) else false;
-        var id_buf: [32]u8 = undefined;
-        const id = std.mem.print(&id_buf, "s{d}", .{m.schedule_store.len + 1}) catch "s1";
-        m.schedule_store.add(id, cron_v.string, prompt_v.string, once) catch |err| {
-            const text = tools_mod.describeError(arena, err, "schedule", call.args_json);
-            return schedReply(m, s, call, arena, budget, text, "add refused");
-        };
-        schedSave(m, arena);
-        const text = std.fmt.allocPrint(arena, "schedule '{s}' added: {s} → {s}{s}.", .{
-            id, cron_v.string, prompt_v.string, if (once) " (once)" else "",
-        }) catch "schedule added";
-        return schedReply(m, s, call, arena, budget, text, "added");
-    }
-
-    if (std.mem.eql(u8, op_v.string, "list")) {
-        if (m.schedule_store.len == 0) return schedReply(m, s, call, arena, budget, "no schedules for this project.", "list");
-        var out: std.ArrayList(u8) = .empty;
-        for (m.schedule_store.items[0..m.schedule_store.len], 0..) |sc, i| {
-            if (i > 0) out.append(arena, '\n') catch {};
-            out.print(arena, "[{s}] {s} → {s}{s}", .{
-                sc.id(), sc.expr(), sc.prompt(), if (sc.once) " (once)" else "",
-            }) catch {};
-        }
-        return schedReply(m, s, call, arena, budget, out.items, "list");
-    }
-
-    if (std.mem.eql(u8, op_v.string, "remove")) {
-        const id_v = obj.get("id") orelse return schedReply(m, s, call, arena, budget, "remove needs an id (see schedule list).", "missing id");
-        if (id_v != .string or !m.schedule_store.remove(id_v.string)) {
-            return schedReply(m, s, call, arena, budget, "no schedule with that id.", "not found");
-        }
-        schedSave(m, arena);
-        const text = std.fmt.allocPrint(arena, "schedule '{s}' removed.", .{id_v.string}) catch "removed";
-        return schedReply(m, s, call, arena, budget, text, "removed");
-    }
-
-    return schedReply(m, s, call, arena, budget, "unknown operation — use add, list or remove.", "bad operation");
+fn sendUserMessageCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget) usize {
+    return tool_messages.sendUserMessageCall(m, s, call, arena, budget, messageOps());
 }
-
-fn schedReply(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget, text: []const u8, summary: []const u8) usize {
-    m.pushToolDone("schedule", summary, 0, text, null);
-    capStoreAppendToolResult(m, s, call.id, "schedule", text, arena, budget);
-    return 1;
+fn scheduleCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget) usize {
+    return tool_messages.scheduleCall(m, s, call, arena, budget, messageOps());
 }
-
-/// Persist the schedule sidecar next to the session (best-effort: a failed
-/// write costs schedules on resume, not the turn).
 fn schedSave(m: *tui.Model, arena: std.mem.Allocator) void {
-    if (!m.io_ready) return;
-    const sess = ensureSession(m, m.allocator);
-    const sp = sess.path orelse return;
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = schedule_mod.pathForSession(&buf, sp) catch return;
-    const data = m.schedule_store.toJson(arena) catch return;
-    std.Io.Dir.cwd().writeFile(m.io, .{ .sub_path = path, .data = data }) catch {};
+    tool_messages.schedSave(m, arena, messageOps());
 }
-
-/// Load a schedules sidecar on resume (mirrors taskstore.bind / loadCaps).
 fn schedLoad(m: *tui.Model, arena: std.mem.Allocator) void {
-    if (!m.io_ready) return;
-    const sess = ensureSession(m, m.allocator);
-    const sp = sess.path orelse return;
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = schedule_mod.pathForSession(&buf, sp) catch return;
-    const data = std.Io.Dir.cwd().readFileAlloc(m.io, path, arena, .limited(1024 * 1024)) catch return;
-    m.schedule_store.fromJson(arena, data);
+    tool_messages.schedLoad(m, arena, messageOps());
 }
 
 /// Phase 19: fire due schedules and the periodic tick at the top of an
@@ -6647,190 +6512,30 @@ fn memoryCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, _arena
     capStoreAppendToolResult(m, s, call.id, "memory", out, arena, budget);
     return 1;
 }
-fn askCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, _arena: std.mem.Allocator, budget: *ResultBudget) usize {
-    var astate = std.heap.ArenaAllocator.init(m.allocator);
-    defer astate.deinit();
-    const arena = astate.allocator();
-    _ = _arena;
-
-    const question = ask.parse(arena, call.args_json) catch {
-        // A malformed question is the model's mistake, and it gets told what a
-        // valid one looks like rather than "BadQuestion".
-        const bad =
-            \\The `ask` call was not usable: it needs a non-empty "question" and,
-            \\optionally, "options" (2 to 5 short strings) and a "header" (2-3 words).
-            \\Do not retry the same call. Either ask again properly with one question, or,
-            \\if you already know enough, just continue.
-        ;
-        m.pushToolDone("ask", "malformed question", 0, bad, false);
-        capStoreAppendToolResult(m, s, call.id, "ask", bad, arena, budget);
-        return 1;
+fn askCallOps() tool_ask.Ops {
+    return .{
+        .is_bypass = struct {
+            fn f() bool { return currentPermMode() == .bypass; }
+        }.f,
+        .set_status = setStatusWithZo,
+        .note_yolo_open = struct {
+            fn f(text: []const u8) void { turn_stats.noteYoloOpen(text); }
+        }.f,
+        .cap_store = capStoreAppendToolResult,
     };
-
-    if (m.asks_this_turn >= max_asks_per_turn) {
-        m.pushInfoFmt("the model wanted to ask a 4th question this turn: not showing it (the cap is {d}). It will decide on its own.", .{max_asks_per_turn});
-        m.pushToolDone("ask", "refused (too many questions this turn)", 0, ask.declined_text, false);
-        capStoreAppendToolResult(m, s, call.id, "ask", ask.declined_text, arena, budget);
-        return 1;
-    }
-
-    m.asks_this_turn += 1;
-    m.bench.asks += 1;
-
-    // ── YOLO: nobody is going to answer ──
-    //
-    // `/yolo` exists so the app does not stop to wait for the human, and a
-    // question that opens a dialog stops the app exactly as much as a
-    // permission dialog does. So the question is NOT shown to anybody:
-    //
-    // - With OPTIONS, the harness takes the model's OWN recommendation (the
-    //   schema tells it to put the recommendation FIRST, so the first option
-    //   IS the recommendation) and carries on.
-    // - Without options there is nothing to take, so the question stays OPEN
-    //   and the model has to decide by itself.
-    //
-    // In BOTH cases the model is told to SAY it in its final summary: a
-    // decision the user never saw is a decision the user cannot check, and an
-    // open question nobody mentions is a question that is lost.
-    const decision = ask.decide(currentPermMode() == .bypass, question.options.len > 0);
-    if (decision != .ask) {
-        m.pushToolStart("ask", question.question);
-        var ybuf: [ask.yolo_buf_len]u8 = undefined;
-        var sum_buf: [96]u8 = undefined;
-        var sum: []const u8 = "yolo";
-        const res: []const u8 = switch (decision) {
-            .take_recommendation => blk: {
-                const opt = question.options[0];
-                m.bench.asks_auto += 1;
-                const head = if (opt.len > 48) opt[0..48] else opt;
-                sum = std.mem.print(&sum_buf, "answered for you (yolo): {s}{s}", .{
-                    head,
-                    if (opt.len > 48) "…" else "",
-                }) catch "answered for you (yolo)";
-                break :blk ask.formatYoloTaken(&ybuf, opt);
-            },
-            .leave_open => blk: {
-                m.bench.asks_open += 1;
-                turn_stats.noteYoloOpen(question.question);
-                sum = std.mem.print(&sum_buf, "left open (yolo): {s}", .{
-                    if (question.header.len > 0) question.header else "the question",
-                }) catch "left open (yolo)";
-                break :blk ask.formatYoloDeferred(&ybuf);
-            },
-            .ask => unreachable,
-        };
-        m.pushToolDone("ask", sum, 0, res, null);
-        capStoreAppendToolResult(m, s, call.id, "ask", res, arena, budget);
-        return 1;
-    }
-
-    // The header shows the question, so that is what goes into the history next
-    // to `ask(...)`. A history that says `ask(Which database?)` is the difference
-    // between being able to scroll back and understanding what happened.
-    m.pushToolStart("ask", question.question);
-    setStatusWithZo(m, .warn, "The model has a question");
-
-    // The answer comes back as a gpa copy that this function OWNS. It is freed
-    // exactly once, right after the two things that read it (the result text and
-    // the one-line summary) have been built — reading it after the free is the
-    // use-after-free that the "pointer to a stack buffer in the pending queue"
-    // bug is made of.
-    const answer = m.requestAsk(question.question, question.header, question.options);
-
-    var res_buf: [ask.answered_buf_len]u8 = undefined;
-    var sum_buf: [80]u8 = undefined;
-    var res: []const u8 = ask.declined_text;
-    var sum: []const u8 = "no answer";
-    if (answer) |a| {
-        const t = std.mem.trim(u8, a, " \t\r\n");
-        const formatted = ask.formatAnswered(t);
-        @memcpy(res_buf[0..formatted.len], formatted.slice());
-        res = res_buf[0..formatted.len];
-        // The summary is the user's own words, cut to one line. NOT the framed
-        // result: the history line next to `ask(...)` has to read as what they
-        // said, not as what zode told the model about it.
-        const head = if (t.len > 60) t[0..60] else t;
-        sum = std.mem.print(&sum_buf, "{s}{s}", .{ head, if (t.len > 60) "…" else "" }) catch "answer";
-    }
-    if (answer) |a| m.allocator.free(a);
-
-    m.pushToolDone("ask", sum, 0, res, null);
-    capStoreAppendToolResult(m, s, call.id, "ask", res, arena, budget);
-    return 1;
 }
 
-/// Cap on the output of a `!cmd` run from inside a skill. A skill is a set of
-/// instructions, not a script runner, and a command that prints megabytes drowns
-/// the skill itself.
-const skill_cmd_cap = 16 * 1024;
+fn askCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget) usize {
+    return tool_ask.askCall(m, s, call, arena, budget, askCallOps());
+}
 
-/// Expands `!cmd` lines inside a skill body: each command is run (behind Phase 6
-/// bash permissions) and its stdout replaces the `!cmd` line.
-///
-/// Returns `body` unchanged when there is no `!cmd` line (no copy, no alloc).
-/// Otherwise returns a slice allocated in `arena`; the caller consumes it
-/// immediately and the tool result copies it, so the slice outliving this call
-/// is not a problem.
-fn expandSkillCommands(
-    body: []const u8,
-    io: std.Io,
-    arena: std.mem.Allocator,
-) ![]const u8 {
-    // Fast path: no `!` at the start of any line.
-    var i: usize = 0;
-    var has_cmd = false;
-    while (i < body.len) {
-        if (body[i] == '!' and (i == 0 or body[i - 1] == '\n')) {
-            has_cmd = true;
-            break;
-        }
-        i += 1;
-    }
-    if (!has_cmd) return body;
-
-    var out: std.ArrayList(u8) = .empty;
-    // Buffer lives in `arena`; no deinit here so the returned slice stays valid
-    // until the caller's arena dies (the tool result copies it).
-    var expanded = false;
-    var last: usize = 0;
-    i = 0;
-    while (i < body.len) {
-        if (body[i] == '!' and (i == 0 or body[i - 1] == '\n')) {
-            var j = i + 1;
-            while (j < body.len and body[j] != '\n') j += 1;
-            const cmd_line = body[i + 1 .. j];
-            const cmd = std.mem.trim(u8, cmd_line, " \t\r\n");
-            if (last < i) try out.appendSlice(arena, body[last..i]);
-            expanded = true;
-            // Phase 6 permissions: the command runs only if bash is always
-            // allowed or this exact command matches a persisted prefix.
-            const allowed = isAlwaysAllowed("bash") or bashPatternAllowed("bash", cmd);
-            if (allowed) {
-                const fg = bg_tool.runForeground(arena, io, cmd, 30, skill_cmd_cap) catch {
-                    try out.appendSlice(arena, "[command failed: ");
-                    try out.appendSlice(arena, cmd);
-                    try out.appendSlice(arena, "]\n");
-                    last = j + 1;
-                    i = last;
-                    continue;
-                };
-                try out.appendSlice(arena, fg.stdout);
-                // `fg.stdout`/`fg.stderr` live in `arena`, reclaimed when the
-                // caller's arena dies; no separate deinit here.
-            } else {
-                try out.appendSlice(arena, "[permission required: ");
-                try out.appendSlice(arena, cmd);
-                try out.appendSlice(arena, "]\n");
-            }
-            last = j + 1;
-            i = last;
-            continue;
-        }
-        i += 1;
-    }
-    if (last < body.len) try out.appendSlice(arena, body[last..]);
-    if (!expanded) return body;
-    return out.items;
+/// `!cmd` expansion lives in `agent/skill_cmd.zig`.
+const skill_cmd_cap = skill_cmd.skill_cmd_cap;
+fn bashAllowedForSkill(cmd: []const u8) bool {
+    return isAlwaysAllowed("bash") or bashPatternAllowed("bash", cmd);
+}
+fn expandSkillCommands(body: []const u8, io: std.Io, arena: std.mem.Allocator) ![]const u8 {
+    return skill_cmd.expandSkillCommands(body, io, arena, bashAllowedForSkill);
 }
 
 /// `skill`: load a skill's body on demand.
@@ -6929,26 +6634,6 @@ fn skillCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, _arena:
     m.pushToolDone("skill", entry.name, 0, final_text, null);
     capStoreAppendToolResult(m, s, call.id, "skill", final_text, arena, budget);
     return 1;
-}
-
-test "expandSkillCommands: no !cmd returns the body untouched (no copy)" {
-    const body: []const u8 = "just some instructions";
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const got = try expandSkillCommands(body, std.testing.io, arena_state.allocator());
-    try std.testing.expect(got.ptr == body.ptr);
-}
-
-test "expandSkillCommands: !cmd without bash permission shows the marker and does not run" {
-    const body = "!cat /tmp/does-not-exist-marker.txt\nand continue\n";
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const got = try expandSkillCommands(body, std.testing.io, arena_state.allocator());
-    // When bash is not permitted the raw command line is replaced by a marker
-    // and nothing is executed. (If the test environment happens to have bash
-    // always-allowed, this assertion reflects that configuration instead.)
-    try std.testing.expect(std.mem.indexOf(u8, got, "!cat") == null or std.mem.indexOf(u8, got, "[permission required") != null or std.mem.indexOf(u8, got, "[command failed") != null);
-    try std.testing.expect(std.mem.indexOf(u8, got, "and continue") != null);
 }
 
 /// `task`: a read-only investigation in its own context.
@@ -8249,7 +7934,7 @@ fn bgproc_matchObject(s: []const u8, start: usize) ?usize {
 /// starts being an obstacle, and it is a cap on the ASK count rather than on the
 /// time: three quick questions are fine, and a turn that takes forty steps without
 /// asking anything is not what this cap is about.
-pub const max_asks_per_turn = 3;
+pub const max_asks_per_turn = tool_ask.max_asks_per_turn;
 
 /// Read-only mode's answer to a write tool. Said as a tool result so the model
 /// changes plan instead of retrying (a retry of the same call is an immediate

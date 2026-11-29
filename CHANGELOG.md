@@ -61,7 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - split 15 focused modules out of agent.zig (agent) [`70df35aa`](https://github.com/jesusalcaladev/zode/commit/70df35aa)
 - extract session title generation (agent) [`9173836d`](https://github.com/jesusalcaladev/zode/commit/9173836d)
-- extract session replay (agent) [`0037d57b`](https://github.com/jesusalcaladev/zode/commit/0037d57b)
+- extract session replay (agent) [`3e50f475`](https://github.com/jesusalcaladev/zode/commit/3e50f475)
+- extract ask, skill command and message tools (agent) [`07dbd5ef`](https://github.com/jesusalcaladev/zode/commit/07dbd5ef)
 
 ### Performance
 
