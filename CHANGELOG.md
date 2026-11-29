@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - bare short diffs and measurable diff presentation checks (tui) [`8775baf2`](https://github.com/jesusalcaladev/zode/commit/8775baf2)
 - whole-line composer editing with Ctrl+D/Ctrl+Shift+D/Alt+arrows (tui) [`ab96a629`](https://github.com/jesusalcaladev/zode/commit/ab96a629)
 - whole-line editing in the review editor too (tui) [`2dc998a0`](https://github.com/jesusalcaladev/zode/commit/2dc998a0)
-- honest file board, permission navigation and regex editor search (tui) [`235b3dd4`](https://github.com/jesusalcaladev/zode/commit/235b3dd4)
+- honest file board, permission navigation and regex editor search (tui) [`afd83be6`](https://github.com/jesusalcaladev/zode/commit/afd83be6)
 
 ### Bug Fixes
 
@@ -56,6 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - per-feature quality audit and fix listening age without clock (tui) [`203205e9`](https://github.com/jesusalcaladev/zode/commit/203205e9)
 - audit all 17 TUI surfaces against Claude Code equivalents (tui) [`36b7f488`](https://github.com/jesusalcaladev/zode/commit/36b7f488)
 - add side-by-side Claude Code reference comparison (tui) [`4061376c`](https://github.com/jesusalcaladev/zode/commit/4061376c)
+
+### Refactors
+
+- split 15 focused modules out of agent.zig (agent) [`53d1de80`](https://github.com/jesusalcaladev/zode/commit/53d1de80)
 
 ### Performance
 

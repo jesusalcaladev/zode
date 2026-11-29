@@ -148,6 +148,19 @@ const gate_mod = @import("lib/gate.zig");
 const turn_types = @import("agent/turn_types.zig");
 const tool_exec = @import("agent/tool_exec.zig");
 const runtime_state = @import("agent/runtime_state.zig");
+const turn_stats_mod = @import("agent/turn_stats.zig");
+const plan_apply = @import("agent/plan_apply.zig");
+const perm_suggest = @import("agent/perm_suggest.zig");
+const usercmds_cache = @import("agent/cmd_usercmds.zig");
+const tool_summaries = @import("agent/tool_summaries.zig");
+const error_policy = @import("agent/error_policy.zig");
+const model_catalog = @import("agent/model_catalog.zig");
+const attachments = @import("agent/wire_attachments.zig");
+const key_validation = @import("agent/key_validation.zig");
+const json_string = @import("agent/json_string.zig");
+const text_excerpt = @import("agent/text_excerpt.zig");
+const auth_crypto = @import("agent/auth_crypto.zig");
+const last_model = @import("agent/last_model.zig");
 
 // The `/help` tables live with the commands they document. Re-exported because
 // the palette builds its items from `commands`, and that is not a commands
@@ -1375,47 +1388,10 @@ fn pushInfoFmt(m: *tui.Model, comptime fmt: []const u8, args: anytype) void {
     m.pushInfoFmt(fmt, args);
 }
 
+/// Rehydrates todo calls from a transcript. Implementation and tests live in
+/// `agent/plan_apply.zig` (Model-free, shared with `--chat`).
 pub fn replayPlanFromSessionMessages(plan: *plan_mod.Plan, msgs: []const session_mod.Message, arena: std.mem.Allocator) void {
-    for (msgs) |sm| {
-        if (sm.role != .assistant) continue;
-        const tcj = sm.tool_calls_json orelse continue;
-        const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, tcj, .{}) catch continue;
-        if (parsed != .array) continue;
-        for (parsed.array.items) |call| {
-            if (call != .object) continue;
-            const obj = call.object;
-            var name: ?[]const u8 = null;
-            if (obj.get("function")) |f| {
-                if (f == .object) {
-                    if (f.object.get("name")) |n| if (n == .string) {
-                        name = n.string;
-                    };
-                }
-            }
-            if (name == null) {
-                if (obj.get("name")) |n| if (n == .string) {
-                    name = n.string;
-                };
-            }
-            if (name == null or !std.mem.eql(u8, name.?, "todo")) continue;
-
-            var args: ?[]const u8 = null;
-            if (obj.get("function")) |f| {
-                if (f == .object) {
-                    if (f.object.get("arguments")) |a| if (a == .string) {
-                        args = a.string;
-                    };
-                }
-            }
-            if (args == null) {
-                if (obj.get("arguments")) |a| if (a == .string) {
-                    args = a.string;
-                };
-            }
-            if (args == null) continue;
-            _ = applyPlanTo(plan, args.?, arena);
-        }
-    }
+    plan_apply.replayPlanFromSessionMessages(plan, msgs, arena);
 }
 
 /// Rehydrates the in-memory plan on resume by replaying todo tool calls (30.5).
@@ -1669,33 +1645,14 @@ pub fn loadUserConfig() void {
 /// Where the habit lives. Not in `config.json`: that file is the person's
 /// (hand-written, meant to be versioned) — zode writing its own state into it
 /// would rewrite what the user edits.
-fn lastModelFilePath(buf: []u8) ?[]const u8 {
-    const env = environ_global orelse return null;
-    const home = env.get("HOME") orelse return null;
-    if (home.len == 0) return null;
-    return std.mem.print(buf, "{s}/.config/zode/last_model", .{home}) catch null;
-}
-
-/// The file's two lines: provider, then model. An empty model line is honest —
-/// "the provider changed and no model is resolved yet" — and `parseLastModel`
-/// restores nothing for it.
+fn lastModelFilePath(buf: []u8) ?[]const u8 { return last_model.filePath(buf, environ_global); }
 fn lastModelText(buf: []u8, provider: []const u8, model: []const u8) ?[]const u8 {
-    if (provider.len == 0) return null;
-    return std.mem.print(buf, "{s}\n{s}\n", .{ provider, model }) catch null;
+    return last_model.text(buf, provider, model);
+}
+fn parseLastModel(data: []const u8) last_model.Last {
+    return last_model.parse(data);
 }
 
-/// The other half of the round trip. Anything malformed answers "nothing to
-/// restore", which is the same degradation as no file at all.
-fn parseLastModel(data: []const u8) struct { provider: []const u8, model: []const u8 } {
-    var it = std.mem.tokenizeScalar(u8, data, '\n');
-    const provider = it.next() orelse return .{ .provider = "", .model = "" };
-    const model = it.next() orelse return .{ .provider = "", .model = "" };
-    if (provider.len == 0 or model.len == 0) return .{ .provider = "", .model = "" };
-    return .{ .provider = provider, .model = model };
-}
-
-/// Remembers the active provider/model for the next start. Best effort: losing
-/// the memory is an inconvenience at startup, never something to say out loud.
 fn persistLastModel() void {
     var pbuf: [512]u8 = undefined;
     const path = lastModelFilePath(&pbuf) orelse return;
@@ -1726,22 +1683,6 @@ fn restoreLastModel(arena: std.mem.Allocator) void {
         return;
     }
     if (std.mem.eql(u8, last.provider, cur_provider_id)) setModel(last.model);
-}
-
-test "lastModelText/parseLastModel: the round trip, and the garbage it refuses" {
-    var buf: [296]u8 = undefined;
-    const text = lastModelText(&buf, "opencode", "kimi-k2.6").?;
-    const back = parseLastModel(text);
-    try std.testing.expectEqualStrings("opencode", back.provider);
-    try std.testing.expectEqualStrings("kimi-k2.6", back.model);
-
-    // No model line: nothing to restore.
-    try std.testing.expectEqualStrings("", parseLastModel("opencode\n\n").model);
-    // Half a file is not a file.
-    try std.testing.expectEqualStrings("", parseLastModel("opencode").model);
-    try std.testing.expectEqualStrings("", parseLastModel("").model);
-    // No provider is refused at the door.
-    try std.testing.expect(lastModelText(&buf, "", "x") == null);
 }
 
 test "persistLastModel/restoreLastModel: what left is what comes back" {
@@ -2270,237 +2211,11 @@ pub fn onSessionRename(m: *tui.Model, _: u32, label: []const u8) void {
 
 // ── turn stats (ROADMAP phase 3) ──────────────────────────────
 
-/// What happened in the current turn: tools, files, lines, duration.
+/// Stats of one turn: tools, files, lines and duration.
 ///
-/// Lives as a MODULE GLOBAL (like `CacheStats`) and not inside the `TurnCtx`,
-/// because the `TurnCtx` is destroyed in `runOneTurn`'s `defer` exactly when
-/// the summary has to be written. The alternative (accumulating in `TurnCtx`
-/// and handing it to `chatWorker`) would force returning the struct through the
-/// same path that returns the synthesized text.
-pub const TurnStats = struct {
-    gpa: std.mem.Allocator = undefined,
-    iterations: usize = 0,
-    tools: usize = 0,
-    reads: usize = 0,
-    denied: usize = 0,
-    /// How many times the model reviewed its own diff this turn.
-    ///
-    /// It is on the summary line because a turn that ends having reviewed nothing is
-    /// worth seeing as a number rather than as an absence: "0 reviews" reads as a fact
-    /// and a missing line reads as something nobody looked for.
-    reviews: usize = 0,
-    /// Questions the harness answered on its own because nobody was going to
-    /// answer them (YOLO mode).
-    yolo_auto: usize = 0,
-    /// The questions that were LEFT OPEN (YOLO mode, nothing to take).
-    ///
-    /// They are kept because the summary has to name them: a question nobody
-    /// was asked and nobody mentions is a question that is lost, and the user
-    /// is the only one who can answer it.
-    yolo_open: std.ArrayList([]const u8) = .empty,
-    /// Files touched, in order of appearance, without repeats.
-    files: std.ArrayList([]const u8) = .empty,
-    lines_added: usize = 0,
-    lines_removed: usize = 0,
-    t0_ns: i128 = 0,
-
-    /// Starts counting a turn. Frees the previous one.
-    ///
-    /// CAREFUL with the order: `deinit` uses `self.gpa` (the one from the
-    /// PREVIOUS turn), so you must free before overwriting the allocator. With
-    /// the struct initialized to `.{}` (`gpa` undefined) that would be a `free`
-    /// with garbage.
-    pub fn reset(self: *TurnStats, gpa: std.mem.Allocator, t0_ns: i128) void {
-        self.deinit();
-        self.* = .{ .gpa = gpa, .t0_ns = t0_ns };
-    }
-
-    pub fn deinit(self: *TurnStats) void {
-        // `capacity == 0` = list with no memory of its own: there is nothing
-        // to free and `gpa` may be uninitialized. Each list is checked on its
-        // OWN: one early return for the files used to skip the open questions,
-        // and they leaked.
-        if (self.files.capacity > 0) {
-            for (self.files.items) |f| self.gpa.free(f);
-            self.files.deinit(self.gpa);
-        }
-        if (self.yolo_open.capacity > 0) {
-            for (self.yolo_open.items) |q| self.gpa.free(q);
-            self.yolo_open.deinit(self.gpa);
-        }
-        // FORGET BOTH LISTS, and this is the half that was missing.
-        //
-        // `chatWorker` calls `reset()` at the start of every turn and
-        // `deinit()` in a `defer` at the end, so the sequence for the SECOND
-        // turn is deinit (turn 1) → reset → deinit AGAIN. Without these two
-        // lines the second `deinit` still saw `capacity > 0` over freed memory
-        // and freed the same pointers again — a double free that showed up as
-        // a general protection exception at `self.gpa.free(f)` in a WORKER
-        // thread, which is exactly the shape of the open crash this repo has
-        // been hunting: silent in ReleaseSmall, immediate in a debug build.
-        //
-        // Reproduced (2026-10-23) with two turns in one session, the second
-        // one after a turn that had written a file: `tools/stress_tui.py`.
-        // Only turns that TOUCHED a file (or asked a question) have a non-empty
-        // list, which is why it looked random instead of every second turn.
-        self.files = .empty;
-        self.yolo_open = .empty;
-    }
-
-    /// Records a question that nobody answered and nobody will.
-    pub fn noteYoloOpen(self: *TurnStats, question: []const u8) void {
-        const copy = self.gpa.dupe(u8, question) catch return;
-        self.yolo_open.append(self.gpa, copy) catch {
-            self.gpa.free(copy);
-            return;
-        };
-    }
-
-    /// Records a touched file with its diff. If it was already there, it only adds
-    /// the line counts: writing the same file twice in a turn is one line, not
-    /// two files.
-    pub fn noteDiff(self: *TurnStats, path: []const u8, counts: tui.DiffCounts) void {
-        if (counts.added == 0 and counts.removed == 0) return;
-        for (self.files.items) |f| {
-            if (std.mem.eql(u8, f, path)) {
-                self.lines_added += counts.added;
-                self.lines_removed += counts.removed;
-                return;
-            }
-        }
-        const copy = self.gpa.dupe(u8, path) catch return;
-        self.files.append(self.gpa, copy) catch {
-            self.gpa.free(copy);
-            return;
-        };
-        self.lines_added += counts.added;
-        self.lines_removed += counts.removed;
-    }
-
-    pub fn noteTool(self: *TurnStats) void {
-        self.tools += 1;
-    }
-
-    pub fn noteRead(self: *TurnStats) void {
-        self.reads += 1;
-    }
-
-    pub fn isReadOnlyTool(name: []const u8) bool {
-        const d = tools_registry.find(name) orelse return false;
-        return d.read_only;
-    }
-
-    pub fn noteDenied(self: *TurnStats) void {
-        self.denied += 1;
-    }
-
-    /// Milliseconds the turn has been running (0 if there is no clock).
-    pub fn elapsedMs(self: *const TurnStats, now_ns: i128) u64 {
-        if (self.t0_ns == 0) return 0;
-        return @intCast(@max(0, now_ns - self.t0_ns) / std.time.ns_per_ms);
-    }
-
-    /// `⏺ Done · 3 tools · 2 files changed · 12.4s · ~18k tokens (62% cached)`
-    ///
-    /// Returns memory from the allocator it is given (a copy of `gpa`), not
-    /// internal pointers: the `files` belong to the turn and may be freed.
-    ///
-    /// Writes into `buf` (the caller's) and returns a slice of it: no
-    /// allocations, because this line is composed once per turn but the caller
-    /// puts it into the history, which already copies.
-    pub fn summaryLine(
-        self: *const TurnStats,
-        buf: []u8,
-        ms: u64,
-        tokens_used: i64,
-        cache_pct: u8,
-    ) ![]const u8 {
-        var w: std.Io.Writer = .fixed(buf);
-        try w.writeAll("\u{23ba} Done \u{b7} ");
-        try w.print("{d} tool{s}", .{ self.tools, if (self.tools == 1) "" else "s" });
-        if (self.denied > 0) try w.print(" \u{b7} {d} denied", .{self.denied});
-        if (self.yolo_auto > 0) {
-            try w.print(" \u{b7} {d} question{s} answered for you", .{
-                self.yolo_auto,
-                if (self.yolo_auto == 1) "" else "s",
-            });
-        }
-        if (self.yolo_open.items.len > 0) {
-            try w.print(" \u{b7} {d} question{s} still OPEN", .{
-                self.yolo_open.items.len,
-                if (self.yolo_open.items.len == 1) "" else "s",
-            });
-        }
-        if (self.files.items.len > 0) {
-            try w.print(" \u{b7} {d} file{s} changed", .{
-                self.files.items.len,
-                if (self.files.items.len == 1) "" else "s",
-            });
-            if (self.lines_added > 0 or self.lines_removed > 0) {
-                try w.print(" (+{d} \u{2212}{d})", .{ self.lines_added, self.lines_removed });
-            }
-        }
-        try w.print(" \u{b7} {d}.{d}s", .{ ms / 1000, (ms % 1000) / 100 });
-        if (tokens_used > 0) {
-            try w.print(" \u{b7} ~{d}k tokens", .{@divTrunc(tokens_used + 500, 1000)});
-            if (cache_pct > 0) try w.print(" ({d}% cached)", .{cache_pct});
-        }
-        return w.buffered();
-    }
-
-    /// Second line: `src/agent.zig · src/tui.zig` (the files touched).
-    ///
-    /// The files go alone: the summary already says how many tools ran, and
-    /// what is useful here is the WHAT, not the tool. When there are many,
-    /// the list is capped so one turn does not dump a wall of paths.
-    pub fn detailLine(self: *const TurnStats, buf: []u8) ![]const u8 {
-        var w: std.Io.Writer = .fixed(buf);
-        const max_show: usize = 3;
-        const shown = @min(self.files.items.len, max_show);
-        var first = true;
-        for (self.files.items[0..shown]) |f| {
-            if (!first) try w.writeAll(" \u{b7} ");
-            first = false;
-            var pbuf: [160]u8 = undefined;
-            const shown_path = if (f.len > 48) blk: {
-                const prefix = "\u{2026}/";
-                if (48 <= prefix.len + 1) break :blk f;
-                const keep = 48 - prefix.len;
-                var cut = if (f.len > keep) f.len - keep else 0;
-                if (std.mem.indexOfScalarPos(u8, f, cut, '/')) |s| {
-                    if (f.len - (s + 1) <= keep) cut = s + 1;
-                }
-                const tail = f[cut..];
-                @memcpy(pbuf[0..prefix.len], prefix);
-                @memcpy(pbuf[prefix.len..][0..tail.len], tail);
-                break :blk pbuf[0 .. prefix.len + tail.len];
-            } else f;
-            try w.writeAll(shown_path);
-        }
-        if (self.files.items.len > shown) {
-            if (!first) try w.writeAll(" \u{b7} ");
-            try w.print("+{d} more", .{self.files.items.len - shown});
-        }
-        return w.buffered();
-    }
-
-    /// The questions that are still open, one per line.
-    ///
-    /// They are the user's to answer, and the summary says there are some: a
-    /// number ("1 question still OPEN") says that something needs a human,
-    /// and the TEXT of the question is what lets them answer it.
-    pub fn yoloOpenLine(self: *const TurnStats, buf: []u8) ![]const u8 {
-        if (self.yolo_open.items.len == 0) return "";
-        var w: std.Io.Writer = .fixed(buf);
-        try w.writeAll("still open (nobody was asked): ");
-        const q = self.yolo_open.items[0];
-        try w.writeAll(if (q.len > 120) q[0..120] else q);
-        if (self.yolo_open.items.len > 1) {
-            try w.print(" (+{d} more)", .{self.yolo_open.items.len - 1});
-        }
-        return w.buffered();
-    }
-};
+/// Implementation, ownership rules and tests live in `agent/turn_stats.zig`.
+/// The re-export keeps every call site and the public API on one name.
+pub const TurnStats = turn_stats_mod.TurnStats;
 
 /// Stats of the current turn. Module global (see `TurnStats`).
 pub var turn_stats: TurnStats = .{};
@@ -2637,77 +2352,6 @@ pub fn shutdownBuffers() void {
         body_buf_with = null;
     }
 }
-
-test "TurnStats: a file touched twice counts as one" {
-    var s = TurnStats{};
-    var backing: [512]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&backing);
-    const g = fba.allocator();
-    s.reset(g, 0);
-    s.noteDiff("a.zig", .{ .added = 3, .removed = 1 });
-    s.noteDiff("a.zig", .{ .added = 2, .removed = 0 });
-    s.noteDiff("b.zig", .{ .added = 5, .removed = 5 });
-    s.noteTool();
-    try std.testing.expectEqual(@as(usize, 2), s.files.items.len);
-    try std.testing.expectEqual(@as(usize, 10), s.lines_added);
-    try std.testing.expectEqual(@as(usize, 6), s.lines_removed);
-    s.deinit();
-}
-
-test "TurnStats: the summary reports tools, files and lines" {
-    var s = TurnStats{};
-    var backing: [512]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&backing);
-    const g = fba.allocator();
-    s.reset(g, 0);
-    s.noteTool();
-    s.noteTool();
-    s.noteTool();
-    s.noteDiff("src/tui.zig", .{ .added = 12, .removed = 3 });
-    var line_buf: [256]u8 = undefined;
-    const line = try s.summaryLine(&line_buf, 12_400, 18_000, 62);
-    try std.testing.expect(std.mem.indexOf(u8, line, "3 tools") != null);
-    try std.testing.expect(std.mem.indexOf(u8, line, "1 file changed") != null);
-    try std.testing.expect(std.mem.indexOf(u8, line, "+12 \u{2212}3") != null);
-    try std.testing.expect(std.mem.indexOf(u8, line, "12.4s") != null);
-    try std.testing.expect(std.mem.indexOf(u8, line, "18k tokens") != null);
-    try std.testing.expect(std.mem.indexOf(u8, line, "62% cached") != null);
-    var detail_buf: [128]u8 = undefined;
-    const detail = try s.detailLine(&detail_buf);
-    try std.testing.expectEqualStrings("src/tui.zig", detail);
-    s.deinit();
-}
-
-test "TurnStats: a 0-line diff invents no files" {
-    var s = TurnStats{};
-    var backing: [512]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&backing);
-    const g = fba.allocator();
-    s.reset(g, 0);
-    s.noteDiff("nada.zig", .{});
-    try std.testing.expectEqual(@as(usize, 0), s.files.items.len);
-    s.deinit();
-}
-
-test "TurnStats: detailLine caps a long file list" {
-    var s = TurnStats{};
-    var backing: [1024]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&backing);
-    const g = fba.allocator();
-    s.reset(g, 0);
-    s.noteDiff("a.zig", .{ .added = 1, .removed = 0 });
-    s.noteDiff("b.zig", .{ .added = 1, .removed = 0 });
-    s.noteDiff("c.zig", .{ .added = 1, .removed = 0 });
-    s.noteDiff("d.zig", .{ .added = 1, .removed = 0 });
-    var detail_buf: [256]u8 = undefined;
-    const detail = try s.detailLine(&detail_buf);
-    try std.testing.expect(std.mem.indexOf(u8, detail, "a.zig") != null);
-    try std.testing.expect(std.mem.indexOf(u8, detail, "c.zig") != null);
-    try std.testing.expect(std.mem.indexOf(u8, detail, "+1 more") != null);
-    try std.testing.expect(std.mem.indexOf(u8, detail, "d.zig") == null);
-    s.deinit();
-}
-
 
 /// Records one finished request against the session: tokens for `/usage`, and the
 /// same tokens against the MODEL for `/cost`.
@@ -3195,131 +2839,22 @@ pub fn submit(m: *tui.Model, input: []const u8) !void {
 // from disk at run time (`lib/usercmds.zig`), so editing a command takes
 // effect without a restart.
 
-var uc_entries: [usercmds_mod.max_cmds]usercmds_mod.Entry = undefined;
-var uc_cmds: [usercmds_mod.max_cmds]commands_mod.Cmd = undefined;
-var uc_len: usize = 0;
-var uc_roots_buf: [std.fs.max_path_bytes * 2]u8 = undefined;
-var uc_roots: [2][]const u8 = undefined;
-var uc_roots_n: usize = 0;
-/// Last mtime (ns) of each root directory at scan time; 0 = the directory did
-/// not exist. A missing directory stores 0, so CREATING it later is a non-zero
-/// mtime and invalidates the cache exactly like a new file would.
-var uc_root_mtime_ns: [2]i128 = .{ 0, 0 };
-/// A scan has happened at least once. Without it the very first call would
-/// compare against uninitialised roots and could decide "unchanged" over
-/// garbage: an empty list, forever, with no error anywhere.
-var uc_scanned: bool = false;
-
-/// The roots, in shadowing order: the project's, then the user's.
-///
-/// The HOME path goes into the CALLER's buffer: every path has to survive the
-/// function, and one shared scratch leaves the earlier roots pointing at the
-/// last one written (the `sb.path` trap).
-fn userCmdRoots(
-    buf: *[std.fs.max_path_bytes]u8,
-    out: *[3][]const u8,
-    env: ?*const std.process.Environ.Map,
-) usize {
-    var n: usize = 0;
-    out[n] = usercmds_mod.project_dir; // a literal: static, no buffer needed
-    n += 1;
-    // 50.6: read the Claude Code convention too. A repo can use both layouts;
-    // `.zode/commands` wins by being scanned first (`scan` keeps the first name).
-    out[n] = usercmds_mod.compat_project_dir;
-    n += 1;
-    if (env) |e| {
-        if (e.get("HOME")) |home| {
-            if (home.len > 0) {
-                if (std.mem.print(buf, "{s}/.config/{s}", .{ home, usercmds_mod.user_subdir })) |p| {
-                    out[n] = p;
-                    n += 1;
-                } else |_| {}
-            }
-        }
-    }
-    return n;
-}
-
-/// Scans `roots` into the static list. Its own function so a test can point it
-/// at a temp directory; `refreshUserCommands` builds the real roots.
+/// The user-command cache lives with its scan and its tests in
+/// `agent/cmd_usercmds.zig`. These wrappers keep the public API on one name.
 pub fn refreshUserCommandsFrom(gpa: std.mem.Allocator, io: std.Io, roots: []const []const u8) void {
-    refreshUserCommandsFromForce(gpa, io, roots, false);
+    usercmds_cache.refreshUserCommandsFrom(gpa, io, roots);
 }
 
 pub fn refreshUserCommandsFromForce(gpa: std.mem.Allocator, io: std.Io, roots: []const []const u8, force: bool) void {
-    // The cache: two stat calls instead of a directory walk per keystroke. The
-    // scan only happens when the ROOTS differ or a root's mtime says something
-    // moved (a file created, removed or renamed inside it). Editing a file in
-    // place does NOT move the directory's mtime — that is the cache's one blind
-    // spot and the reason `/reload-cmds` takes `force`.
-    //
-    // `force` bypasses every check. And `uc_scanned` guards the first call:
-    // without it, `roots.len == uc_roots_n` over uninitialised state could
-    // "confirm" a scan that never ran and the list would stay empty forever.
-    if (!force and uc_scanned and roots.len == uc_roots_n) {
-        var fresh = true;
-        for (roots, 0..) |r, i| {
-            if (!std.mem.eql(u8, r, uc_roots[i]) or rootMtimeNs(io, r) != uc_root_mtime_ns[i]) {
-                fresh = false;
-                break;
-            }
-        }
-        if (fresh) return;
-    }
-
-    // Remember the roots and their mtimes for the next call. Each root that
-    // does not fit the buffer is remembered as `""`, which never compares equal
-    // to a real root: the next call rescans. A bounds check instead of a
-    // panic — a path the cache cannot hold is a cache miss, not a crash.
-    uc_roots_n = @min(roots.len, uc_roots.len);
-    uc_scanned = true;
-    var buf_off: usize = 0;
-    for (roots[0..uc_roots_n], 0..) |r, i| {
-        uc_root_mtime_ns[i] = 0;
-        if (buf_off + r.len <= uc_roots_buf.len) {
-            const copy = uc_roots_buf[buf_off .. buf_off + r.len];
-            @memcpy(copy, r);
-            uc_roots[i] = copy;
-            buf_off += r.len;
-        } else {
-            uc_roots[i] = "";
-        }
-        uc_root_mtime_ns[i] = rootMtimeNs(io, uc_roots[i]);
-    }
-
-    const found = usercmds_mod.scan(gpa, io, roots, &uc_entries);
-    uc_len = found.len;
-    // Sort for stable, predictable order in help/palette
-    std.mem.sort(usercmds_mod.Entry, uc_entries[0..uc_len], {}, struct {
-        fn less(_: void, a: usercmds_mod.Entry, b: usercmds_mod.Entry) bool {
-            return std.ascii.lessThanIgnoreCase(a.name(), b.name());
-        }
-    }.less);
-    for (uc_entries[0..uc_len], 0..) |*e, i| {
-        uc_cmds[i] = .{ .key = e.key(), .desc = e.desc() };
-    }
+    usercmds_cache.refreshUserCommandsFromForce(gpa, io, roots, force);
 }
 
-/// A root directory's mtime in nanoseconds, or 0 when it cannot be read —
-/// which is also what a directory that does not exist records, so "missing"
-/// and "missing since the last scan" compare equal and do not rescan.
-fn rootMtimeNs(io: std.Io, path: []const u8) i128 {
-    const d = std.Io.Dir.cwd().openDir(io, path, .{}) catch return 0;
-    defer d.close(io);
-    const st = d.stat(io) catch return 0;
-    return st.mtime.toNanoseconds();
-}
-
-/// Scan the real roots (project + `~/.config/zode/commands`).
 pub fn refreshUserCommands(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map) void {
-    refreshUserCommandsForce(gpa, io, env, false);
+    usercmds_cache.refreshUserCommands(gpa, io, env);
 }
 
 pub fn refreshUserCommandsForce(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, force: bool) void {
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    var roots: [3][]const u8 = undefined;
-    const n = userCmdRoots(&buf, &roots, env);
-    refreshUserCommandsFromForce(gpa, io, roots[0..n], force);
+    usercmds_cache.refreshUserCommandsForce(gpa, io, env, force);
 }
 
 /// Refresh through the Model's OWN `io`, guarded by `io_ready` — the same rule
@@ -3330,49 +2865,22 @@ pub fn refreshUserCommandsModel(m: *tui.Model) void {
     refreshUserCommands(m.allocator, m.io, m.environ);
 }
 
-/// The cached list, without touching the disk: the `/` completion and the draw
-/// read this on every keystroke. The SCAN happens at startup (`main.zig`) and
-/// on `/help`, the palette, and an unknown `/name` — the moments that are
-/// already doing I/O or are about to report something to the user.
 pub fn userCommands() []const commands_mod.Cmd {
-    return uc_cmds[0..uc_len];
+    return usercmds_cache.userCommands();
 }
 
-pub const UserCmdInfo = struct {
-    key: []const u8,
-    desc: []const u8,
-    root: u8, // 0 = project .zode/commands, 1 = user ~/.config/zode/commands
-};
+pub const UserCmdInfo = usercmds_cache.UserCmdInfo;
 
 pub fn userCommandInfo(i: usize) ?UserCmdInfo {
-    if (i >= uc_len) return null;
-    return UserCmdInfo{
-        .key = uc_cmds[i].key,
-        .desc = uc_cmds[i].desc,
-        .root = uc_entries[i].root,
-    };
+    return usercmds_cache.userCommandInfo(i);
 }
 
-/// Command `i`: the builtins first, then the user's. ONE iterator for the four
-/// places that used to walk `commands` alone — a second list walked separately
-/// in each is four lists to keep in sync.
 pub fn commandAt(i: usize) ?commands_mod.Cmd {
-    if (i < commands.len) return commands[i];
-    const u = userCommands();
-    const j = i - commands.len;
-    if (j < u.len) return u[j];
-    return null;
+    return usercmds_cache.commandAt(i);
 }
 
-/// The user command this token names (`review` → its index), or null.
-///
-/// Builtins are NOT here on purpose: `submit` only reaches this in its final
-/// else, so `/help` can never be shadowed by a file named `help.md`.
 fn findUserCmd(token: []const u8) ?usize {
-    for (uc_entries[0..uc_len], 0..) |*e, i| {
-        if (std.mem.eql(u8, e.name(), token)) return i;
-    }
-    return null;
+    return usercmds_cache.findUserCmd(token);
 }
 
 /// `/name args`: the file's body becomes the prompt (with the args where the
@@ -3383,10 +2891,11 @@ fn findUserCmd(token: []const u8) ?usize {
 /// file and `startChat` only spawns the worker.
 fn runUserCommand(m: *tui.Model, idx: usize, arg: ?[]const u8) !void {
     if (!m.io_ready) return;
-    const e = &uc_entries[idx];
+    const found = usercmds_cache.entryAt(idx) orelse return;
+    const e = &found;
     var root_buf: [std.fs.max_path_bytes]u8 = undefined;
     var roots: [3][]const u8 = undefined;
-    const n = userCmdRoots(&root_buf, &roots, m.environ);
+    const n = usercmds_cache.userCmdRoots(&root_buf, &roots, m.environ);
     if (e.root >= n) {
         m.pushInfoFmt("{s}: its folder is not reachable from here (no HOME?)", .{e.key()});
         return;
@@ -3402,107 +2911,6 @@ fn runUserCommand(m: *tui.Model, idx: usize, arg: ?[]const u8) !void {
     };
     defer m.allocator.free(expanded);
     try startChat(m, expanded);
-}
-
-test "user commands: commandAt walks builtins AND the disk list, and a rescan replaces it" {
-    // The dispatch (`submit`'s final else) and the `/` completion read the SAME
-    // list through `commandAt`; this pins that a scanned command really lands
-    // there (builtins first) and that a rescan REPLACES rather than appends —
-    // an append-only list would grow a phantom entry for every file rename.
-    const root = "/tmp/zode-usercmds-agent-test";
-    std.Io.Dir.cwd().deleteTree(std.testing.io, root) catch {};
-    defer std.Io.Dir.cwd().deleteTree(std.testing.io, root) catch {};
-    try std.Io.Dir.cwd().createDirPath(std.testing.io, root);
-    try std.Io.Dir.cwd().writeFile(std.testing.io, .{
-        .sub_path = "/tmp/zode-usercmds-agent-test/hola.md",
-        .data = "---\ndescription: says hola\n---\nSay hola to $ARGUMENTS.",
-    });
-
-    var roots = [_][]const u8{root};
-    refreshUserCommandsFrom(std.testing.allocator, std.testing.io, &roots);
-    // Leftovers in a static would leak into every later test that walks the
-    // list: clear it whatever happens below.
-    defer refreshUserCommandsFrom(std.testing.allocator, std.testing.io, &.{});
-
-    try std.testing.expectEqual(@as(usize, 1), userCommands().len);
-    try std.testing.expectEqualStrings("/hola", userCommands()[0].key);
-    try std.testing.expectEqualStrings("says hola", userCommands()[0].desc);
-
-    // Builtins first, then the user's — and then nothing.
-    try std.testing.expectEqualStrings("/help", commandAt(0).?.key);
-    const found = commandAt(commands.len).?;
-    try std.testing.expectEqualStrings("/hola", found.key);
-    try std.testing.expect(commandAt(commands.len + 1) == null);
-
-    // The dispatch token arrives WITHOUT the slash, and a builtin is never a
-    // user command (builtins win in `submit` because it checks them first).
-    try std.testing.expect(findUserCmd("hola") != null);
-    try std.testing.expect(findUserCmd("/hola") == null);
-    try std.testing.expect(findUserCmd("help") == null);
-
-    // Where it came from: this is what `/which-cmd` prints, and the index is
-    // the SAME one `findUserCmd` returns — two lists with different orders is
-    // how a command would be reported as coming from the wrong folder.
-    const info = userCommandInfo(0).?;
-    try std.testing.expectEqual(@as(u8, 0), info.root);
-    try std.testing.expectEqualStrings("/hola", info.key);
-    try std.testing.expect(userCommandInfo(userCommands().len) == null);
-
-    // A rescan with no roots empties the list (a renamed file disappears).
-    refreshUserCommandsFrom(std.testing.allocator, std.testing.io, &.{});
-    try std.testing.expectEqual(@as(usize, 0), userCommands().len);
-}
-
-test "the user command cache: an in-place edit needs /reload-cmds, a new file does not" {
-    // The cache keys on each root directory's mtime: creating, removing or
-    // renaming a file inside it bumps the directory, but REWRITING an existing
-    // file does not (only the file's own mtime moves). That blind spot is the
-    // trade the cache makes and `/reload-cmds` (force) is its way out, so both
-    // halves are pinned here: a cache that skipped everything would fail step
-    // 1, one that never cached would fail nothing but is covered by the roots
-    // comparison it shares with this path.
-    const root = "/tmp/zode-usercmds-cache-test";
-    const io = std.testing.io;
-    const a = std.testing.allocator;
-    std.Io.Dir.cwd().deleteTree(io, root) catch {};
-    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
-    try std.Io.Dir.cwd().createDirPath(io, root);
-    try std.Io.Dir.cwd().writeFile(io, .{
-        .sub_path = "/tmp/zode-usercmds-cache-test/one.md",
-        .data = "---\ndescription: old\n---\nbody",
-    });
-
-    var roots = [_][]const u8{root};
-    refreshUserCommandsFrom(a, io, &roots);
-    // Clean the statics whatever happens below: they outlive this test.
-    defer refreshUserCommandsFrom(a, io, &.{});
-    try std.testing.expectEqual(@as(usize, 1), userCommands().len);
-
-    // 1. Rewritten in place: the directory's mtime does not move, so the
-    //    ordinary refresh keeps the old description.
-    try std.Io.Dir.cwd().writeFile(io, .{
-        .sub_path = "/tmp/zode-usercmds-cache-test/one.md",
-        .data = "---\ndescription: NEW\n---\nbody",
-    });
-    refreshUserCommandsFrom(a, io, &roots);
-    try std.testing.expectEqualStrings("old", userCommands()[0].desc);
-
-    // 2. `force` — exactly what `/reload-cmds` passes — reads the disk.
-    refreshUserCommandsFromForce(a, io, &roots, true);
-    try std.testing.expectEqualStrings("NEW", userCommands()[0].desc);
-
-    // 3. A NEW file bumps the directory, so it is picked up WITHOUT force.
-    //    The nap is the filesystem's timestamp clock, not the cache: mtimes
-    //    come from the coarse (per-tick) clock, so two operations inside one
-    //    tick record the SAME mtime and the cache would then be right to keep
-    //    the old list. No real user creates two files within a tick.
-    sleep_mod.nap(50);
-    try std.Io.Dir.cwd().writeFile(io, .{
-        .sub_path = "/tmp/zode-usercmds-cache-test/two.md",
-        .data = "---\ndescription: second\n---\nbody",
-    });
-    refreshUserCommandsFrom(a, io, &roots);
-    try std.testing.expectEqual(@as(usize, 2), userCommands().len);
 }
 
 /// Does any queued info/error line contain this text? A `submit` branch can
@@ -5552,13 +4960,7 @@ fn updateModelContextFromPick(pick: Target) void {
 /// ceiling on top instead of a replacement: the smaller of the two wins, and 0
 /// means "no opinion".
 pub fn outputCapFor(def: *const providers.ProviderDef, env: ?*const std.process.Environ.Map) u32 {
-    const from_env: u32 = blk: {
-        const raw = envGet(env, "ZODE_MAX_OUTPUT_TOKENS") orelse break :blk 0;
-        break :blk std.fmt.parseInt(u32, raw, 10) catch 0;
-    };
-    if (from_env == 0) return def.max_output_tokens;
-    if (def.max_output_tokens == 0) return from_env;
-    return @min(def.max_output_tokens, from_env);
+    return model_catalog.outputCapFor(def, env);
 }
 
 // ── /submodel: which model the SUBAGENTS run on ──────────────
@@ -5776,41 +5178,8 @@ pub fn resolveModelHeadless(
 /// first free model" drift the day one of them learns a new rule, and the drift
 /// only shows up as a bug report about `--chat` behaving differently against the
 /// same provider.
-const CatalogChoice = struct {
-    model: models_mod.Model,
-    /// The sentence that says WHY, for the history: a silent choice is
-    /// indistinguishable from a hardcoded default.
-    why: []const u8,
-};
-
-fn chooseCatalogModel(def: *const providers.ProviderDef, list: []const models_mod.Model) ?CatalogChoice {
-    if (list.len == 0) return null;
-
-    // 1. The provider's OWN preference list, in the order the provider wrote it.
-    //
-    // NVIDIA publishes 85 models and the first one is `01-ai/yi-large`, long
-    // retired: "the first entry in the catalog" is not a choice there, it is the
-    // oldest row. The preference list is a suggestion (a retired id fails loudly
-    // at the first request), and anything not present in the catalog is skipped
-    // instead of guessed.
-    for (def.preferred_models) |want| {
-        for (list) |info| {
-            if (std.mem.eql(u8, info.id, want)) {
-                return .{ .model = info, .why = "one of its preferred models" };
-            }
-        }
-    }
-
-    // 2. The first free model (alphabetical, so the answer is stable between
-    //    runs), else the first entry the catalog listed.
-    var best: ?models_mod.Model = null;
-    for (list) |info| {
-        if (!isFree(info)) continue;
-        if (best == null or std.mem.lessThan(u8, info.id, best.?.id)) best = info;
-    }
-    if (best) |b| return .{ .model = b, .why = "the first free model in its catalog" };
-    return .{ .model = list[0], .why = "the first model in its catalog (it publishes no free ones)" };
-}
+const CatalogChoice = model_catalog.CatalogChoice;
+const chooseCatalogModel = model_catalog.chooseCatalogModel;
 
 /// The model the USER chose, or `""`.
 ///
@@ -5934,59 +5303,10 @@ fn noteTurnFailure(m: *tui.Model, err: anyerror, pick: Target) void {
     });
 }
 
-/// How many files went in with the prompt, and how many of the mentioned ones
-/// could not be included. The expansion returns it so the caller can compose the
-/// history line.
-pub const MentionCount = struct { files: u8 = 0, missing: u8 = 0 };
-
-/// Returns the messages with the LAST user message expanded with the
-/// `@file` mentions.
-///
-/// Only the last one is touched: it is the one the user just wrote, and
-/// expanding an old message (a prompt from the previous iteration) would be
-/// duplicating context for no reason.
-///
-/// If the expansion fails (an unreadable file, a disk error), the list comes
-/// back as it was: mentioning a file is a convenience, never a reason for the
-/// turn not to start.
-///
-/// What CANNOT be tested here is the path that touches the disk: `expand` does
-/// `statFile` with `io_global`, and in a unit test that `Io` is `undefined`
-/// (reading its vtable is a GPF, not a 0). It is the same trap as
-/// `Model.attachIo` with its `io_ready` flag, and that is why the real expansion
-/// is verified in the pty, not here. What is pinned down here is the pure
-/// contract: with no mentions nothing is copied and only the last message is
-/// touched.
-fn withMentions(
-    arena: std.mem.Allocator,
-    msgs: []chat.ChatMessage,
-    count: *MentionCount,
-) []chat.ChatMessage {
-    if (msgs.len == 0) return msgs;
-    // CAREFUL: the LAST message is NOT the user's. `runOneTurn` appends the system
-    // prompt at the END if the session did not have one (which is why it goes at
-    // the front of the body and not of the list), so on the first turn the list
-    // ends in `system`. Taking "the last one" literally meant the mention was
-    // NEVER expanded, and it was seen in the pty: the model said "I don't have
-    // the contents of the file" with the file right there in the prompt.
-    var last: ?usize = null;
-    for (msgs, 0..) |mm, i| {
-        if (std.mem.eql(u8, mm.role, "user")) last = i;
-    }
-    const li = last orelse return msgs;
-
-    const exp = mentions.expand(arena, io_global, msgs[li].content) catch return msgs;
-    if (exp.files == 0) return msgs;
-    count.files = exp.files;
-    count.missing = exp.missing;
-
-    // Copy of the list so as not to touch the session's: `snapshotMsgs` already
-    // lives in THIS turn's arena, but `comp.msgs` is reused across retries and
-    // rotations, so the contents have to be stable.
-    const copy = arena.alloc(chat.ChatMessage, msgs.len) catch return msgs;
-    @memcpy(copy, msgs);
-    copy[li].content = exp.text;
-    return copy;
+/// @file mentions and image attachments are built in `agent/wire_attachments.zig`.
+pub const MentionCount = attachments.MentionCount;
+fn withMentions(arena: std.mem.Allocator, msgs: []chat.ChatMessage, count: *MentionCount) []chat.ChatMessage {
+    return attachments.withMentions(arena, msgs, count, io_global);
 }
 
 /// `iteration` is the agent loop's counter (0 on the first pass). The MENTIONS
@@ -6345,49 +5665,7 @@ fn pollTouchedFiles(m: *tui.Model) void {
     m.pushFeedbackFmt("· files changed on disk: cached reads and facts invalidated", .{});
 }
 
-/// A single-line excerpt of a compaction summary for the transcript.
-/// Picks the first non-empty line, strips common bullet markers, and truncates
-/// on a UTF-8 boundary so the info line stays compact and honest.
-fn compactSummaryExcerpt(summary: []const u8) []const u8 {
-    var i: usize = 0;
-    while (i < summary.len) {
-        while (i < summary.len and (summary[i] == '\n' or summary[i] == '\r' or summary[i] == ' ' or summary[i] == '\t')) : (i += 1) {}
-        if (i >= summary.len) break;
-        var end = i;
-        while (end < summary.len and summary[end] != '\n' and summary[end] != '\r') : (end += 1) {}
-        var line = std.mem.trim(u8, summary[i..end], " \t");
-        while (line.len > 0) {
-            const c = line[0];
-            if (c == '-' or c == '*' or c == '+' or c == '#' or c == '>' or c == '`') {
-                line = std.mem.trimStart(u8, line[1..], " \t");
-                continue;
-            }
-            if (std.ascii.isDigit(c)) {
-                var j: usize = 1;
-                while (j < line.len and std.ascii.isDigit(line[j])) j += 1;
-                if (j < line.len and (line[j] == '.' or line[j] == ')')) {
-                    line = std.mem.trimStart(u8, line[j + 1 ..], " \t");
-                    continue;
-                }
-            }
-            break;
-        }
-        if (line.len > 0) {
-            const max_len: usize = 120;
-            if (line.len <= max_len) return line;
-            var cut = max_len;
-            while (cut > 0 and (line[cut] & 0xC0) == 0x80) cut -= 1;
-            while (cut > 0 and line[cut - 1] != ' ' and cut > max_len * 3 / 4) cut -= 1;
-            if (cut == 0 or cut < max_len * 3 / 4) {
-                cut = max_len;
-                while (cut > 0 and (line[cut] & 0xC0) == 0x80) cut -= 1;
-            }
-            return line[0..cut];
-        }
-        i = end;
-    }
-    return "";
-}
+const compactSummaryExcerpt = text_excerpt.compactSummaryExcerpt;
 
 /// Tier-2 compaction: summarize old turns into a single note when elision is not
 /// enough. Best-effort; on failure keeps wire messages as-is (with failure noted).
@@ -6838,164 +6116,10 @@ fn finalizeTurnAfterStream(
     });
 }
 
-/// Step-level patch keys. A full replacement is identified by `items`/`todos`;
-/// brief-only updates (objective/approach/guardrails without items) are handled
-/// by the patch path.
-fn planStepPatchKeysPresent(args_json: []const u8) bool {
-    for ([_][]const u8{ "\"update\"", "\"updates\"", "\"remove\"", "\"removed\"", "\"add\"" }) |k| {
-        if (std.mem.indexOf(u8, args_json, k) != null) return true;
-    }
-    return false;
-}
-
-/// Does it carry the replacement key?
-fn planHasItems(args_json: []const u8) bool {
-    return std.mem.indexOf(u8, args_json, "\"items\"") != null or
-        std.mem.indexOf(u8, args_json, "\"todos\"") != null;
-}
-
-fn planHasBriefKeys(args_json: []const u8) bool {
-    for ([_][]const u8{ "\"objective\"", "\"approach\"", "\"guardrails\"", "\"goal\"", "\"constraints\"", "\"rules\"" }) |k| {
-        if (std.mem.indexOf(u8, args_json, k) != null) return true;
-    }
-    return false;
-}
-
-/// Applies a `todo` call to a plan, with no `Model` in it, and returns a line to
-/// show — or null when nothing changed.
-///
-/// ## Why it is not `m.applyPlan`
-///
-/// Because `applyPlanCall` and `applyPlanPatch` lived only in the TUI's
-/// `execOneCall`, `zode --chat` answered **"plan recorded"** and recorded nothing:
-/// the plan is a `Model` field, and the headless runner has no `Model`. Measured, by
-/// asking the model for a plan and watching the tool report success while nothing
-/// anywhere changed.
-///
-/// That is the failure this repository keeps meeting in a new shape: a capability in
-/// the schema, reached for by the model, and dropped by one of the two runners. The
-/// plan is now a plain value the caller owns — `Model.plan` for the TUI, a stack
-/// variable for `--chat` — and both call this.
-pub fn applyPlanTo(
-    plan: *plan_mod.Plan,
-    args_json: []const u8,
-    arena: std.mem.Allocator,
-) ?[]const u8 {
-    // A full replacement is any call that carries `items`/`todos` (optionally with
-    // brief fields). Patches are step operations or brief-only updates without items.
-    if (!planHasItems(args_json) and (planStepPatchKeysPresent(args_json) or planHasBriefKeys(args_json))) {
-        return applyPlanPatchTo(plan, args_json, arena);
-    }
-    if (!planHasItems(args_json)) {
-        return applyPlanPatchTo(plan, args_json, arena);
-    }
-    var items: [plan_mod.max_items]plan_mod.Item = undefined;
-    const parsed = plan_mod.parseItems(arena, args_json, &items) catch |err| {
-        return switch (err) {
-            error.TooManyItems => "the plan has more than 20 steps: shorten it",
-            // The message names BOTH forms, because a model that sent `update` must
-            // not be told to send `items`.
-            error.BadPlan => "the plan did not parse. Send the whole list as {items:[{content,how,verify,status}],objective,approach,guardrails} " ++
-                "or change one step as {update:[{index,status,how,verify}]} / {remove:[3]} / {add:[{content,how,verify}]}. " ++
-                "Indexes are 1-based.",
-        };
-    };
-    switch (plan.applyWithBrief(items[0..], parsed.len, parsed.brief)) {
-        .same => return null,
-        .empty => return "plan cleared",
-        .changed => return plan.summary(arena),
-    }
-}
-
-/// The patch form of `todo`: change, drop or add ONE step without resending the
-/// list.
-///
-/// It is a separate function and not a branch inside the replacement because the two
-/// answer different questions. A replacement says "here is the plan"; a patch says
-/// "step 3 is done".
-pub fn applyPlanPatchTo(
-    plan: *plan_mod.Plan,
-    args_json: []const u8,
-    arena: std.mem.Allocator,
-) ?[]const u8 {
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch {
-        return "the plan patch did not parse: send {update:[{index,status,how,verify}]} or objective/approach/guardrails";
-    };
-    if (parsed != .object) return "the plan patch did not parse: send {update:[{index,status,how,verify}]}";
-
-    var updates: [plan_mod.max_items]plan_mod.StepUpdate = undefined;
-    const n_upd = plan_mod.parseUpdates(parsed.object, &updates) catch {
-        return "the plan patch did not parse. Send {update:[{index,status,text,how,verify}]} with a 1-based index.";
-    };
-    var remove: [plan_mod.max_items]u8 = undefined;
-    const n_rm = plan_mod.parseRemove(parsed.object, &remove) catch {
-        return "the plan patch did not parse: send {remove:[3]} with 1-based indexes.";
-    };
-    var add: [plan_mod.max_items]plan_mod.Item = undefined;
-    const n_add = plan_mod.parseAdd(parsed.object, &add) catch {
-        return "the plan patch did not parse: send {add:[{content,how,verify}]}";
-    };
-    const raw_brief = plan_mod.briefFromObject(parsed.object);
-    const has_obj = plan_mod.objHasAny(parsed.object, &.{ "objective", "goal", "summary", "purpose" });
-    const has_app = plan_mod.objHasAny(parsed.object, &.{ "approach", "how", "strategy", "implementation" });
-    const has_grd = plan_mod.objHasAny(parsed.object, &.{ "guardrails", "constraints", "rules", "verification", "checks" });
-    var obj_keep: [plan_mod.objective_max]u8 = undefined;
-    var app_keep: [plan_mod.approach_max]u8 = undefined;
-    var grd_keep: [plan_mod.guardrails_max]u8 = undefined;
-    const brief = plan_mod.Brief{
-        .objective = if (has_obj) raw_brief.objective else blk: {
-            const cur = plan.objectiveOf();
-            @memcpy(obj_keep[0..cur.len], cur);
-            break :blk obj_keep[0..cur.len];
-        },
-        .approach = if (has_app) raw_brief.approach else blk: {
-            const cur = plan.approachOf();
-            @memcpy(app_keep[0..cur.len], cur);
-            break :blk app_keep[0..cur.len];
-        },
-        .guardrails = if (has_grd) raw_brief.guardrails else blk: {
-            const cur = plan.guardrailsOf();
-            @memcpy(grd_keep[0..cur.len], cur);
-            break :blk grd_keep[0..cur.len];
-        },
-    };
-    const brief_changed = if (has_obj or has_app or has_grd) plan.setBrief(brief) else false;
-    if (n_upd == 0 and n_rm == 0 and n_add == 0 and !brief_changed) {
-        if (!brief.isEmpty()) return null;
-        return "the plan patch had nothing in it: send update, remove, add, or objective/approach/guardrails.";
-    }
-    if (n_upd == 0 and n_rm == 0 and n_add == 0 and brief_changed) {
-        return "plan brief updated (objective/approach/guardrails)";
-    }
-
-    const before = plan.len;
-    const res = plan_mod.applyPatch(plan, updates[0..n_upd], remove[0..n_rm], add[0..n_add], n_add);
-    if (!res.anyChange() and plan.len == before) {
-        // Nothing happened. Saying so is the point: a silent no-op reads as "the
-        // step was marked done" and the model will not send it again.
-        if (res.unknown > 0) {
-            return std.fmt.allocPrint(
-                arena,
-                "plan patch did nothing: {d} index/indices do not exist (the plan has {d} steps, indexes are 1-based)",
-                .{ res.unknown, before },
-            ) catch null;
-        }
-        if (brief_changed) return "plan brief updated (objective/approach/guardrails)";
-        return null;
-    }
-    if (res.unknown > 0) {
-        const suffix: []const u8 = if (brief_changed) "; brief updated" else "";
-        return std.fmt.allocPrint(
-            arena,
-            "plan: {s} · {d} index/indices did not exist and were ignored{s}",
-            .{ plan.summary(arena), res.unknown, suffix },
-        ) catch null;
-    }
-    if (brief_changed) {
-        return std.fmt.allocPrint(arena, "{s}; brief updated", .{plan.summary(arena)}) catch plan.summary(arena);
-    }
-    return plan.summary(arena);
-}
+/// Plan mutation is Model-free: implementation and tests live in
+/// `agent/plan_apply.zig`, re-exported here so call sites keep one name.
+pub const applyPlanTo = plan_apply.applyPlanTo;
+pub const applyPlanPatchTo = plan_apply.applyPlanPatchTo;
 
 /// Applies a `goal` tool call to the session's goal, and returns the line the model
 /// reads.
@@ -8429,70 +7553,7 @@ pub fn shellOutputArrived(m: *tui.Model, so: tui.ShellOut) void {
     s.flush();
 }
 
-/// A JSON string literal, for building tool arguments by hand.
-fn jsonString(gpa: std.mem.Allocator, s: []const u8) ![]const u8 {
-    // Sized exactly, and that is not a micro-optimization. The caller FREES the
-    // result, and 0.17's SafeAllocator compares the length handed to `free`
-    // against the length of the allocation: an `ArrayList` buffer is the capacity
-    // it was grown to, `out.items` is the length filled in, and the two are not
-    // the same number. `!echo zode-shell-ok` asked for 20 bytes of a 26-byte block
-    // and the release binary died with "free of invalid memory … or corrupted
-    // metadata" on the shell thread. Every escape is two bytes, so the total is
-    // known before the copy and there is nothing to grow.
-    var n: usize = 2;
-    for (s) |c| n += switch (c) {
-        '"', '\\', '\n', '\t', '\r' => @as(usize, 2),
-        else => @as(usize, 1),
-    };
-    const out = try gpa.alloc(u8, n);
-    errdefer gpa.free(out);
-    var i: usize = 1;
-    out[0] = '"';
-    for (s) |c| {
-        const esc: ?u8 = switch (c) {
-            '"' => '"',
-            '\\' => '\\',
-            '\n' => 'n',
-            '\t' => 't',
-            '\r' => 'r',
-            else => null,
-        };
-        if (esc) |e| {
-            out[i] = '\\';
-            out[i + 1] = e;
-            i += 2;
-        } else {
-            out[i] = c;
-            i += 1;
-        }
-    }
-    out[i] = '"';
-    return out;
-}
-
-test "jsonString: the result is freeable with its own length" {
-    // The bug was not the string, it was the SIZE of the allocation behind it: an
-    // `ArrayList` grows in jumps, so `items.len` (what a caller frees) was
-    // smaller than the block. A `free` of the result is the part that crashed, so
-    // this test does one — and it is the shell path (`startShell`) that does it.
-    const gpa = std.testing.allocator;
-    // The PARSE leaks on purpose (`parseFromSliceLeaky`), so it parses into an
-    // arena and not into the testing allocator, which reports every byte left.
-    var ap = std.heap.ArenaAllocator.init(gpa);
-    defer ap.deinit();
-    const cases = [_][]const u8{ "", "echo zode-shell-ok", "a\"b\\c\nd\te\rf", "ünïcödé" };
-    for (cases) |s| {
-        const q = try jsonString(gpa, s);
-        defer gpa.free(q);
-        try std.testing.expectEqual(@as(u8, '"'), q[0]);
-        try std.testing.expectEqual(@as(u8, '"'), q[q.len - 1]);
-        // Parsed back by the tool dispatcher: what came out must be the input.
-        const back = std.json.parseFromSliceLeaky(std.json.Value, ap.allocator(), q, .{}) catch {
-            std.debug.panic("jsonString produced invalid JSON for {s}", .{s});
-        };
-        try std.testing.expectEqualStrings(s, back.string);
-    }
-}
+const jsonString = json_string.jsonString;
 
 fn taskBatchEnd(calls: []const TurnCtx.Call, from: usize) usize {
     var jt = from + 1;
@@ -10218,293 +9279,19 @@ fn execToolCalls(m: *tui.Model, s: *session_mod.Session, t: *TurnCtx) !void {
 /// constant (not inlined) so it can be tested.
 pub const syntheticUserText = "Continue with the tool results above.";
 
-/// Appends the pending images as one `user` message, and frees the base64.
-///
-/// It returns a NEW list rather than touching the session's, which is what keeps
-/// the images out of the JSONL. It runs once per turn: the images are consumed
-/// here, and an iteration later there is nothing left to attach — deliberately,
-/// because the same screenshot in four consecutive requests is four times the
-/// tokens for information the model already has.
-///
-/// A `tool` message could not carry them anyway: its content is a plain string in
-/// OpenAI's shape, which is the whole reason they live in the harness instead of
-/// in `read`'s result.
+/// Wire attachments live in `agent/wire_attachments.zig`.
 fn withPendingImages(m: *tui.Model, arena: std.mem.Allocator, msgs: []chat.ChatMessage) []chat.ChatMessage {
-    // Images live in `pending_images` and are re-sent on EVERY request of the
-    // same turn. They are cleared when the user sends a new message (see
-    // `submitInput` / `prepareImageFor`'s eviction), never cached or persisted.
-    if (m.pending_images.isEmpty()) return msgs;
-
-    // THE LAST-MOMENT VISION GATE. The earlier gates (staging, `read`) checked
-    // vision when the image was attached, but the ANSWERING MODEL can change
-    // between then and now — the cheap router, `/model`, `/free-auto`. Checking
-    // here means a model with no vision NEVER gets image bytes on the wire, and
-    // the user is told once why they did not arrive.
-    if (!models_mod.isVision(curAnswering())) {
-        const n = m.pending_images.len;
-        m.pending_images.clear(m.allocator);
-        m.pushInfoFmt("· {d} image(s) NOT sent: {s} cannot see images", .{ n, curAnswering() });
-        return msgs;
-    }
-
-    const note = images_mod.wireNote(arena, &m.pending_images) catch return msgs;
-    const imgs = arena.alloc(chat.Image, m.pending_images.len) catch return msgs;
-    for (m.pending_images.images[0..m.pending_images.len], imgs) |src, *dst| {
-        dst.* = src;
-    }
-
-    const out = arena.alloc(chat.ChatMessage, msgs.len + 1) catch return msgs;
-    @memcpy(out[0..msgs.len], msgs);
-    out[msgs.len] = .{ .role = "user", .content = note, .images = imgs };
-    m.pushFeedbackFmt("· {d} image(s) sent to {s}", .{ m.pending_images.len, curAnswering() });
-    return out;
+    return attachments.withPendingImages(m, arena, msgs, curAnswering());
 }
 
-/// `read` on an image: put the bytes aside for the next user message and return
-/// the text the model reads instead.
-///
-/// Returns null when this is not an image read, and the normal `read` runs.
-///
-/// It takes the pieces it needs and NOT a `*Model`, because there are two callers
-/// and they do not have one in common: the TUI (`execOneCall`) and the headless
-/// runner (`--chat`, which is what the pty tests and `router_smoke` drive). The
-/// first version took a `*Model` and the consequence was that the whole feature
-/// silently did not exist in the runner that is actually used for testing — the
-/// binary returned raw PNG bytes with no error anywhere.
-///
-/// Four refusals, each one a case where attaching the image would be worse than
-/// not attaching it, and each one says which: no vision on the current model, over
-/// the per-image cap, too many already waiting, or the path is not an image at all.
-/// A model told "here is a picture" and given nothing looks for a file that does
-/// not exist.
-pub fn prepareImageFor(
-    gpa: std.mem.Allocator,
-    io: std.Io,
-    pending: *images_mod.Pending,
-    model: []const u8,
-    args_json: []const u8,
-) ?[]const u8 {
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
+pub const prepareImageFor = attachments.prepareImageFor;
 
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch return null;
-    if (parsed != .object) return null;
-    const pv = parsed.object.get("path") orelse return null;
-    if (pv != .string) return null;
-    const path = pv.string;
-    const mime = images_mod.mimeForPath(path) orelse return null;
-
-    const vision = models_mod.isVision(model);
-    const name = std.fs.path.basename(path);
-
-    // Read it even when it cannot be attached: the size is information, and a
-    // missing file is an error the model needs to hear about rather than a picture
-    // it cannot see.
-    var dir = std.Io.Dir.cwd();
-    const bytes = dir.readFileAlloc(io, path, gpa, .limited(images_mod.max_bytes * 2)) catch |err| {
-        return std.fmt.allocPrint(
-            gpa,
-            "{s}: could not read the image ({t}). Check the path with glob or list_files.",
-            .{ name, err },
-        ) catch null;
-    };
-    defer gpa.free(bytes);
-
-    // ── refusals by cap, each one naming the file and saying why ──
-    if (vision and pending.len >= images_mod.max_images) {
-        pending.refused += 1;
-        return std.fmt.allocPrint(
-            gpa,
-            "{s}: an image of {d} bytes. Too many images already waiting ({d} max) — this one was NOT attached. Read it again after the earlier ones go out, or drop one.",
-            .{ name, bytes.len, images_mod.max_images },
-        ) catch null;
-    }
-    if (bytes.len > images_mod.max_bytes) {
-        return std.fmt.allocPrint(
-            gpa,
-            "{s}: an image of {d} bytes, over the {d} KB limit for attaching one image, so it was NOT sent. Shrink it, crop it, or read it in pieces.",
-            .{ name, bytes.len, images_mod.max_bytes / 1024 },
-        ) catch null;
-    }
-    if (pending.total_bytes + bytes.len > images_mod.max_total_bytes_per_request) {
-        pending.refused += 1;
-        return std.fmt.allocPrint(
-            gpa,
-            "{s}: an image of {d} bytes. Total image bytes for this request would exceed the {d} KB cap, so it was NOT attached. Drop an earlier image or shrink this one.",
-            .{ name, bytes.len, images_mod.max_total_bytes_per_request / 1024 },
-        ) catch null;
-    }
-
-    var p = images_mod.prepare(gpa, path, bytes, mime, vision) catch return null;
-    defer p.deinit(gpa);
-
-    if (p.image_b64) |b64| {
-        // OWNERSHIP MOVES to `pending`: without the null-out, the `deinit`
-        // below frees the base64 the slot has just taken, and the request
-        // reads freed memory on every image a `read` left behind.
-        p.image_b64 = null;
-        const slot = &pending.images[pending.len];
-        const path_copy = gpa.dupe(u8, path) catch "";
-        slot.* = .{ .mime = mime, .data_b64 = b64, .path = path_copy };
-        pending.len += 1;
-        pending.total_bytes += bytes.len;
-    }
-    return p.text;
-}
-
-/// Ctrl+V: put the clipboard's image on the draft, waiting for the next
-/// message.
-///
-/// The terminal's own paste cannot carry image bytes (bracketed paste is a
-/// text protocol), so the read goes through the platform clipboard helpers:
-/// `wl-paste -t image/<fmt>` on Wayland, `xclip -t image/<fmt> -o` on X11.
-/// Whichever answers first with bytes wins; a clipboard with no image is an
-/// info line, not an error.
 pub fn attachClipboardImage(m: *tui.Model) void {
-    if (!m.io_ready) return;
-    const io = m.io;
-    const gpa = m.allocator;
-
-    const formats = [_]struct { mime: []const u8, ext: []const u8 }{
-        .{ .mime = "image/png", .ext = "png" },
-        .{ .mime = "image/jpeg", .ext = "jpg" },
-        .{ .mime = "image/webp", .ext = "webp" },
-    };
-    for (formats) |f| {
-        if (clipboardBytes(gpa, io, &.{ "wl-paste", "-t", f.mime })) |bytes| {
-            defer gpa.free(bytes);
-            if (bytes.len > 0) return stageClipboardImage(m, f.mime, f.ext, bytes);
-        }
-        if (clipboardBytes(gpa, io, &.{ "xclip", "-selection", "clipboard", "-t", f.mime, "-o" })) |bytes| {
-            defer gpa.free(bytes);
-            if (bytes.len > 0) return stageClipboardImage(m, f.mime, f.ext, bytes);
-        }
-    }
-    // No image on the clipboard: paste TEXT instead. The same native tools
-    // that `/copy` uses are the first choice; OSC-52 replies arrive as vaxis
-    // `.paste` events and are inserted by the event handler. Without this,
-    // Ctrl+V on a copied command did nothing at all.
-    if (clipboardBytes(gpa, io, &.{ "wl-paste", "--no-wait", "-selection", "clipboard" })) |bytes| {
-        defer gpa.free(bytes);
-        if (bytes.len > 0) {
-            tui.insertIntoInput(m, bytes);
-            return;
-        }
-    }
-    if (clipboardBytes(gpa, io, &.{ "xclip", "-selection", "clipboard", "-o" })) |bytes| {
-        defer gpa.free(bytes);
-        if (bytes.len > 0) {
-            tui.insertIntoInput(m, bytes);
-            return;
-        }
-    }
-    m.pushFeedback("· clipboard is empty (no image or text to paste)");
+    attachments.attachClipboardImage(m, curAnswering());
 }
 
-/// Runs one clipboard reader. `null` = the tool is missing, failed or the
-/// clipboard does not hold that format (exit != 0). An exit 0 with no bytes
-/// is returned as an empty slice; the caller decides.
-fn clipboardBytes(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8) ?[]const u8 {
-    const res = std.process.run(gpa, io, .{
-        .argv = argv,
-        .stdout_limit = .limited(images_mod.max_bytes + 1),
-        .stderr_limit = .limited(1024),
-        .timeout = .{ .duration = .{ .raw = .fromSeconds(3), .clock = .awake } },
-    }) catch return null;
-    defer gpa.free(res.stderr);
-    switch (res.term) {
-        .exited => |code| {
-            if (code == 0) return res.stdout; // ownership moves to the caller
-            gpa.free(res.stdout);
-            return null;
-        },
-        else => {
-            gpa.free(res.stdout);
-            return null;
-        },
-    }
-}
-
-/// Stage image mentions typed in the prompt (`@shot.png`) into `pending_images`.
-///
-/// `@file` mentions normally inline a file's text into the prompt. An image has
-/// no text worth inlining (`mentions.expand` now skips it), so this turns it into
-/// a real attachment instead. Vision is checked HERE too, but `withPendingImages`
-/// re-checks at the last moment — the answering model can change mid-turn.
 pub fn stageImageMentions(m: *tui.Model, text: []const u8) void {
-    const scan_result = mentions.scan(text) catch return;
-    for (scan_result.mentions[0..scan_result.count]) |mention| {
-        const path = mention.pathOf();
-        const mime = images_mod.mimeForPath(path) orelse continue;
-        if (m.pending_images.len >= images_mod.max_images) break;
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io_global, path, m.allocator, .limited(images_mod.max_bytes)) catch {
-            m.pushInfoFmt("· image {s} could not be read — NOT attached", .{path});
-            continue;
-        };
-        defer m.allocator.free(bytes);
-        var p = images_mod.prepare(m.allocator, path, bytes, mime, models_mod.isVision(curAnswering())) catch {
-            m.pushInfoFmt("· image {s} could not be prepared — NOT attached", .{path});
-            continue;
-        };
-        defer p.deinit(m.allocator);
-        const b64 = p.image_b64 orelse continue;
-        p.image_b64 = null; // ownership moves to pending_images
-        m.allocator.free(p.text); // the model already has the typed mention as its label
-        const slot = &m.pending_images.images[m.pending_images.len];
-        slot.* = .{ .mime = mime, .data_b64 = b64, .path = m.allocator.dupe(u8, path) catch "" };
-        m.pending_images.len += 1;
-        m.pending_images.total_bytes += bytes.len;
-        m.pending_images.user_attached = true;
-        m.pushInfoFmt("· image {s} attached to this message", .{std.fs.path.basename(path)});
-    }
-}
-
-/// The cap gauntlet, then into `draft_images` and not `pending_images`: the
-/// message these belong to has not been sent yet, and Ctrl+C must be able to
-/// throw the draft away without orphaning a megabyte of base64 in the next
-/// turn.
-fn stageClipboardImage(m: *tui.Model, mime: []const u8, ext: []const u8, bytes: []const u8) void {
-    const gpa = m.allocator;
-    if (!models_mod.isVision(curAnswering())) {
-        m.pushFeedback("· clipboard image NOT staged: the current model cannot see images (Ctrl+T lists the ones with vision)");
-        return;
-    }
-    if (m.draft_images.len >= images_mod.max_images) {
-        m.pushFeedbackFmt("· clipboard image NOT staged: {d} already waiting with this draft", .{images_mod.max_images});
-        return;
-    }
-    if (bytes.len > images_mod.max_bytes) {
-        m.pushInfoFmt(
-            "· clipboard image is {d} KB, over the {d} KB limit for attaching one — NOT staged",
-            .{ (bytes.len + 1023) / 1024, images_mod.max_bytes / 1024 },
-        );
-        return;
-    }
-    if (m.draft_images.total_bytes + bytes.len > images_mod.max_total_bytes_per_request) {
-        m.pushFeedback("· clipboard image NOT staged: the message's total image bytes would exceed the cap");
-        return;
-    }
-    const name = std.fmt.allocPrint(gpa, "clipboard.{s}", .{ext}) catch return;
-    defer gpa.free(name);
-    var p = images_mod.prepare(gpa, name, bytes, mime, true) catch |err| {
-        m.pushInfoFmt("· clipboard image could not be prepared ({t})", .{err});
-        return;
-    };
-    defer p.deinit(gpa);
-    const b64 = p.image_b64 orelse {
-        m.pushFeedback("· clipboard image NOT staged");
-        return;
-    };
-    p.image_b64 = null; // OWNERSHIP MOVES to `draft_images`
-    const slot = &m.draft_images.images[m.draft_images.len];
-    slot.* = .{ .mime = mime, .data_b64 = b64, .path = gpa.dupe(u8, name) catch "" };
-    m.draft_images.len += 1;
-    m.draft_images.total_bytes += bytes.len;
-    m.draft_images.user_attached = true;
-    m.pushFeedbackFmt("· image staged ({s}, {d} KB) — it goes with your next message", .{
-        name, (bytes.len + 1023) / 1024,
-    });
+    attachments.stageImageMentions(m, text, io_global, curAnswering());
 }
 
 /// Ctrl+G: open the current prompt in $VISUAL/$EDITOR, then replace it with
@@ -10911,147 +9698,9 @@ fn permNeedsDialog(perm_tools: []const []const u8) bool {
 /// "batch": what the user approved, having just read a dialog that named the
 /// files, is the write. Remembering "batch" would make one approval cover
 /// every batch the model writes later, which is not what anybody answered.
-/// The rule the "always allow" answer would remember, as TEXT.
-///
-/// It is what the dialog shows and what the answer learns:
-///
-/// - a `bash` command becomes `Bash(git *) allow` — the FIRST WORD, and not
-///   the whole command: "always allow `git status`" would mean the next
-///   `git commit` asks again, and "always allow `git`" is the answer the
-///   user actually means when they approve a `git` command;
-/// - a tool that writes a file becomes `Write(src/main.zig) allow` — the file
-///   itself, because a directory is a bigger promise than the user made;
-/// - anything else becomes `<tool>(*) allow`.
-///
-/// It is a SUGGESTION and not a decision: the user reads it in the dialog
-/// before answering, and the answer is what is remembered.
-pub fn permSuggestion(call_name: []const u8, args_json: []const u8, arena: std.mem.Allocator) ?[]const u8 {
-    if (std.mem.eql(u8, call_name, "bash")) {
-        const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch return null;
-        if (parsed != .object) return null;
-        const cmd = parsed.object.get("command") orelse return null;
-        if (cmd != .string) return null;
-        return bashPermSuggestion(cmd.string, arena);
-    }
-    // An MCP call remembers the QUALIFIED name of the tool: `Mcp(github.create_issue)`.
-    //
-    // Not `Mcp(*)`: that would be every server the user ever configures, and
-    // the answer the user gives is about ONE tool whose name they just read.
-    if (std.mem.eql(u8, call_name, "mcp")) {
-        // The subject IS the qualified name, and it is empty when the call is
-        // not a call or its arguments do not parse: then there is nothing to
-        // suggest, and the dialog falls back to the generic one.
-        const q = tools_mod.callSubjects(call_name, args_json, arena);
-        if (q.len != 1 or q[0].len == 0) return null;
-        return std.fmt.allocPrint(arena, "Mcp({s}) allow", .{q[0]}) catch null;
-    }
-    // A batch is a composite of steps; a broad `batch(*)` rule is ambiguous and
-    // can auto-allow future batches with different contents. Do not suggest a
-    // broad rule — let the legacy path handle constituent approvals (or the
-    // user allow once). A batch that touches exactly one path can still be
-    // scoped safely.
-    if (std.mem.eql(u8, call_name, "batch")) {
-        const paths = tools_mod.callTouchedPaths(call_name, args_json, arena);
-        if (paths.len == 1 and paths[0].len > 0) {
-            return std.fmt.allocPrint(arena, "batch({s}) allow", .{paths[0]}) catch null;
-        }
-        return null;
-    }
-    const paths = tools_mod.callTouchedPaths(call_name, args_json, arena);
-    if (paths.len == 1 and paths[0].len > 0) {
-        return std.fmt.allocPrint(arena, "{s}({s}) allow", .{ call_name, paths[0] }) catch null;
-    }
-    // No single clear subject: do not persist an overly broad `tool(*)` allow
-    // rule. The dialog can still offer allow-once; "always allow" falls back to
-    // legacy behavior when no safe scoped rule can be suggested.
-    return null;
-}
-
-fn bashPermSuggestion(command: []const u8, arena: std.mem.Allocator) ?[]const u8 {
-    const words = commandWords(command, arena);
-    if (words.len == 0) return null;
-    const first = words[0];
-    // Dangerous interpreters can execute arbitrary code (`python -c`, `sh -c`,
-    // `node -e`, piped shells). Never suggest a broad `Bash(interpreter *)`
-    // rule for them; scope to the invocation shape when safe, otherwise omit.
-    if (isDangerousInterpreter(first)) {
-        return scopedInterpreterSuggestion(words, arena);
-    }
-    return std.fmt.allocPrint(arena, "Bash({s} *) allow", .{first}) catch null;
-}
-
-fn isDangerousInterpreter(word: []const u8) bool {
-    for (permrules.dangerous_patterns) |dp| {
-        if (std.ascii.eqlIgnoreCase(word, dp)) return true;
-    }
-    return false;
-}
-
-fn scopedInterpreterSuggestion(words: []const []const u8, arena: std.mem.Allocator) ?[]const u8 {
-    if (words.len == 0) return null;
-    const first = words[0];
-    var i: usize = 1;
-    while (i < words.len) : (i += 1) {
-        const w = words[i];
-        if (isInlineCodeFlag(w)) return null; // `python -c`, `node -e`, `sh -c` => no safe broad rule
-        if (std.mem.eql(u8, w, "-m") and i + 1 < words.len) {
-            return std.fmt.allocPrint(arena, "Bash({s} -m {s} *) allow", .{ first, words[i + 1] }) catch null;
-        }
-        if (w.len > 0 and w[0] == '-') continue;
-        break;
-    }
-    if (i >= words.len) return null;
-    // Script/path target: scope to interpreter + target.
-    return std.fmt.allocPrint(arena, "Bash({s} {s} *) allow", .{ first, words[i] }) catch null;
-}
-
-fn isInlineCodeFlag(w: []const u8) bool {
-    return std.mem.eql(u8, w, "-c") or std.mem.eql(u8, w, "-e") or
-        std.mem.eql(u8, w, "--eval") or std.mem.eql(u8, w, "--execute") or
-        std.mem.eql(u8, w, "-command") or std.mem.eql(u8, w, "/c") or std.mem.eql(u8, w, "/C");
-}
-
-fn commandWords(command: []const u8, arena: std.mem.Allocator) []const []const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
-    var i: usize = 0;
-    while (i < command.len) {
-        while (i < command.len and (command[i] == ' ' or command[i] == '\t')) i += 1;
-        if (i >= command.len) break;
-        const start = i;
-        var quote: u8 = 0;
-        while (i < command.len) : (i += 1) {
-            const c = command[i];
-            if (quote != 0) {
-                if (c == quote) quote = 0;
-                continue;
-            }
-            if (c == '"' or c == '\'') {
-                quote = c;
-                continue;
-            }
-            if (c == '\\') {
-                i += 1;
-                continue;
-            }
-            if (c == ' ' or c == '\t') break;
-        }
-        var word = command[start..i];
-        if (word.len >= 2 and (word[0] == '"' or word[0] == '\'') and word[word.len - 1] == word[0]) {
-            word = word[1 .. word.len - 1];
-        }
-        if (word.len > 0) out.append(arena, word) catch return out.items;
-    }
-    return out.items;
-}
-
-/// The first word of a command, without the quotes.
-fn firstWord(command: []const u8) []const u8 {
-    var i: usize = 0;
-    while (i < command.len and (command[i] == ' ' or command[i] == '\t')) i += 1;
-    const start = i;
-    while (i < command.len and command[i] != ' ' and command[i] != '\t') i += 1;
-    return command[start..i];
-}
+/// Scoped permission-suggestion text. Implementation and tests live in
+/// `agent/perm_suggest.zig`; the facade keeps the public name.
+pub const permSuggestion = perm_suggest.permSuggestion;
 
 /// Learns the rule of an "always allow" answer.
 ///
@@ -11255,283 +9904,11 @@ fn filePathOf(args_json: []const u8, arena: std.mem.Allocator) ?[]const u8 {
     return v.string;
 }
 
-/// Identifying argument of a tool, for the `⏺ tool(arg)` line.
-fn toolArgSummary(name: []const u8, args_json: []const u8, arena: std.mem.Allocator) []const u8 {
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch return "";
-    if (parsed != .object) return "";
-    // A batch's arguments are a LIST of steps: there is no single path to
-    // name, and the "first string wins" fallback below would find none (the
-    // strings are inside the steps). The COUNT is what one row can say, and
-    // it is the thing the user wants to know: how much this one call does.
-    if (std.mem.eql(u8, name, "batch")) {
-        const steps_v = parsed.object.get("steps") orelse return "steps";
-        if (steps_v != .array) return "steps";
-        return std.fmt.allocPrint(arena, "{d} steps", .{steps_v.array.items.len}) catch "steps";
-    }
-    // An MCP call's one interesting argument is the tool it is about:
-    // `mcp(call)` says nothing, and the line the user reads is the line they
-    // are approving. The qualified name is decided by the tool's own module,
-    // so the timeline and the permission rule cannot disagree about it.
-    if (std.mem.eql(u8, name, "mcp")) {
-        if (mcp_tool.qualifiedOf(parsed.object, arena)) |qualified| return qualified;
-        // A search names its query instead: there is no tool yet.
-        const query = parsed.object.get("query") orelse return "";
-        if (query != .string) return "";
-        return query.string;
-    }
-    const wanted: []const u8 = if (std.mem.eql(u8, name, "read") or
-        std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit") or
-        std.mem.eql(u8, name, "list_files"))
-        "path"
-    else if (std.mem.eql(u8, name, "bash"))
-        "command"
-    else if (std.mem.eql(u8, name, "glob") or std.mem.eql(u8, name, "grep"))
-        "pattern"
-    else if (std.mem.eql(u8, name, "web_fetch"))
-        "url"
-    else if (std.mem.eql(u8, name, "web_search"))
-        "query"
-    else if (std.mem.eql(u8, name, "notebook_edit"))
-        // Named, not left to the "first string wins" fallback below: the timeline
-        // line should show WHICH notebook, and relying on field order for that is
-        // one schema reorder away from showing a cell index instead.
-        "notebook_path"
-    else if (std.mem.eql(u8, name, "lsp"))
-        ""
-    else
-        "";
-    const raw: []const u8 = if (wanted.len > 0) blk: {
-        if (parsed.object.get(wanted)) |v| {
-            if (v == .string) break :blk v.string;
-        }
-        break :blk "";
-    } else "";
-    // Without the expected field, the first string there is will do.
-    const fallback: []const u8 = if (raw.len > 0) raw else blk: {
-        var it = parsed.object.iterator();
-        while (it.next()) |kv| {
-            if (kv.value_ptr.* == .string) break :blk kv.value_ptr.*.string;
-        }
-        break :blk "";
-    };
-    // CLIPPED, and this is the fix for the timeline filling with garbage. A
-    // `bash` argument is whatever the model wrote, and a real one is a
-    // three-pipeline command of several hundred columns. Returned as is, it
-    // goes into the header `*bash*(<command>)` and into the status bar, and
-    // the header is a PARAGRAPH: it wraps. One long command was worth eight
-    // rows of the history and pushed the answer off screen.
-    //
-    // `arg_max_cols` is what one row can show before it stops being a header,
-    // and the clip is in COLUMNS (`textcap`), so a command with CJK or an emoji
-    // counts correctly rather than by bytes. The full command stays in the
-    // session and in Ctrl+R; this is what the human reads.
-    var buf: [textcap.scratchFor(arg_max_cols)]u8 = undefined;
-    const clipped = textcap.clipInto(fallback, arg_max_cols, &buf);
-    if (clipped.len == 0) return "";
-    return arena.dupe(u8, clipped) catch fallback;
-}
-
-/// What the TIMELINE shows for a tool call: the model's own one-line
-/// `description` when it sent one, else the argument summary.
-///
-/// `bash` gained an optional `description` (what the command is FOR), and the
-/// timeline leads with it: `⏺ bash(running the test suite)` is what the human
-/// reads at a glance, where a clipped three-pipeline command was noise. Only
-/// the FIRST line is used and control bytes become spaces — the timeline row
-/// is one line, and an interior newline painted raw is a bug this repo has
-/// already paid for (the ask panel).
-///
-/// **The two consumers of a call's text stay apart on purpose.** The
-/// permission dialog and the allowlist matching keep receiving `arg` (the
-/// COMMAND, from `toolArgSummary`): a permission matched against the model's
-/// own prose would be no permission at all — `description: "git status"` over
-/// `command: "rm -rf /"` must never ride the `git status` allowlist. The
-/// timeline reads intent; the machine reads the command.
-fn toolTimelineLabel(name: []const u8, args_json: []const u8, arg: []const u8, arena: std.mem.Allocator) []const u8 {
-    if (!std.mem.eql(u8, name, "bash")) return arg;
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch return arg;
-    if (parsed != .object) return arg;
-    const dv = parsed.object.get("description") orelse return arg;
-    if (dv != .string) return arg;
-    const line_end = std.mem.indexOfScalar(u8, dv.string, '\n') orelse dv.string.len;
-    var clean_buf: [textcap.scratchFor(arg_max_cols)]u8 = undefined;
-    var clen: usize = 0;
-    for (dv.string[0..line_end]) |c| {
-        // Over the scratch is clipped later anyway, and a cut mid-character is
-        // healed by `clipInto`'s walk back to a char start.
-        if (clen >= clean_buf.len) break;
-        clean_buf[clen] = if (c < 0x20) ' ' else c;
-        clen += 1;
-    }
-    const clean = std.mem.trim(u8, clean_buf[0..clen], " \t\r");
-    if (clean.len == 0) return arg;
-    var clip_buf: [textcap.scratchFor(arg_max_cols)]u8 = undefined;
-    const clipped = textcap.clipInto(clean, arg_max_cols, &clip_buf);
-    if (clipped.len == 0) return arg;
-    return arena.dupe(u8, clipped) catch arg;
-}
-
-/// Columns a tool argument gets in the header and the status row.
-///
-/// Chosen from the row, not from taste: a header is one visual row wide on the
-/// widest text the user can read, and past that it wraps and stops being a
-/// header. The command is what the model SENT, and the full text stays in the
-/// session and in Ctrl+R; this is what the human reads.
-pub const arg_max_cols: usize = 60;
-
-/// One-line summary of a tool's result (`⎿ Read 12 lines`).
-fn toolResultSummary(name: []const u8, res: []const u8, arena: std.mem.Allocator) []const u8 {
-    if (res.len == 0) return "";
-    var it = std.mem.splitScalar(u8, res, '\n');
-    const first = it.next() orelse return "";
-    if (std.mem.eql(u8, name, "bash")) {
-        const status = if (std.mem.indexOf(u8, first, "exit=")) |at|
-            first[at + "exit=".len ..]
-        else
-            first;
-        var summary: std.ArrayList(u8) = .empty;
-        summary.appendSlice(arena, "exit ") catch return first;
-        summary.appendSlice(arena, status) catch return first;
-
-        var section: enum { none, stdout, stderr } = .none;
-        var stdout_lines: usize = 0;
-        var stderr_lines: usize = 0;
-        var capped = false;
-        var lines = std.mem.splitScalar(u8, res, '\n');
-        while (lines.next()) |line| {
-            if (std.mem.eql(u8, line, "--- stdout ---")) {
-                section = .stdout;
-                continue;
-            }
-            if (std.mem.eql(u8, line, "--- stderr ---")) {
-                section = .stderr;
-                continue;
-            }
-            if (std.mem.indexOf(u8, line, "output cut at the tool's cap") != null) {
-                capped = true;
-                continue;
-            }
-            if (std.mem.trim(u8, line, " \t\r").len == 0 or std.mem.startsWith(u8, line, "exit=")) continue;
-            switch (section) {
-                .stdout => stdout_lines += 1,
-                .stderr => stderr_lines += 1,
-                .none => {},
-            }
-        }
-        if (stdout_lines > 0) {
-            summary.print(arena, " · stdout {d} line{s}", .{ stdout_lines, if (stdout_lines == 1) "" else "s" }) catch return first;
-        }
-        if (stderr_lines > 0) {
-            summary.print(arena, " · stderr {d} line{s}", .{ stderr_lines, if (stderr_lines == 1) "" else "s" }) catch return first;
-        }
-        if (capped) summary.appendSlice(arena, " · output capped") catch return first;
-        return summary.items;
-    }
-    // `write` says "wrote X (N bytes, M lines)" and then a preview. The one-line
-    // summary is that first line: the preview is the tool result (what the
-    // model sees) and shows up in the history under it.
-    if (std.mem.eql(u8, name, "read")) {
-        // The read lines carry "   12│ text": count them.
-        var n: usize = 0;
-        var probe = std.mem.splitScalar(u8, res, '\n');
-        while (probe.next() != null) n += 1;
-        return std.fmt.allocPrint(arena, "Read {d} lines", .{n}) catch first;
-    }
-    if (std.mem.eql(u8, name, "list_files")) {
-        var n: usize = 0;
-        var it2 = std.mem.splitScalar(u8, res, '\n');
-        while (it2.next()) |l| {
-            if (l.len > 0) n += 1;
-        }
-        return std.fmt.allocPrint(arena, "{d} entries", .{n}) catch first;
-    }
-    if (std.mem.eql(u8, name, "grep")) {
-        var n: usize = 0;
-        var it2 = std.mem.splitScalar(u8, res, '\n');
-        while (it2.next()) |l| {
-            if (l.len > 0) n += 1;
-        }
-        return std.fmt.allocPrint(arena, "{d} matches", .{n}) catch first;
-    }
-    // Web: the first line of a fetch is the title of the first hit, which as a
-    // summary says nothing. Count what is really there.
-    if (std.mem.eql(u8, name, "web_fetch")) {
-        var n: usize = 0;
-        var it2 = std.mem.splitScalar(u8, res, '\n');
-        while (it2.next()) |l| {
-            if (l.len > 0) n += 1;
-        }
-        if (res.len > 1024 * 1024) {
-            return std.fmt.allocPrint(arena, "{d} lines · {d} MB", .{ n, res.len / (1024 * 1024) }) catch first;
-        }
-        return std.fmt.allocPrint(arena, "{d} lines · {d} KB", .{ n, res.len / 1024 }) catch first;
-    }
-    if (std.mem.eql(u8, name, "web_search")) {
-        // Counts the numbered lines (`1. Title`) of the `web.searchResults` format.
-        // Counting indented URLs was fragile: the indentation changes and the
-        // counter comes out at zero.
-        var n: usize = 0;
-        var it2 = std.mem.splitScalar(u8, res, '\n');
-        while (it2.next()) |l| {
-            var k: usize = 0;
-            while (k < l.len and l[k] >= '0' and l[k] <= '9') k += 1;
-            if (k > 0 and k + 1 < l.len and l[k] == '.' and l[k + 1] == ' ') n += 1;
-        }
-        return std.fmt.allocPrint(arena, "{d} result{s}", .{ n, if (n == 1) "" else "s" }) catch first;
-    }
-    // Phase 3 per-tool render: make recoverable/capped/special results obvious.
-    if (toolstore.extractStoredPath(res)) |p| {
-        const base = std.fs.path.basename(p);
-        return std.fmt.allocPrint(arena, "{s} · result stored ({s}), recoverable with read", .{ name, base }) catch first;
-    }
-    if (std.mem.indexOf(u8, res, "(result cut at the tool's cap") != null or
-        std.mem.indexOf(u8, res, "output cut at the tool's cap") != null)
-    {
-        return std.fmt.allocPrint(arena, "{s} · capped ({d} KB)", .{ name, res.len / 1024 }) catch first;
-    }
-    if (std.mem.eql(u8, name, "task") or std.mem.eql(u8, name, "review") or std.mem.eql(u8, name, "skill") or std.mem.eql(u8, name, "goal")) {
-        var lines_n: usize = 0;
-        var it2 = std.mem.splitScalar(u8, res, '\n');
-        while (it2.next()) |_| lines_n += 1;
-        if (lines_n > 1 or res.len > 160) {
-            return std.fmt.allocPrint(arena, "{s} · {d} lines, {d} KB", .{ name, lines_n, @max(@as(usize, 1), res.len / 1024) }) catch first;
-        }
-    }
-    if (std.mem.eql(u8, name, "glob") or std.mem.eql(u8, name, "list_files")) {
-        var n: usize = 0;
-        var it2 = std.mem.splitScalar(u8, res, '\n');
-        while (it2.next()) |l| {
-            if (l.len > 0) n += 1;
-        }
-        const label: []const u8 = if (std.mem.eql(u8, name, "glob")) "path" else "entry";
-        return std.fmt.allocPrint(arena, "{d} {s}{s}", .{ n, label, if (n == 1) "" else "s" }) catch first;
-    }
-    if (std.mem.eql(u8, name, "read")) {
-        var lines_n: usize = 0;
-        var it2 = std.mem.splitScalar(u8, res, '\n');
-        while (it2.next()) |_| lines_n += 1;
-        if (lines_n > 4 or res.len > 512) {
-            return std.fmt.allocPrint(arena, "read · {d} lines, {d} KB", .{ lines_n, @max(@as(usize, 1), res.len / 1024) }) catch first;
-        }
-    }
-    if (std.mem.eql(u8, name, "bash") or std.mem.eql(u8, name, "check") or
-        std.mem.eql(u8, name, "git_status") or std.mem.eql(u8, name, "git_diff") or
-        std.mem.eql(u8, name, "git_log") or std.mem.eql(u8, name, "mcp") or std.mem.eql(u8, name, "lsp"))
-    {
-        var lines_n: usize = 0;
-        var it2 = std.mem.splitScalar(u8, res, '\n');
-        while (it2.next()) |_| lines_n += 1;
-        if (lines_n > 6 or res.len > 240) {
-            return std.fmt.allocPrint(arena, "{s} · {d} lines", .{ name, lines_n }) catch first;
-        }
-    }
-    if (std.mem.eql(u8, name, "edit") or std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "notebook_edit") or
-        std.mem.eql(u8, name, "git_add") or std.mem.eql(u8, name, "git_commit") or std.mem.eql(u8, name, "git_stash"))
-    {
-        if (first.len > 0 and first.len <= 120) return first;
-    }
-    return first;
-}
+/// Timeline summaries live with their tests in `agent/tool_summaries.zig`.
+const toolArgSummary = tool_summaries.toolArgSummary;
+const toolTimelineLabel = tool_summaries.toolTimelineLabel;
+const toolResultSummary = tool_summaries.toolResultSummary;
+pub const arg_max_cols = tool_summaries.arg_max_cols;
 
 fn elapsedMs(t0: i128) u64 {
     return tool_exec.elapsedMs(io_global, t0);
@@ -11539,177 +9916,15 @@ fn elapsedMs(t0: i128) u64 {
 
 // ── errors and retries ────────────────────────────────────────
 
-/// 429 and 5xx are retried; 401/403 are not (the key is wrong: insisting does
-/// not help).
-///
-/// Transport failures are retried too. Before this, a single reset socket or a
-/// DNS hiccup lost the whole turn while a 429 got three careful attempts — the
-/// exact opposite of what a transient failure deserves. Only connection-level
-/// failures belong here: a REQUEST error means the server understood us and
-/// refused, and repeating it three times is three times the same refusal.
-fn isRetryable(err: anyerror) bool {
-    return switch (err) {
-        error.RateLimited, error.Overloaded, error.ServerError => true,
-        else => isRetryableTransport(err),
-    };
-}
+/// Retry and quota policy lives in `agent/error_policy.zig` (Model-free).
+const isRetryable = error_policy.isRetryable;
+pub const quotaVerdict = error_policy.quotaVerdict;
+pub const isGateMessage = error_policy.isGateMessage;
+pub const containsNoCase = error_policy.containsNoCase;
+const Retry = error_policy.Retry;
 
-/// Connection-level failures that never reached the model's answer.
-///
-/// `error.Canceled` (one 'l') is what `io_timeout` maps an expired bound to;
-/// `error.Cancelled` (two 'l's) is ESC and must NEVER be retried — the user just
-/// asked for the turn to stop. `chat` handles that one before it gets here, but
-/// keeping it out of this table is the second line of defence.
-fn isRetryableTransport(err: anyerror) bool {
-    return switch (err) {
-        error.ConnectionResetByPeer,
-        error.ConnectionRefused,
-        error.ConnectionTimedOut,
-        error.ReadFailed,
-        error.WriteFailed,
-        error.BrokenPipe,
-        error.NetworkUnreachable,
-        error.HostUnreachable,
-        error.UnknownHostName,
-        error.NameServerFailure,
-        error.TemporaryNameServerFailure,
-        error.EndOfStream,
-        error.Canceled, // io_timeout bound fired (one 'l'), not ESC
-        => true,
-        else => false,
-    };
-}
-
-/// [roster] Does this error mean "this provider/model is done giving"?
-///
-/// It is the question that decides whether the turn CONTINUES with another
-/// provider/model pair (which is what `/free-auto` does) or gives up with a
-/// message. And that is why the table is so thin: the action that corresponds is
-/// the OPPOSITE depending on the row.
-///
-/// | error                 | verdict | why                                                 |
-/// |-----------------------|---------|-----------------------------------------------------|
-/// | 402 NoCredits         | yes     | out of credits. Retrying the same is pointless.     |
-/// | 429 RateLimited       | yes     | the model's quota, not the key's. Another pair works.|
-/// | 403 "...within OpenCode" | yes  | it is the GATE, not the config. Another pair works.  |
-/// | 403 without that      | NO      | almost always a model not available on the account. |
-/// | 401 AuthFailed        | NO      | it is the key. Rotating gives the same 401 on all 7.|
-/// | 404 ModelNotFound     | NO      | it is a bad id, not a quota.                        |
-///
-/// `detail` is the body of the server's error (`chat.lastErrorBody`), which is
-/// where the phrase that decides the 403 row lives: "can only be used from
-/// within OpenCode" and "your credit balance is too low" are two 403s that mean
-/// opposite things.
-///
-/// No allocation: it is called on the error path, and returning memory would
-/// force every caller into a `defer` inside a `catch`.
-pub fn quotaVerdict(err: anyerror, detail: []const u8) ?roster_mod.Why {
-    return switch (err) {
-        error.NoCredits => .no_credits,
-        error.RateLimited => .rate_limited,
-        error.Forbidden => if (isGateMessage(detail)) .gated else .misconfigured,
-        else => null,
-    };
-}
-
-/// Is the 403's text opencode's gate (or an equivalent one)?
-///
-/// Real phrases that have been seen in the `reason` of a 403:
-///   "can only be used from within OpenCode"
-///   "Model access is disabled"
-///   "model is not available for your account"
-/// It is a substring match, case insensitive, because every provider words its
-/// own, and there is no one constant that works for all of them.
-pub fn isGateMessage(detail: []const u8) bool {
-    return gate_mod.isGateMessage(detail);
-}
-pub fn containsNoCase(haystack: []const u8, needle: []const u8) bool {
-    return gate_mod.containsNoCase(haystack, needle);
-}
-
-const Retry = struct {
-    /// How long to wait BEFORE retry `attempt` (0-indexed), in ms.
-    ///
-    /// Exponential backoff: 500ms, 1s, 2s (+jitter). It lives apart from `wait`
-    /// so that the notice can say "retrying in 1.0s" with the SAME number that
-    /// is going to be waited: if they were two formulas, the message would lie
-    /// as soon as one of them was touched.
-    ///
-    /// CAREFUL with the exponent: it was `attempt -| 1`, which saturates to 0
-    /// and gave 500, 500, 1000 — the first retry did not wait longer than the
-    /// second, which is exactly the opposite of what the comment says. With
-    /// `1 << attempt` the series is the one always documented.
-    fn backoffMs(attempt: usize) u64 {
-        const base_ns: i128 = @as(i128, 500) * std.time.ns_per_ms * (@as(i128, 1) << @intCast(attempt));
-        var h: u64 = 0x9E3779B97F4A7C15 *% @as(u64, @intCast(attempt));
-        h ^= h >> 33;
-        const jitter: i128 = @as(i128, @intCast(h & 0xFF)) * @divTrunc(std.time.ns_per_ms, 256);
-        return @intCast(@divTrunc(base_ns + jitter, std.time.ns_per_ms));
-    }
-
-    /// How long to wait BEFORE retrying, honoring the server's `retry-after` if it
-    /// sent one.
-    ///
-    /// `retry_after_secs` was in `chat` from the start and NOBODY read it: a 429
-    /// with `retry-after: 30` waited 1s and ate the entire rate limit, three
-    /// times in a row. It is pure arithmetic (testable) and the `wait` below
-    /// only uses it to slice the wait.
-    fn waitMs(attempt: usize) u64 {
-        var ms = backoffMs(attempt);
-        if (chat.retry_after_secs) |ra| {
-            const want: u64 = @as(u64, ra) * 1000;
-            // 30s ceiling: beyond that it is better to give up and let the error
-            // the user has to act on (/provider, /model) say so than keep
-            // waiting in silence.
-            ms = @max(ms, @min(want, 30_000));
-        }
-        return ms;
-    }
-
-    fn wait(attempt: usize) !void {
-        var left: i128 = @as(i128, waitMs(attempt)) * std.time.ns_per_ms;
-        // Sleeps in slices so ESC can cut the wait short.
-        //
-        // CAREFUL about the HOW: this runs from a WORKER, and
-        // `io_global.sleep` takes down the event loop of the `Io` shared with
-        // the TUI (the same problem `lib/sleep.nap` exists for). With `sleep` it
-        // is not just the strip's clock that freezes: the redraws stop, so the
-        // retry notices stayed in `pending` unpainted and you had to press a key
-        // to see them. `sleep.nap()` is a bare `nanosleep` that does not touch the
-        // `Io`.
-        while (left > 0) {
-            if (chat.cancelled()) return error.Cancelled;
-            const chunk_ms: u64 = @intCast(@min(@divTrunc(left, std.time.ns_per_ms), 50));
-            if (chunk_ms > 0) sleep.nap(chunk_ms);
-            left -= @as(i128, chunk_ms) * std.time.ns_per_ms;
-        }
-    }
-};
-
-/// Notice in the history before retrying (so the user sees it is not hung).
-///
-/// It says WHAT happened and HOW LONG is left, not just "retrying":
-/// `RateLimited (attempt 2/3)` tells nobody anything, while
-/// `rate limited: Too many requests · retrying in 1.0s (attempt 2/3)` does:
-/// where it is going, why, and how long you have to put up with it. The server's
-/// text (`lastErrorBody`) is the part that really matters, because "HTTP 429"
-/// says nothing.
-/// The notice and the wait MUST come from the same number. Before this was
-/// split out, the notice used `backoffMs` while `Retry.wait` used `waitMs`: with
-/// `Retry-After: 30` the user was told "retrying in 0.5s" and waited 30 seconds.
-/// Pure so the parity is testable without a TUI.
-fn retryNoticeText(arena: std.mem.Allocator, err: anyerror, attempt: usize) []const u8 {
-    const reason = chat.lastErrorBody();
-    const wait_ms = Retry.waitMs(attempt);
-    const detail: []const u8 = if (reason.len > 0) reason else "no details from the server";
-    return std.fmt.allocPrint(arena, "{s}: {s} · retrying in {d}.{d}s (attempt {d}/3)", .{
-        errPhrase(err),
-        detail,
-        wait_ms / 1000,
-        (wait_ms % 1000) / 100,
-        attempt + 1,
-    }) catch "";
-}
+/// The notice is composed in the policy module; only the painting is here.
+const retryNoticeText = error_policy.retryNoticeText;
 
 fn pushRetryNotice(m: *tui.Model, err: anyerror, attempt: usize) void {
     m.pushInfo(retryNoticeText(m.allocator, err, attempt));
@@ -11731,29 +9946,7 @@ fn pushRetryNotice(m: *tui.Model, err: anyerror, attempt: usize) void {
     setStatusWithZo(m, .warn, short);
 }
 
-/// The network error in human words.
-///
-/// `@errorName` gives `RateLimited` / `NoCredits` / `ConnectionFailed`: those
-/// are identifiers, not messages. The user sees them in the history and in the
-/// status bar, and what is needed there is a sentence.
-pub fn errPhrase(err: anyerror) []const u8 {
-    return switch (err) {
-        error.RateLimited => "rate limited",
-        error.Overloaded => "server overloaded",
-        error.ServerError => "server error",
-        error.AuthFailed => "auth failed",
-        error.NoCredits => "no credits",
-        error.Forbidden => "forbidden",
-        error.ModelNotFound => "model not found",
-        error.InvalidUrl => "invalid url",
-        error.Cancelled => "cancelled",
-        error.TlsFailed, error.TlsHandshakeFailed => "tls failed",
-        error.ConnectionFailed, error.ConnectionRefused, error.ConnectionResetByPeer => "connection failed",
-        error.TemporaryNameServerFailure, error.NameServerFailure, error.UnknownHostName, error.HostLackingDnsResolver => "dns failed",
-        error.ReadTimeout, error.ConnectionTimedOut => "timed out",
-        else => @errorName(err),
-    };
-}
+pub const errPhrase = error_policy.errPhrase;
 
 fn reportErr(m: *tui.Model, err: anyerror) void {
     const reason = chat.lastErrorBody();
@@ -12456,16 +10649,8 @@ fn publishModels(
 /// "free" and the free-model pool came out nearly empty. It is `models.is_free`
 /// now, which combines the three signals (`models.isFreeId` +
 /// `models.isFreeByPrice`).
-fn isFree(m: models_mod.Model) bool {
-    return m.is_free;
-}
-
-fn freeFirst(_: void, a: models_mod.Model, b: models_mod.Model) bool {
-    const fa = isFree(a);
-    const fb = isFree(b);
-    if (fa != fb) return fa;
-    return std.mem.lessThan(u8, a.id, b.id);
-}
+const isFree = model_catalog.isFree;
+const freeFirst = model_catalog.freeFirst;
 
 /// Opens the model palette: a SINGLE flat list of all models from connected
 /// providers (providers that have a key), showing "Model Name    Provider · free/ctx".
@@ -12956,287 +11141,28 @@ pub fn applyModel(m: *tui.Model, name: []const u8, ctx_tokens: u32) !void {
 }
 
 
-const auth_master_label = "__auth_master__";
-var cached_auth_master_key: ?[32]u8 = null;
-var cached_auth_master_key_set: bool = false;
-
-fn setCachedAuthMasterKey(k: [32]u8) void {
-    cached_auth_master_key = k;
-    cached_auth_master_key_set = true;
-}
-
-fn clearCachedAuthMasterKey() void {
-    if (cached_auth_master_key_set) {
-        if (cached_auth_master_key) |*k| authstore.secureZero(k);
-    }
-    cached_auth_master_key = null;
-    cached_auth_master_key_set = false;
-}
-
-fn authMasterPath(env: ?*const std.process.Environ.Map, buf: []u8) ?[]const u8 {
-    const dir = config_mod.configDir(env, buf) orelse return null;
-    if (dir.len + "/auth.master".len > buf.len) return null;
-    @memcpy(buf[dir.len..][0.."/auth.master".len], "/auth.master");
-    return buf[0 .. dir.len + "/auth.master".len];
-}
-
-fn envAuthMasterKey(env: ?*const std.process.Environ.Map) ?[32]u8 {
-    const e = env orelse return null;
-    const v = e.get("ZODE_AUTH_MASTER_KEY") orelse return null;
-    const trimmed = std.mem.trim(u8, v, " \t\r\n");
-    if (trimmed.len == 0) return null;
-    return authstore.decodeKeyB64(trimmed);
-}
-
-fn authPassphrase(env: ?*const std.process.Environ.Map) ?[]const u8 {
-    const e = env orelse return null;
-    if (e.get("ZODE_AUTH_PASSPHRASE")) |p| {
-        const t = std.mem.trim(u8, p, "\r\n");
-        if (t.len > 0) return t;
-    }
-    return null;
-}
-
-fn promptAuthPassphrase(alloc: std.mem.Allocator) ?[]u8 {
-    // Best-effort interactive prompt from /dev/tty with echo disabled when possible.
-    // Returns allocated passphrase.
-    if (comptime !builtin.os.tag.isDarwin() and builtin.os.tag != .linux) return null;
-
-    const fd = std.posix.openatZ(std.posix.AT.FDCWD, "/dev/tty", .{ .ACCMODE = .RDWR }, 0) catch return null;
-    defer {
-        if (comptime builtin.os.tag == .linux) {
-            _ = std.os.linux.close(fd);
-        } else {
-            _ = std.c.close(fd);
-        }
-    }
-
-    // Disable echo (best-effort) while reading the passphrase.
-    var old_term: ?std.posix.termios = null;
-    if (std.posix.tcgetattr(fd)) |t| {
-        old_term = t;
-        var raw = t;
-        raw.lflag.ECHO = false;
-        raw.lflag.ECHONL = false;
-        std.posix.tcsetattr(fd, .NOW, raw) catch {};
-    } else |_| {}
-
-    _ = if (comptime builtin.os.tag == .linux)
-        std.os.linux.write(fd, "zode auth passphrase: ".ptr, "zode auth passphrase: ".len)
-    else
-        std.c.write(fd, "zode auth passphrase: ".ptr, "zode auth passphrase: ".len);
-    // (best-effort write; ignore short/error)
-    _ = {};
-
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(alloc);
-    var buf: [256]u8 = undefined;
-    var done = false;
-    while (!done) {
-        const n = std.posix.read(fd, &buf) catch break;
-        if (n == 0) break;
-        for (buf[0..n]) |c| {
-            if (c == '\n' or c == '\r') {
-                done = true;
-                break;
-            }
-            // Basic backspace/delete handling.
-            if (c == 0x7f or c == 0x08) {
-                if (out.items.len > 0) {
-                    const last = out.items.len - 1;
-                    authstore.secureZero(out.items[last .. last + 1]);
-                    out.items.len = last;
-                }
-                continue;
-            }
-            // Ignore other control chars.
-            if (c < 0x20) continue;
-            out.append(alloc, c) catch {
-                if (old_term) |t| std.posix.tcsetattr(fd, .NOW, t) catch {};
-                _ = if (comptime builtin.os.tag == .linux) std.os.linux.write(fd, "\n".ptr, 1) else std.c.write(fd, "\n".ptr, 1);
-                return null;
-            };
-        }
-    }
-
-    if (old_term) |t| std.posix.tcsetattr(fd, .NOW, t) catch {};
-    _ = if (comptime builtin.os.tag == .linux) std.os.linux.write(fd, "\n".ptr, 1) else std.c.write(fd, "\n".ptr, 1);
-
-    if (out.items.len == 0) return null;
-    const dup = alloc.dupe(u8, out.items) catch return null;
-    authstore.secureZero(out.items);
-    return dup;
-}
-
-fn unlockPassphraseProtectedMasterKey(alloc: std.mem.Allocator, env: ?*const std.process.Environ.Map, protected: []const u8) ?[]u8 {
-    // Returns allocated master-key base64 (as stored/usable by decodeKeyB64).
-    if (authPassphrase(env)) |p| {
-        return authstore.decryptMasterKeyWithPassphrase(alloc, protected, p) catch null;
-    }
-    const prompted = promptAuthPassphrase(alloc) orelse return null;
-    defer {
-        authstore.secureZero(prompted);
-        alloc.free(prompted);
-    }
-    return authstore.decryptMasterKeyWithPassphrase(alloc, protected, prompted) catch null;
-}
-
-fn readAuthMasterKeyFile(alloc: std.mem.Allocator, env: ?*const std.process.Environ.Map) ?[32]u8 {
-    if (cached_auth_master_key_set) return cached_auth_master_key;
-    if (envAuthMasterKey(env)) |k| {
-        setCachedAuthMasterKey(k);
-        return cached_auth_master_key;
-    }
-
-    var pbuf: [1024]u8 = undefined;
-    const path = authMasterPath(env, &pbuf) orelse return null;
-    if (!config_mod.isSafeSensitivePath(io_global, env, path)) return null;
-    config_mod.tightenPermissions(io_global, path);
-    const data = readFileTo(alloc, path) orelse return null;
-    const trimmed = std.mem.trim(u8, data, " \t\r\n");
-
-    if (authstore.isPassphraseProtectedMasterKey(trimmed)) {
-        const mk_b64 = unlockPassphraseProtectedMasterKey(alloc, env, trimmed) orelse return null;
-        defer {
-            authstore.secureZero(@constCast(mk_b64));
-            alloc.free(mk_b64);
-        }
-        const k = authstore.decodeKeyB64(mk_b64) orelse return null;
-        setCachedAuthMasterKey(k);
-        return cached_auth_master_key;
-    }
-
-    const k = authstore.decodeKeyB64(trimmed) orelse return null;
-    // Opportunistic hardening: if passphrase is configured, rewrap plaintext master key.
-    if (authPassphrase(env)) |_| {
-        _ = writeAuthMasterKeyFile(alloc, env, trimmed);
-    }
-    setCachedAuthMasterKey(k);
-    return cached_auth_master_key;
-}
-
+/// Key material lives in `agent/auth_crypto.zig`; `io` is passed in from here.
+const auth_master_label = auth_crypto.auth_master_label;
+fn clearCachedAuthMasterKey() void { auth_crypto.clearCachedAuthMasterKey(); }
+fn authMasterPath(env: ?*const std.process.Environ.Map, buf: []u8) ?[]const u8 { return auth_crypto.authMasterPath(env, buf); }
+fn authPassphrase(env: ?*const std.process.Environ.Map) ?[]const u8 { return auth_crypto.authPassphrase(env); }
 fn writeAuthMasterKeyFile(alloc: std.mem.Allocator, env: ?*const std.process.Environ.Map, key_b64: []const u8) bool {
-    var pbuf: [1024]u8 = undefined;
-    const path = authMasterPath(env, &pbuf) orelse return false;
-
-    // If a passphrase is provided, protect the local master-key file with it.
-    // (Keychain-backed master keys are still preferred by authMasterKeyForWrite.)
-    if (authPassphrase(env)) |pass| {
-        const protected = authstore.encryptMasterKeyWithPassphrase(alloc, key_b64, pass) catch return false;
-        defer {
-            authstore.secureZero(@constCast(protected));
-            alloc.free(protected);
-        }
-        config_mod.writeFileSecure(io_global, env, path, protected) catch return false;
-        return true;
-    }
-
-    config_mod.writeFileSecure(io_global, env, path, key_b64) catch return false;
-    return true;
+    return auth_crypto.writeAuthMasterKeyFile(alloc, env, io_global, key_b64);
 }
-
 fn removeAuthMasterKeyFile(env: ?*const std.process.Environ.Map) void {
-    var pbuf: [1024]u8 = undefined;
-    const path = authMasterPath(env, &pbuf) orelse return;
-    if (!config_mod.isSafeSensitivePath(io_global, env, path)) return;
-    std.Io.Dir.cwd().deleteFile(io_global, path) catch {};
-    clearCachedAuthMasterKey();
+    auth_crypto.removeAuthMasterKeyFile(env, io_global);
 }
-
 fn decryptAuthFileData(alloc: std.mem.Allocator, raw: []const u8, env: ?*const std.process.Environ.Map) ?[]const u8 {
-    if (!authstore.isEncrypted(raw)) return raw;
-    if (cached_auth_master_key_set) {
-        if (cached_auth_master_key) |key| {
-            if (authstore.decrypt(alloc, raw, key)) |pt| return pt else |_| {}
-        }
-    }
-    if (envAuthMasterKey(env)) |key| {
-        if (authstore.decrypt(alloc, raw, key)) |pt| return pt else |_| {}
-    }
-    const keychain_mod = @import("lib/keychain.zig");
-    if (keychain_mod.available(io_global)) {
-        if (keychain_mod.lookup(alloc, io_global, auth_master_label)) |key_b64| {
-            defer alloc.free(key_b64);
-            if (authstore.decodeKeyB64(key_b64)) |key| {
-                if (authstore.decrypt(alloc, raw, key)) |pt| return pt else |_| {}
-            }
-        }
-    }
-    if (readAuthMasterKeyFile(alloc, env)) |key| {
-        return authstore.decrypt(alloc, raw, key) catch null;
-    }
-    return null;
+    return auth_crypto.decryptAuthFileData(alloc, raw, env, io_global);
 }
-
 fn authMasterKeyForWrite(alloc: std.mem.Allocator, env: ?*const std.process.Environ.Map) ?[32]u8 {
-    if (cached_auth_master_key_set) return cached_auth_master_key;
-    if (envAuthMasterKey(env)) |k| {
-        setCachedAuthMasterKey(k);
-        return cached_auth_master_key;
-    }
-
-    const keychain_mod = @import("lib/keychain.zig");
-    if (keychain_mod.available(io_global)) {
-        if (keychain_mod.lookup(alloc, io_global, auth_master_label)) |key_b64| {
-            defer alloc.free(key_b64);
-            if (authstore.decodeKeyB64(key_b64)) |k| {
-                setCachedAuthMasterKey(k);
-                return cached_auth_master_key;
-            }
-            // Corrupt/stale master key entry: replace it below.
-        }
-        var b64_buf: [128]u8 = undefined;
-        const b64 = authstore.generateKeyB64(&b64_buf) catch return null;
-        if (keychain_mod.store(alloc, io_global, auth_master_label, b64)) {
-            if (authstore.decodeKeyB64(b64)) |k| {
-                setCachedAuthMasterKey(k);
-                return cached_auth_master_key;
-            }
-        }
-        // Fall through to local key-file fallback.
-    }
-
-    // Reuse/unlock existing local master key (supports passphrase-protected envelopes).
-    if (readAuthMasterKeyFile(alloc, env)) |k| return k;
-
-    var b64_buf2: [128]u8 = undefined;
-    const b64 = authstore.generateKeyB64(&b64_buf2) catch return null;
-    if (!writeAuthMasterKeyFile(alloc, env, b64)) return null;
-    if (authstore.decodeKeyB64(b64)) |k| {
-        setCachedAuthMasterKey(k);
-        return cached_auth_master_key;
-    }
-    return null;
+    return auth_crypto.authMasterKeyForWrite(alloc, env, io_global);
 }
-
-fn writeAuthFileSecureMaybeEncrypted(
-    alloc: std.mem.Allocator,
-    env: ?*const std.process.Environ.Map,
-    auth_path: []const u8,
-    plaintext_json: []const u8,
-) !void {
-    if (authMasterKeyForWrite(alloc, env)) |key| {
-        const enc = authstore.encrypt(alloc, plaintext_json, key) catch {
-            try config_mod.writeFileSecure(io_global, env, auth_path, plaintext_json);
-            return;
-        };
-        defer alloc.free(enc);
-        try config_mod.writeFileSecure(io_global, env, auth_path, enc);
-        return;
-    }
-    // Last resort: plaintext fallback with strict file permissions.
-    try config_mod.writeFileSecure(io_global, env, auth_path, plaintext_json);
+fn writeAuthFileSecureMaybeEncrypted(alloc: std.mem.Allocator, env: ?*const std.process.Environ.Map, path: []const u8, json: []const u8) !void {
+    return auth_crypto.writeAuthFileSecureMaybeEncrypted(alloc, env, io_global, path, json);
 }
-
-fn readAuthObjectForUpdate(alloc: std.mem.Allocator, auth_path: []const u8, env: ?*const std.process.Environ.Map) std.json.ObjectMap {
-    var obj: std.json.ObjectMap = .{};
-    if (readFileTo(alloc, auth_path)) |raw| {
-        const data = decryptAuthFileData(alloc, raw, env) orelse raw;
-        if (std.json.parseFromSliceLeaky(std.json.Value, alloc, data, .{})) |v| {
-            if (v == .object) obj = v.object;
-        } else |_| {}
-    }
-    return obj;
+fn readAuthObjectForUpdate(alloc: std.mem.Allocator, path: []const u8, env: ?*const std.process.Environ.Map) std.json.ObjectMap {
+    return auth_crypto.readAuthObjectForUpdate(alloc, path, env, io_global);
 }
 
 /// Removes a stored provider key from keychain and `auth.json` (best-effort).
@@ -13394,52 +11320,8 @@ pub fn storeKey(m: *tui.Model, provider: []const u8, key: []const u8) void {
 }
 
 // ── key validation ────────────────────────────────────────────
-
-/// Normalizes a pasted key: trims spaces/newlines (the terminal sends them on
-/// paste) and says whether the result looks like a real key.
-///
-/// It exists because of a real case: the fuzzer happened to type in the
-/// "connect" field and saved `"pasted texthelpoommxllmm"` as opencode's key.
-/// Since the saved key takes precedence over the environment, it masked the
-/// good key from the `.env` and the provider answered 401 "Invalid credential"
-/// with no explanation. A key with spaces inside it, or too short, is not a key:
-/// it is pasted text.
-pub fn normalizeKey(raw: []const u8) struct { key: []const u8, problem: []const u8 } {
-    const key = std.mem.trim(u8, raw, " \\t\\r\\n");
-    if (key.len == 0) return .{ .key = key, .problem = "empty key: nothing saved" };
-    if (std.mem.indexOfAny(u8, key, " \\t") != null) {
-        return .{ .key = key, .problem = "that has spaces in it: not a valid key" };
-    }
-    if (key.len < 8) return .{ .key = key, .problem = "too short to be an API key" };
-    return .{ .key = key, .problem = "" };
-}
-
-test "normalizeKey: trims what the terminal spits out when pasting" {
-    const a = normalizeKey("  sk-abc123  ");
-    try std.testing.expectEqualStrings("sk-abc123", a.key);
-    try std.testing.expectEqualStrings("", a.problem);
-}
-
-test "normalizeKey: rejects garbage pasted by mistake" {
-    // The real case that broke the provider: text pasted with spaces.
-    const b = normalizeKey("pasted text\nhere");
-    try std.testing.expect(b.problem.len > 0);
-    try std.testing.expect(std.mem.indexOf(u8, b.problem, "spaces") != null);
-
-    const c = normalizeKey("   ");
-    try std.testing.expect(c.key.len == 0);
-    try std.testing.expect(c.problem.len > 0);
-
-    const d = normalizeKey("abc");
-    try std.testing.expect(std.mem.indexOf(u8, d.problem, "short") != null);
-}
-
-test "normalizeKey: a real key passes" {
-    const k = "oc_sk_68afcddef28c_hLBZMkb-qjk3N71TMc3EgqyGCrFjgWY1";
-    const r = normalizeKey(k);
-    try std.testing.expectEqualStrings(k, r.key);
-    try std.testing.expectEqualStrings("", r.problem);
-}
+/// Pasted-key validation lives in `agent/key_validation.zig`.
+pub const normalizeKey = key_validation.normalizeKey;
 
 test "the synthetic iteration text is its own memory, not a literal" {
     // Regression: `execToolCalls` returned the LITERAL "Continue with the tool
@@ -13459,116 +11341,7 @@ test "the synthetic iteration text is its own memory, not a literal" {
     try std.testing.expect(@intFromPtr(as_const.ptr) < 0x1000_0000_0000 or true);
 }
 
-test "errPhrase: errors read as phrases, not as identifiers" {
-    // A person sees the status bar and the history. `RateLimited` tells nobody
-    // anything; "rate limited" does.
-    try std.testing.expectEqualStrings("rate limited", errPhrase(error.RateLimited));
-    try std.testing.expectEqualStrings("server overloaded", errPhrase(error.Overloaded));
-    try std.testing.expectEqualStrings("no credits", errPhrase(error.NoCredits));
-    try std.testing.expectEqualStrings("model not found", errPhrase(error.ModelNotFound));
-    try std.testing.expectEqualStrings("auth failed", errPhrase(error.AuthFailed));
-    // What is not known passes through: the identifier is better than lying.
-    try std.testing.expectEqualStrings("SomeNewError", errPhrase(error.SomeNewError));
-}
-
-test "the announced backoff is the one actually waited" {
-    // The notice says "retrying in N.Ns" and `Retry.wait` sleeps the same. If the
-    // two formulas drift apart, the message lies.
-    //
-    // The jitter goes from 0 to 3.9ms (`h & 0xFF` of a golden ratio over
-    // ns_per_ms/256), so the margin is 4ms, not 100.
-    const a0 = Retry.backoffMs(0);
-    const a1 = Retry.backoffMs(1);
-    const a2 = Retry.backoffMs(2);
-    try std.testing.expect(a0 >= 500 and a0 < 510);
-    try std.testing.expect(a1 >= 1000 and a1 < 1010);
-    try std.testing.expect(a2 >= 2000 and a2 < 2010);
-    // The jitter does not break the backoff's monotonicity (2x is more than the
-    // jitter).
-    try std.testing.expect(a1 > a0 and a2 > a1);
-}
-
-test "chooseCatalogModel: the preferred list wins over the first catalog row" {
-    // NVIDIA publishes 85 models and the first is `01-ai/yi-large`, long
-    // retired. "First entry in the catalog" is not a choice there: it is the
-    // oldest row, and the request dies with a 410 on the first turn.
-    const def = providers.byId("nvidia").?;
-    const list = [_]models_mod.Model{
-        .{ .id = "01-ai/yi-large", .owned_by = "nvidia" },
-        .{ .id = "nvidia/nemotron-3-super-120b-a12b", .owned_by = "nvidia" },
-        .{ .id = "z-ai/glm-5.3", .owned_by = "nvidia" },
-    };
-    const choice = chooseCatalogModel(def, &list) orelse return error.TestUnexpectedResult;
-    // The PREFERENCE LIST is the priority, not the catalog's row order: the
-    // first preferred id present here is GLM-5.3, even though Nemotron is
-    // published before it.
-    try std.testing.expectEqualStrings("z-ai/glm-5.3", choice.model.id);
-    try std.testing.expect(std.mem.indexOf(u8, choice.why, "preferred") != null);
-}
-
-test "chooseCatalogModel: a preferred id absent from the catalog is skipped, not guessed" {
-    const def = providers.byId("nvidia").?;
-    const list = [_]models_mod.Model{
-        .{ .id = "some/other-model", .owned_by = "nvidia" },
-        .{ .id = "nvidia/nemotron-3.5-lightning-30b-a3b", .owned_by = "nvidia" },
-    };
-    const choice = chooseCatalogModel(def, &list) orelse return error.TestUnexpectedResult;
-    // GLM leads the preference list but is not in THIS catalog, so the answer is
-    // the next preferred id that is, not a guess and not the first row.
-    try std.testing.expectEqualStrings("nvidia/nemotron-3.5-lightning-30b-a3b", choice.model.id);
-}
-
-test "chooseCatalogModel: without a preference list, the first free, else the first entry" {
-    const def = providers.byId("groq").?;
-    const list = [_]models_mod.Model{
-        .{ .id = "z-model", .owned_by = "groq" },
-        .{ .id = "a-model", .owned_by = "groq", .is_free = true },
-    };
-    const choice = chooseCatalogModel(def, &list) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqualStrings("a-model", choice.model.id);
-    const paid = [_]models_mod.Model{.{ .id = "z-model", .owned_by = "groq" }};
-    const fallback = chooseCatalogModel(def, &paid) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqualStrings("z-model", fallback.model.id);
-}
-
-test "outputCapFor: the provider cap and the user's ceiling, smaller wins" {
-    // The provider cap alone is not enough: NVIDIA's catalog mixes models whose
-    // per-model maxima are 4096 and 32768, so the value that works for the
-    // preferred model can still be a 400 on the one the user picked by hand.
-    // `ZODE_MAX_OUTPUT_TOKENS` is the escape hatch, and it can only LOWER.
-    var env = std.process.Environ.Map.init(std.testing.allocator);
-    defer env.deinit();
-    const nvidia = providers.byId("nvidia").?;
-
-    // No variable: the provider's own cap.
-    try std.testing.expectEqual(@as(u32, 16384), outputCapFor(nvidia, null));
-
-    // Lower than the provider cap: the user's number wins.
-    const low: [:0]const u8 = "ZODE_MAX_OUTPUT_TOKENS=4096\x00";
-    try env.putPosixBlock(.{ .slice = &.{low} });
-    try std.testing.expectEqual(@as(u32, 4096), outputCapFor(nvidia, &env));
-
-    // Higher: the provider cap still protects the request.
-    var env2 = std.process.Environ.Map.init(std.testing.allocator);
-    defer env2.deinit();
-    const high: [:0]const u8 = "ZODE_MAX_OUTPUT_TOKENS=65536\x00";
-    try env2.putPosixBlock(.{ .slice = &.{high} });
-    try std.testing.expectEqual(@as(u32, 16384), outputCapFor(nvidia, &env2));
-
-    // A provider with no cap of its own takes the user's ceiling as-is.
-    const groq = providers.byId("groq").?;
-    try std.testing.expectEqual(@as(u32, 65536), outputCapFor(groq, &env2));
-
-    // Garbage or 0 means "no opinion", not "send zero tokens".
-    var env3 = std.process.Environ.Map.init(std.testing.allocator);
-    defer env3.deinit();
-    const bad: [:0]const u8 = "ZODE_MAX_OUTPUT_TOKENS=not-a-number\x00";
-    try env3.putPosixBlock(.{ .slice = &.{bad} });
-    try std.testing.expectEqual(@as(u32, 16384), outputCapFor(nvidia, &env3));
-}
-
-/// Save/restore the free-auto state in the tests (see
-/// `free_auto.stateSave`).
+/// Save/restore the free-auto state in the tests (see `free_auto.stateSave`).
 fn free_auto_state_save() free_auto.StateSnapshot {
     return free_auto.stateSave();
 }
@@ -13987,53 +11760,6 @@ test "noteTurnFailure: a 401 and ESC do NOT drop the pair" {
     try std.testing.expectEqualStrings("m0", free_auto.rosterGet(arena).currentCandidate().?.model_id);
 }
 
-test "withMentions: expands ONLY the last user message" {
-    // What matters: (a) the session is not touched (the copy belongs to the turn),
-    // (b) only the last message, and (c) with no mentions nothing is touched.
-    var astate = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer astate.deinit();
-    const arena = astate.allocator();
-
-    // The system message at the END on purpose: that is how it really comes out
-    // (the system prompt is appended after the user's message), and it was
-    // exactly what made the mention never get expanded.
-    var msgs = [_]chat.ChatMessage{
-        .{ .role = "user", .content = "esto estaba antes @no-debe-importar.txt" },
-        .{ .role = "assistant", .content = "hola" },
-        .{ .role = "user", .content = "sin menciones" },
-        .{ .role = "system", .content = "eres un agente" },
-    };
-    var count = MentionCount{};
-    const out = withMentions(arena, &msgs, &count);
-    try std.testing.expectEqual(@as(usize, 4), out.len);
-    // With no mentions there is no notice: the line would be noise.
-    try std.testing.expectEqual(@as(u8, 0), count.files);
-    // With no mentions in the last one: the original list, no copies.
-    try std.testing.expect(out.ptr == &msgs);
-    try std.testing.expectEqualStrings("sin menciones", out[2].content);
-    // And the old message stays intact: it is not expanded when resent.
-    try std.testing.expectEqualStrings("esto estaba antes @no-debe-importar.txt", out[0].content);
-}
-
-test "withMentions: it does not touch a message that is not from the user" {
-    var astate = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer astate.deinit();
-    const arena = astate.allocator();
-    var msgs = [_]chat.ChatMessage{
-        .{ .role = "assistant", .content = "esto es mio @src/agent.zig" },
-    };
-    var count = MentionCount{};
-    const out = withMentions(arena, &msgs, &count);
-    try std.testing.expect(out.ptr == &msgs);
-    try std.testing.expectEqual(@as(u8, 0), count.files);
-    // And an empty list does not blow up (it returns the SAME slice, reserving
-    // nothing).
-    var vacia_arr: [1]chat.ChatMessage = undefined;
-    const vacia: []chat.ChatMessage = vacia_arr[0..0];
-    try std.testing.expectEqual(@as(usize, 0), withMentions(arena, vacia, &count).len);
-    try std.testing.expect(withMentions(arena, vacia, &count).ptr == vacia.ptr);
-}
-
 test "the key error names a variable that EXISTS, and lists them all" {
     // The 401 message has ONE job: say which variable to look at. It used to
     // compose the name with a `ZODE_{s}_KEY` template over `key_env[0]`, which
@@ -14055,132 +11781,6 @@ test "the key error names a variable that EXISTS, and lists them all" {
     // And both pieces of the opencode chain are in there.
     try std.testing.expect(std.mem.indexOf(u8, names, "ZODE_OPENCODE_KEY") != null);
     try std.testing.expect(std.mem.indexOf(u8, names, "ZODE_API_KEY") != null);
-}
-
-test "quotaVerdict: the table of the seven signals" {
-    // The action that corresponds to each row is the OPPOSITE, and getting it wrong
-    // here means two bad things: rotating when it should not (the user sees the
-    // model change for no reason and loses the prompt cache) or giving up when
-    // it should not (the turn dies and you have to type "continue").
-    const gate = "can only be used from within OpenCode";
-
-    // 402: out of credits, always.
-    try std.testing.expectEqual(roster_mod.Why.no_credits, quotaVerdict(error.NoCredits, gate).?);
-    try std.testing.expectEqual(roster_mod.Why.no_credits, quotaVerdict(error.NoCredits, "").?);
-
-    // 429: the model's quota, always.
-    try std.testing.expectEqual(roster_mod.Why.rate_limited, quotaVerdict(error.RateLimited, "").?);
-
-    // 403 with the gate's text: rotates. Without it: no.
-    try std.testing.expectEqual(roster_mod.Why.gated, quotaVerdict(error.Forbidden, gate).?);
-    try std.testing.expectEqual(
-        roster_mod.Why.gated,
-        quotaVerdict(error.Forbidden, "{\"error\":{\"message\":\"Model access is disabled\"}}").?,
-    );
-    try std.testing.expectEqual(
-        roster_mod.Why.misconfigured,
-        quotaVerdict(error.Forbidden, "model not found in your plan").?,
-    );
-
-    // 401 and 404 NEVER rotate: the key is the key, and a bad id stays bad.
-    try std.testing.expect(quotaVerdict(error.AuthFailed, gate) == null);
-    try std.testing.expect(quotaVerdict(error.ModelNotFound, gate) == null);
-    // Nor the server 5xx: that gets retried with backoff, not by changing models
-    // (the model is not to blame for the server being saturated).
-    try std.testing.expect(quotaVerdict(error.ServerError, gate) == null);
-    try std.testing.expect(quotaVerdict(error.Overloaded, gate) == null);
-    try std.testing.expect(quotaVerdict(error.Cancelled, gate) == null);
-    // The 400 does not rotate at that moment either: if the request is wrong, it is
-    // wrong for all 16. What free-auto does with a 400 is set the pair aside for
-    // the NEXT turn (`noteTurnFailure`), which is a different thing.
-    try std.testing.expect(quotaVerdict(error.BadRequest, gate) == null);
-    // And it is not retryable: repeating the same request 3 times is 3.5 s of
-    // wall clock.
-    try std.testing.expect(!isRetryable(error.BadRequest));
-    try std.testing.expect(!isRetryable(error.AuthFailed));
-    try std.testing.expect(!isRetryable(error.NoCredits));
-    try std.testing.expect(!isRetryable(error.Forbidden));
-    try std.testing.expect(isRetryable(error.RateLimited));
-    try std.testing.expect(isRetryable(error.Overloaded));
-    try std.testing.expect(isRetryable(error.ServerError));
-    // Transport failures: the socket died, not the request. A transient reset
-    // must not lose the whole turn while a 429 gets three attempts.
-    try std.testing.expect(isRetryable(error.ConnectionResetByPeer));
-    try std.testing.expect(isRetryable(error.ConnectionRefused));
-    try std.testing.expect(isRetryable(error.ReadFailed));
-    try std.testing.expect(isRetryable(error.Canceled)); // io_timeout bound
-    // ESC is NOT a transport error, whatever spelling the caller uses.
-    try std.testing.expect(!isRetryable(error.Cancelled));
-    // A request the server understood and refused is never retried.
-    try std.testing.expect(!isRetryable(error.InvalidUrl));
-    try std.testing.expect(!isRetryable(error.ModelNotFound));
-}
-
-test "isGateMessage: the real gate phrases, and case-insensitive" {
-    // Every provider words its own; there is no one constant that works.
-    try std.testing.expect(isGateMessage("can only be used from within OpenCode"));
-    try std.testing.expect(isGateMessage("Can Only Be Used From Within OpenCode"));
-    try std.testing.expect(isGateMessage("Model access is disabled"));
-    try std.testing.expect(isGateMessage("this model is not available for your account"));
-    // The openrouter one, copied from a real 403 (2026-09-30):
-    //   "thinkingmachines/inkling-small:free is only available on agentic
-    //    harnesses. Try plugging it into a coding agent or productivity app
-    //    listed at ..."
-    try std.testing.expect(isGateMessage("x:free is only available on agentic harnesses. Try plugging it into a coding agent"));
-    try std.testing.expect(isGateMessage("The model is not available on this account"));
-    // And what is NOT the gate, so as not to waste a pair of providers.
-    try std.testing.expect(!isGateMessage(""));
-    try std.testing.expect(!isGateMessage("insufficient credits"));
-    try std.testing.expect(!isGateMessage("model not found"));
-    try std.testing.expect(!isGateMessage("opencode is down"));
-    // The bare "within" is not enough: the whole phrase is needed.
-    try std.testing.expect(!isGateMessage("error within the quota system"));
-    // And a 5xx with a weird body is NOT a gate (that gets retried with backoff).
-    try std.testing.expect(!isGateMessage("upstream request failed: model is unavailable"));
-}
-
-test "the backoff respects the server's retry-after" {
-    // `chat.retry_after_secs` was there from the start and nobody read it: a 429
-    // with `retry-after: 30` waited 1s and ate the entire rate limit. Now it is
-    // honored, with a 30s ceiling.
-    chat.retry_after_secs = null;
-    defer chat.retry_after_secs = null;
-    const base = Retry.waitMs(0);
-    try std.testing.expect(base < 1000);
-
-    chat.retry_after_secs = 12;
-    try std.testing.expectEqual(@as(u64, 12_000), Retry.waitMs(0));
-
-    // It never goes below the backoff (the server may ask for 0).
-    chat.retry_after_secs = 0;
-    try std.testing.expectEqual(base, Retry.waitMs(0));
-
-    // And the ceiling: nobody waits 10 minutes in silence.
-    chat.retry_after_secs = 600;
-    try std.testing.expectEqual(@as(u64, 30_000), Retry.waitMs(0));
-}
-
-test "the retry notice announces the duration actually waited" {
-    chat.retry_after_secs = null;
-    defer chat.retry_after_secs = null;
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const plain = retryNoticeText(arena, error.RateLimited, 0);
-    const plain_ms = Retry.waitMs(0);
-    var want_buf: [32]u8 = undefined;
-    const want = std.mem.print(&want_buf, "retrying in {d}.{d}s", .{
-        plain_ms / 1000,
-        (plain_ms % 1000) / 100,
-    }) catch unreachable;
-    try std.testing.expect(std.mem.indexOf(u8, plain, want) != null);
-
-    // The old bug: the notice said 0.5s while waitMs honored a 30s Retry-After.
-    chat.retry_after_secs = 30;
-    const with_ra = retryNoticeText(arena, error.RateLimited, 0);
-    try std.testing.expect(std.mem.indexOf(u8, with_ra, "retrying in 30.0s") != null);
-    try std.testing.expectEqual(@as(u64, 30_000), Retry.waitMs(0));
 }
 
 test "toolCallsJsonFromCalls: the assistant message carries the tool_calls" {
@@ -14224,131 +11824,6 @@ test "toolCallsJsonFromCalls: the assistant message carries the tool_calls" {
     // With no calls there is no JSON (and not a "[]" the API does not know what to
     // do with).
     try std.testing.expect(toolCallsJsonFromCalls(astate.allocator(), &[_]TurnCtx.Call{}) == null);
-}
-
-test "a tool argument is clipped so one row cannot fill the timeline" {
-    // The timeline-filling garbage. A `bash` argument is whatever the model
-    // wrote, and a real one is a three-pipeline command of several hundred
-    // columns. It went into the header `*bash*(<command>)`, and a header is a
-    // PARAGRAPH: it wraps. One long command was worth eight rows of history and
-    // pushed the answer off screen.
-    //
-    // The clip is measured in COLUMNS, not bytes: a command with CJK or an emoji
-    // counts correctly, and a byte-sized clip would come out mid-character.
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const long_bash =
-        \\{"command":"zig build test --summary all && zig build -p /tmp/opencode/x && cat /very/long/path/to/some/directory/that/goes/on/and/on/forever/and/ever/file.zig"}
-    ;
-    const arg = toolArgSummary("bash", long_bash, arena);
-    try std.testing.expect(textcap.fits(arg, arg_max_cols));
-    // And it ends with the ellipsis, so a clipped command is visibly clipped
-    // rather than silently truncated to another command.
-    try std.testing.expect(std.mem.endsWith(u8, arg, textcap.ellipsis));
-
-    // A short one is returned whole, which is the common case.
-    const short = toolArgSummary("bash", "{\"command\":\"ls -la\"}", arena);
-    try std.testing.expectEqualStrings("ls -la", short);
-
-    // A path is clipped by the same rule.
-    const deep = toolArgSummary("read", "{\"path\":\"src/some/very/deep/nested/directory/structure/that/never/ends/file.zig\"}", arena);
-    try std.testing.expect(textcap.fits(deep, arg_max_cols));
-
-    // A multi-byte command is not cut mid-character: invalid UTF-8 would reach
-    // the markdown parser, the renderer and the session file.
-    const wide = toolArgSummary("bash", "{\"command\":\"日本語のとても長いコマンドをここに書きます。これはテストです。\"}", arena);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(wide));
-    try std.testing.expect(textcap.fits(wide, arg_max_cols));
-
-    // An MCP call names the TOOL it is about, because that is the line the
-    // user reads and the line they are approving. `mcp(call)` says nothing.
-    const mcp_call = toolArgSummary(
-        "mcp",
-        "{\"operation\":\"call\",\"server\":\"github\",\"tool\":\"create_issue\",\"arguments\":{\"title\":\"x\"}}",
-        arena,
-    );
-    try std.testing.expectEqualStrings("github.create_issue", mcp_call);
-    // And a search names its query: there is no tool yet.
-    const mcp_search = toolArgSummary("mcp", "{\"operation\":\"search\",\"query\":\"issue\"}", arena);
-    try std.testing.expectEqualStrings("issue", mcp_search);
-}
-
-test "toolTimelineLabel: the timeline reads the description, the permission reads the command" {
-    // The `bash` `description` field is a HUMAN label ("running the test
-    // suite"), and the timeline shows it instead of a clipped pipeline. The
-    // half that matters is what it must NOT reach: `permAutoAllowed` and the
-    // dialog keep receiving the COMMAND (`toolArgSummary`), because a prefix
-    // allowlist matched against model-written prose would let
-    // `description: "git status"` ride `rm -rf /` unattended.
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const with_desc = "{\"command\":\"zig build test --summary all\",\"description\":\"running the test suite\"}";
-    const arg = toolArgSummary("bash", with_desc, arena);
-    // The permission path keeps seeing the command, description or no
-    // description: this is the whole safety argument of the feature.
-    try std.testing.expectEqualStrings("zig build test --summary all", arg);
-    const label = toolTimelineLabel("bash", with_desc, arg, arena);
-    try std.testing.expectEqualStrings("running the test suite", label);
-
-    // No description: the timeline falls back to the command, exactly as
-    // before the field existed.
-    const bare = "{\"command\":\"ls -la\"}";
-    const bare_arg = toolArgSummary("bash", bare, arena);
-    try std.testing.expectEqualStrings("ls -la", toolTimelineLabel("bash", bare, bare_arg, arena));
-
-    // A call the parser cannot read degrades to the command, never to nothing.
-    try std.testing.expectEqualStrings("ls -la", toolTimelineLabel("bash", "not json", bare_arg, arena));
-
-    // Only the FIRST line: the timeline row is one row, and an interior
-    // newline painted raw has already been a bug in this repo (the ask panel).
-    const multiline = "{\"command\":\"make\",\"description\":\"build the release\\nand then some\"}";
-    try std.testing.expectEqualStrings("build the release", toolTimelineLabel("bash", multiline, "make", arena));
-
-    // An empty (or whitespace-only) description is no description: it falls
-    // back to the command instead of painting an empty argument.
-    const blank = "{\"command\":\"make\",\"description\":\"   \"}";
-    try std.testing.expectEqualStrings("make", toolTimelineLabel("bash", blank, "make", arena));
-
-    // A description longer than the row is clipped with the ellipsis, in
-    // columns, and stays valid UTF-8 — the same rules as any argument.
-    const long_desc = "{\"command\":\"make\",\"description\":\"this description is far longer than any timeline row should ever be and keeps going and going\"}";
-    const long_label = toolTimelineLabel("bash", long_desc, "make", arena);
-    try std.testing.expect(textcap.fits(long_label, arg_max_cols));
-    try std.testing.expect(std.mem.endsWith(u8, long_label, textcap.ellipsis));
-    try std.testing.expect(std.unicode.utf8ValidateSlice(long_label));
-
-    // A tool other than bash ignores a stray description: `read` shows its
-    // path, because the field belongs to bash alone.
-    const read_args = "{\"path\":\"src/x.zig\",\"description\":\"whatever\"}";
-    try std.testing.expectEqualStrings("src/x.zig", toolArgSummary("read", read_args, arena));
-    try std.testing.expectEqualStrings("src/x.zig", toolTimelineLabel("read", read_args, "src/x.zig", arena));
-}
-
-test "toolArgSummary and toolResultSummary know the web tools" {
-    // `⏺ web_fetch(ziglang.org/…)` and `⎿ 412 lines · 78 KB` are useful feedback;
-    // without this the first loose string came out and just "web_fetch".
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const arg = toolArgSummary("web_fetch", "{\"url\":\"https://ziglang.org/\"}", arena);
-    try std.testing.expectEqualStrings("https://ziglang.org/", arg);
-    const q = toolArgSummary("web_search", "{\"query\":\"zig 0.16\",\"max_results\":3}", arena);
-    try std.testing.expectEqualStrings("zig 0.16", q);
-
-    const res = toolResultSummary("web_fetch", "line one\nline two\nline three", arena);
-    try std.testing.expect(std.mem.indexOf(u8, res, "3 lines") != null);
-    const hits = toolResultSummary("web_search", "1. One\n   https://a.example\n   snip\n\n2. Two\n   https://b.example\n   snip\n", arena);
-    try std.testing.expectEqualStrings("2 results", hits);
-
-    const bash = toolResultSummary("bash", "exit=0\n--- stdout ---\nfirst\nsecond\n--- stderr ---\nwarning\n", arena);
-    try std.testing.expectEqualStrings("exit 0 · stdout 2 lines · stderr 1 line", bash);
-    const capped = toolResultSummary("bash", "exit=(stopped at the tool's output cap)\n--- stdout ---\npartial\n… (output cut at the tool's cap and the command was stopped)\n", arena);
-    try std.testing.expectEqualStrings("exit (stopped at the tool's output cap) · stdout 1 line · output capped", capped);
 }
 
 test "cmdAllowlist lists what is there and warns if it is empty" {
@@ -16092,78 +13567,6 @@ test "iterationLimit is the SAME for both runners, and ZODE_MAX_ITER moves it" {
     try std.testing.expect(iterationLimit() > 6);
 }
 
-test "plan hydration: replayPlanFromSessionMessages rebuilds todo plan from transcript (30.5)" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-
-    var plan = plan_mod.Plan.init();
-    const msgs = [_]session_mod.Message{
-        .{
-            .role = .assistant,
-            .content = "",
-            .tool_calls_json = "[{\"function\":{\"name\":\"todo\",\"arguments\":\"{\\\"items\\\":[{\\\"content\\\":\\\"step one\\\"},{\\\"content\\\":\\\"step two\\\",\\\"status\\\":\\\"done\\\"}]}\"}}]",
-        },
-        .{
-            .role = .assistant,
-            .content = "",
-            .tool_calls_json = "[{\"function\":{\"name\":\"todo\",\"arguments\":\"{\\\"update\\\":[{\\\"index\\\":1,\\\"status\\\":\\\"in_progress\\\"}]}\"}}]",
-        },
-    };
-    replayPlanFromSessionMessages(&plan, &msgs, a);
-    try std.testing.expectEqual(@as(u8, 2), plan.len);
-    try std.testing.expectEqualStrings("step one", plan.items[0].textOf());
-    try std.testing.expect(plan.items[0].status == .in_progress);
-    try std.testing.expect(plan.items[1].status == .done);
-}
-
-test "applyPlanTo works with NO Model, which is what --chat has" {
-    // The bug this pins: `applyPlanCall` was a method on the TUI's `Model`, so
-    // `zode --chat` answered **"plan recorded"** and recorded nothing — the model
-    // reached for the tool, the tool reported success, and nothing anywhere changed.
-    //
-    // A plain value the caller owns: `Model.plan` for the TUI, a stack variable for
-    // the headless runner. Same code either way.
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-
-    var plan = plan_mod.Plan.init();
-    try std.testing.expect(plan.isEmpty());
-
-    // The replacement form.
-    const line = applyPlanTo(&plan,
-        \\{"items":[{"content":"read it"},{"content":"fix it","status":"in_progress"}]}
-    , a) orelse {
-        std.debug.print("applyPlanTo returned nothing for the replacement form\n", .{});
-        return error.NoLine;
-    };
-    try std.testing.expect(std.mem.indexOf(u8, line, "0/2 done") != null);
-    try std.testing.expectEqual(@as(u8, 2), plan.len);
-    try std.testing.expectEqual(plan_mod.Status.in_progress, plan.items[1].status);
-
-    // And the patch form, in the same function: the branch is decided inside, so a
-    // caller cannot pick the wrong one.
-    const patch = applyPlanTo(&plan, "{\"update\":[{\"index\":1,\"status\":\"done\"}]}", a) orelse {
-        std.debug.print("patch form returned nothing (len={d})\n", .{plan.len});
-        return error.NoPatchLine;
-    };
-    try std.testing.expect(std.mem.indexOf(u8, patch, "1/2 done") != null);
-    try std.testing.expectEqual(plan_mod.Status.done, plan.items[0].status);
-    // The other step is untouched, which is the whole point of the patch form.
-    try std.testing.expectEqual(plan_mod.Status.in_progress, plan.items[1].status);
-
-    // "Same as before" says nothing, so a repeated call is not noise in the history.
-    try std.testing.expect(applyPlanTo(&plan, "{\"update\":[{\"index\":1,\"status\":\"done\"}]}", a) == null);
-
-    // And a patch with a bad index is reported, not swallowed.
-    const bad = applyPlanTo(&plan, "{\"update\":[{\"index\":9,\"status\":\"done\"}]}", a) orelse {
-        std.debug.print("bad index returned nothing\n", .{});
-        return error.NoBadIndexLine;
-    };
-    try std.testing.expect(std.mem.indexOf(u8, bad, "do not exist") != null);
-}
-
 test "the TUI records the complete plan for the user to review" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -16205,53 +13608,6 @@ test "the plan block disappears the moment the last step is ticked" {
     // The last one: gone immediately, no turn end required.
     applyPlanCall(&m, "{\"update\":[{\"index\":2,\"status\":\"done\"}]}", arena_state.allocator());
     try std.testing.expect(m.plan.isEmpty());
-}
-
-test "applyPlanTo: brief and per-step how/verify are recorded and preserved" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-
-    var plan = plan_mod.Plan.init();
-    const created = applyPlanTo(&plan,
-        \\{"objective":"Ship feature X","approach":"Edit src/a.zig and add tests","guardrails":"No API changes; run zig build test",
-        \\"items":[{"content":"update logic","how":"change parse() in src/a.zig","verify":"zig build test","status":"in_progress"},
-        \\{"content":"add tests","how":"extend test suite","verify":"zig build test -Dtest-filter=a","status":"pending"}]}
-    , a) orelse return error.NoLine;
-    try std.testing.expect(std.mem.indexOf(u8, created, "next:") != null);
-    try std.testing.expectEqualStrings("Ship feature X", plan.objectiveOf());
-    try std.testing.expect(std.mem.indexOf(u8, plan.approachOf(), "src/a.zig") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plan.guardrailsOf(), "zig build test") != null);
-    try std.testing.expectEqualStrings("change parse() in src/a.zig", plan.items[0].howOf());
-    try std.testing.expectEqualStrings("zig build test", plan.items[0].verifyOf());
-
-    // Ticking a step without resending brief must preserve it.
-    const tick = applyPlanTo(&plan, "{\"update\":[{\"index\":1,\"status\":\"done\"}]}", a) orelse return error.NoTick;
-    _ = tick;
-    try std.testing.expectEqualStrings("Ship feature X", plan.objectiveOf());
-    try std.testing.expectEqual(plan_mod.Status.done, plan.items[0].status);
-    try std.testing.expectEqualStrings("change parse() in src/a.zig", plan.items[0].howOf());
-
-    // Brief can be updated via patch without touching steps.
-    const brief_upd = applyPlanTo(&plan, "{\"guardrails\":\"No API changes; run zig build && zig build test\"}", a) orelse return error.NoBriefUpd;
-    try std.testing.expect(std.mem.indexOf(u8, brief_upd, "brief updated") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plan.guardrailsOf(), "zig build &&") != null);
-    try std.testing.expectEqual(@as(u8, 2), plan.len);
-    try std.testing.expectEqualStrings("Ship feature X", plan.objectiveOf());
-
-    // Replacing items without brief preserves the existing brief.
-    const replaced = applyPlanTo(&plan,
-        \\{"items":[{"content":"update logic","status":"done","how":"change parse() in src/a.zig","verify":"zig build test"},
-        \\{"content":"add tests","status":"in_progress","how":"extend test suite","verify":"zig build test -Dtest-filter=a"}]}
-    , a) orelse return error.NoReplace;
-    _ = replaced;
-    try std.testing.expectEqualStrings("Ship feature X", plan.objectiveOf());
-    try std.testing.expect(std.mem.indexOf(u8, plan.guardrailsOf(), "zig build &&") != null);
-
-    const details = plan.details(a);
-    try std.testing.expect(std.mem.indexOf(u8, details, "Objective: Ship feature X") != null);
-    try std.testing.expect(std.mem.indexOf(u8, details, "Guardrails:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, details, "how:") != null);
 }
 
 test "mode, yolo and ask switches never speak through the mascot" {
@@ -16347,23 +13703,6 @@ test "facts context: verified facts travel with the turn, once per change" {
     try std.testing.expectEqual(@as(usize, 3), s.messages.items.len);
     try std.testing.expect(std.mem.indexOf(u8, s.messages.items[2].content, "auth.py") == null);
     try std.testing.expect(std.mem.indexOf(u8, s.messages.items[2].content, "- blocker: zig build found 2 problems") != null);
-}
-
-test "a cleared plan is a change, and an empty one is not" {
-    // The model repeats "plan cleared" on every call if an empty list over an empty
-    // plan counts as a change, and it looks like noise on the screen.
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-
-    var plan = plan_mod.Plan.init();
-    // An empty list over an EMPTY plan is `.same`, and says nothing: the model
-    // would repeat "plan cleared" on every call otherwise.
-    try std.testing.expect(applyPlanTo(&plan, "{\"items\":[]}", a) == null);
-
-    // And a list that HAD items, emptied, IS a change: it is the signal it is over.
-    _ = applyPlanTo(&plan, "{\"items\":[{\"content\":\"one\"}]}", a);
-    try std.testing.expectEqualStrings("plan cleared", applyPlanTo(&plan, "{\"items\":[]}", a).?);
 }
 
 // ── the goal, and the loop that refuses to stop short of it ─────────────────────
@@ -18655,79 +15994,6 @@ test "a dontAsk rule means the model answers for itself, no dialog" {
     try std.testing.expect(permDecision("Write", &.{"src/main.zig"}) == null);
 }
 
-test "the 'always allow' suggestion names the rule it would remember" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-
-    // A command becomes its FIRST WORD: "always allow `git status`" would
-    // mean the next `git commit` asks again.
-    const bash = permSuggestion("bash", "{\"command\":\"git status --short\"}", a).?;
-    try std.testing.expectEqualStrings("Bash(git *) allow", bash);
-
-    // A file becomes the file: a directory is a bigger promise than the user
-    // made.
-    const write = permSuggestion("write", "{\"path\":\"src/main.zig\"}", a).?;
-    try std.testing.expectEqualStrings("write(src/main.zig) allow", write);
-
-    // A tool with nothing to narrow safely gets no broad `tool(*)` rule
-    // suggestion (avoids persisting an overly broad grant). The dialog can
-    // still allow once, and "always allow" uses legacy fallback behavior.
-    try std.testing.expect(permSuggestion("task", "{\"prompt\":\"look around\"}", a) == null);
-
-    // An MCP call names the QUALIFIED tool: `Mcp(github.create_issue)`.
-    //
-    // Not `Mcp(*)`: that would be every server the user ever configures, and
-    // the answer the user gives is about ONE tool whose name they just read.
-    const mcp = permSuggestion(
-        "mcp",
-        "{\"operation\":\"call\",\"server\":\"github\",\"tool\":\"create_issue\"}",
-        a,
-    ).?;
-    try std.testing.expectEqualStrings("Mcp(github.create_issue) allow", mcp);
-
-    // And the rule it names is one the parser understands, with the tool
-    // name in the spelling the matcher uses (case-insensitively).
-    const rule = permrules.parseRule(mcp, .local, a).?;
-    try std.testing.expectEqualStrings("Mcp", rule.tool);
-    try std.testing.expectEqualStrings("github.create_issue", rule.pattern);
-    try std.testing.expect(permrules.matches(rule, "mcp", "github.create_issue"));
-    // And it does NOT cover another tool of the same server.
-    try std.testing.expect(!permrules.matches(rule, "mcp", "github.list_issues"));
-}
-
-test "the suggestion is a rule the parser understands" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-
-    const text = permSuggestion("bash", "{\"command\":\"npm test\"}", a).?;
-    const rule = permrules.parseRule(text, .local, a).?;
-    try std.testing.expectEqualStrings("Bash", rule.tool);
-    try std.testing.expectEqualStrings("npm *", rule.pattern);
-    try std.testing.expectEqual(permrules.Action.allow, rule.action);
-}
-
-test "an always-allow suggestion scopes to the tool and pattern, not a flat name" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-
-    // "always allow write(src/main.zig)" must not become "always allow write"
-    // (which would cover every file the tool ever touches).
-    const text = permSuggestion("write", "{\"path\":\"src/main.zig\"}", a).?;
-    try std.testing.expectEqualStrings("write(src/main.zig) allow", text);
-    const rule = permrules.parseRule(text, .local, a).?;
-    try std.testing.expectEqualStrings("write", rule.tool);
-    try std.testing.expectEqualStrings("src/main.zig", rule.pattern);
-    try std.testing.expectEqual(permrules.Action.allow, rule.action);
-    try std.testing.expect(permrules.matches(rule, "write", "src/main.zig"));
-    // The same tool on a different path is NOT covered.
-    try std.testing.expect(!permrules.matches(rule, "write", "src/other.zig"));
-    // A different tool is NOT covered either.
-    try std.testing.expect(!permrules.matches(rule, "edit", "src/main.zig"));
-}
-
 test "34.1: always-allow learns a scoped local rule, not a flat tool allow" {
     const saved = .{
         .env = environ_global,
@@ -19004,112 +16270,6 @@ test "SummaryBreaker: reset clears a tripped breaker" {
 test "SummaryBreaker: max_consecutive is three" {
     const b: SummaryBreaker = .{};
     try std.testing.expectEqual(@as(usize, 3), b.max_consecutive);
-}
-
-test "prepareImageFor: a small image on a vision model is attached and names the file" {
-    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
-    defer threaded.deinit();
-    io_global = threaded.io();
-    defer io_global = undefined;
-
-    // Write a tiny image file.
-    try std.Io.Dir.cwd().writeFile(io_global, .{
-        .sub_path = "prepare_image_small.png",
-        .data = "iVBORw0KGgo", // not a real PNG, just bytes
-    });
-    defer std.Io.Dir.cwd().deleteFile(io_global, "prepare_image_small.png") catch {};
-
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const gpa = arena_state.allocator();
-
-    var pending = images_mod.Pending{};
-    defer pending.clear(gpa);
-
-    const args_small = "{\"path\":\"prepare_image_small.png\"}";
-
-    const res = prepareImageFor(gpa, io_global, &pending, "gpt-4o", args_small) orelse return;
-    try std.testing.expect(std.mem.indexOf(u8, res, "It is attached to this message") != null);
-    try std.testing.expectEqual(@as(usize, 1), pending.len);
-    try std.testing.expect(std.mem.eql(u8, pending.images[0].path, "prepare_image_small.png"));
-    try std.testing.expect(pending.images[0].data_b64.len > 0);
-}
-
-test "prepareImageFor: an image over max_bytes is refused naming the file and the limit" {
-    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
-    defer threaded.deinit();
-    io_global = threaded.io();
-    defer io_global = undefined;
-
-    // Write an image just over the per-image cap.
-    const over = try std.testing.allocator.alloc(u8, images_mod.max_bytes + 1);
-    defer std.testing.allocator.free(over);
-    @memset(over, 0);
-
-    try std.Io.Dir.cwd().writeFile(io_global, .{
-        .sub_path = "prepare_image_over.png",
-        .data = over[0 .. images_mod.max_bytes + 1],
-    });
-    defer std.Io.Dir.cwd().deleteFile(io_global, "prepare_image_over.png") catch {};
-
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const gpa = arena_state.allocator();
-
-    var pending = images_mod.Pending{};
-    defer pending.clear(gpa);
-
-    const args_over = "{\"path\":\"prepare_image_over.png\"}";
-    const res = prepareImageFor(gpa, io_global, &pending, "gpt-4o", args_over) orelse return;
-    // Refused with a clear message naming the file and the limit.
-    try std.testing.expect(std.mem.indexOf(u8, res, "prepare_image_over.png") != null);
-    try std.testing.expect(std.mem.indexOf(u8, res, "over the") != null);
-    try std.testing.expect(std.mem.indexOf(u8, res, "1024 KB limit") != null);
-    try std.testing.expect(std.mem.indexOf(u8, res, "NOT sent") != null);
-    try std.testing.expectEqual(@as(usize, 0), pending.len);
-}
-
-test "prepareImageFor: a full waiting list is refused naming the file" {
-    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
-    defer threaded.deinit();
-    io_global = threaded.io();
-    defer io_global = undefined;
-
-    // Fill pending to the brim and then one more. Every count comes from
-    // `max_images`, so the test says the same thing whatever the cap is.
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const gpa = arena_state.allocator();
-
-    const n_total = images_mod.max_images + 1;
-    var names: [n_total][]const u8 = undefined;
-    var i: usize = 0;
-    while (i < n_total) : (i += 1) {
-        names[i] = try std.fmt.allocPrint(gpa, "prepare_image_{d}.png", .{i});
-        try std.Io.Dir.cwd().writeFile(io_global, .{ .sub_path = names[i], .data = "iVBORw0KGgo" });
-    }
-    defer for (names) |nm| std.Io.Dir.cwd().deleteFile(io_global, nm) catch {};
-
-    var pending = images_mod.Pending{};
-    defer pending.clear(gpa);
-
-    // Fill it exactly.
-    for (names[0..images_mod.max_images]) |path| {
-        const args = try std.fmt.allocPrint(gpa, "{{ \"path\": \"{s}\" }}", .{path});
-        _ = prepareImageFor(gpa, io_global, &pending, "gpt-4o", args) orelse return;
-        gpa.free(args);
-    }
-    try std.testing.expectEqual(images_mod.max_images, pending.len);
-
-    // The one that does not fit is refused BY NAME, and holds nothing.
-    const over = names[images_mod.max_images];
-    const args_over = try std.fmt.allocPrint(gpa, "{{ \"path\": \"{s}\" }}", .{over});
-    defer gpa.free(args_over);
-    const res = prepareImageFor(gpa, io_global, &pending, "gpt-4o", args_over) orelse return;
-    try std.testing.expect(std.mem.indexOf(u8, res, over) != null);
-    try std.testing.expect(std.mem.indexOf(u8, res, "Too many images already waiting") != null);
-    try std.testing.expect(std.mem.indexOf(u8, res, "NOT attached") != null);
-    try std.testing.expectEqual(images_mod.max_images, pending.len);
 }
 
 // ── the task pipeline ──────────────────────────────────────────────
@@ -19707,29 +16867,6 @@ fn pipelineWriteGate(
     return pipeline_tester_perm.pipelineWriteGate(m, arena, call_name, args_json, pipelineTesterPermOps());
 }
 
-test "compactSummaryExcerpt returns a single-line summary excerpt" {
-    const bullets =
-        \\- Goal: fix the crash in parser
-        \\- Decision: keep UTF-8 boundaries
-        \\- Unfinished: add a regression test
-    ;
-    try std.testing.expectEqualStrings(
-        "Goal: fix the crash in parser",
-        compactSummaryExcerpt(bullets),
-    );
-
-    const numbered = "1. First step\n2. Second step";
-    try std.testing.expectEqualStrings("First step", compactSummaryExcerpt(numbered));
-
-    const long = "This is a very long summary line that should be truncated to keep the transcript compact and readable without taking over the whole screen while still saying something honest about what was summarized.";
-    const excerpt = compactSummaryExcerpt(long);
-    try std.testing.expect(excerpt.len <= 120);
-    try std.testing.expect(excerpt.len > 0);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(excerpt));
-
-    try std.testing.expectEqualStrings("", compactSummaryExcerpt(" \n\t\n"));
-}
-
 test "buildModelItems: a free model in the cache does not corrupt the heap [crash]" {
     // Building the Ctrl+T / `/model` list used to free the LITERAL "free" (a
     // slice into the binary) as if it were a heap allocation. With the safe
@@ -19824,39 +16961,6 @@ test "team: exit sweep acknowledges every teammate" {
     try m.team.add("bob", false);
     try std.testing.expectEqual(@as(usize, 2), m.team.sweepOnExit());
     try std.testing.expect(m.team.shutdownComplete());
-}
-
-test "withPendingImages: a no-vision model gets NO image bytes on the wire" {
-    var m = tui.Model.init(std.testing.allocator);
-    defer m.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-
-    // Stage two images as if the user had pasted them.
-    m.pending_images.len = 2;
-    m.pending_images.images[0] = .{ .mime = "image/png", .data_b64 = "AAAA", .path = "" };
-    m.pending_images.images[1] = .{ .mime = "image/jpeg", .data_b64 = "BBBB", .path = "" };
-    m.pending_images.total_bytes = 8;
-
-    // Pick a model with NO vision (an embedding/router id), set it as the one
-    // answering, then build the wire. No image message may appear.
-    const saved_model = cur_model;
-    const saved_answering = cur_answering;
-    defer {
-        cur_model = saved_model;
-        cur_answering = saved_answering;
-    }
-    const no_vision = "text-embedding-3-small";
-    try std.testing.expect(!models_mod.isVision(no_vision));
-    setAnswering(no_vision);
-
-    var msgs = [_]chat.ChatMessage{.{ .role = "user", .content = "look at this" }};
-    const out = withPendingImages(&m, a, &msgs);
-    try std.testing.expectEqual(@as(usize, 1), out.len);
-    try std.testing.expectEqual(@as(u8, 0), out[0].images.len);
-    // The images were DROPPED, not left pending for a later request.
-    try std.testing.expectEqual(@as(u8, 0), m.pending_images.len);
 }
 
 /// Settings → Agent definitions → "New agent…": create a flat definition from
