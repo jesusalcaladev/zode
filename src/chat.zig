@@ -418,17 +418,10 @@ fn startsWithAny(haystack: []const u8, prefixes: []const []const u8) bool {
 pub const Image = struct {
     mime: []const u8,
     data_b64: []const u8,
-    /// Nombre del archivo del que vino la imagen (basename), para nombrarlo
-    /// en la nota que acompaña al request. Vida del request; NO se envía al
-    /// wire — solo `mime` y `data_b64` van en el cuerpo HTTP.
+    /// The basename of the file the image came from, used to name it in the
+    /// note that accompanies the request. Request lifetime; it is NOT sent on
+    /// the wire — only `mime` and `data_b64` go into the HTTP body.
     path: []const u8 = "",
-};
-
-/// An image that has not been encoded yet, which is how `read` leaves it.
-pub const ImageRef = struct {
-    mime: []const u8,
-    /// The bytes as read from disk.
-    bytes: []const u8,
 };
 
 pub const ChatMessage = struct {

@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - bare short diffs and measurable diff presentation checks (tui) [`8775baf2`](https://github.com/jesusalcaladev/zode/commit/8775baf2)
 - whole-line composer editing with Ctrl+D/Ctrl+Shift+D/Alt+arrows (tui) [`ab96a629`](https://github.com/jesusalcaladev/zode/commit/ab96a629)
 - whole-line editing in the review editor too (tui) [`2dc998a0`](https://github.com/jesusalcaladev/zode/commit/2dc998a0)
+- honest file board, permission navigation and regex editor search (tui) [`235b3dd4`](https://github.com/jesusalcaladev/zode/commit/235b3dd4)
 
 ### Bug Fixes
 
@@ -58,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
-- fast TUI gates using the installed ui_frame binary (tools) [`1d8ebcc9`](https://github.com/jesusalcaladev/zode/commit/1d8ebcc9)
+- fast TUI gates using the installed ui_frame binary (tools) [`4ca01872`](https://github.com/jesusalcaladev/zode/commit/4ca01872)
 
 ### Tests
 

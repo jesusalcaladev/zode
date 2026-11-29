@@ -13,7 +13,6 @@ pub const Entry = store.Entry;
 pub const max_scan_entries = store.max_scan_entries;
 pub const auto_budget = store.auto_budget;
 pub const autoBlock = store.Store.autoBlock;
-pub const auto_budget_bytes = store.auto_budget;
 
 test {
     _ = store;

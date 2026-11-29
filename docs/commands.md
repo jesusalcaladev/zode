@@ -187,9 +187,11 @@ external `$EDITOR` is spawned and the terminal is never suspended.
 
 - `Ctrl+S` saves and refreshes the diff baseline; `Esc` closes (twice when dirty).
 - `Ctrl+R` cycles Code → Diff (against the file as opened) → side-by-side split.
-- `Ctrl+F` searches inside the file (literal, case-sensitive): `Enter` jumps to
-  the first hit, `n`/`N` walk the hits, `Ctrl+I` toggles case-insensitive
-  matching inside the prompt, and `Esc` cancels it.
+- `Ctrl+F` searches inside the file: literal by default, or regex when the
+  query starts with `/` (`/foo_[0-9]+|bar_[0-9]+`), the same rule as transcript
+  search. `Enter` jumps to the first hit, `n`/`N` walk the hits, `Ctrl+I`
+  toggles case-insensitive matching inside the prompt, and `Esc` cancels it.
+  An invalid regex is reported instead of silently showing no matches.
 - `v` enters Vim-style visual-line selection (`j`/`k` extend, `y` sends to the
   prompt, `d` deletes); `Ctrl+G` accepts `40` (jump) or `40-120` (select a range).
 - `Ctrl+Enter` stages `@path:first-last` in the composer. Type your instruction
@@ -359,14 +361,15 @@ Quit the application.
 | `?` | Shortcut list (empty input) |
 | `F2/F3/F4/F5` | Custom bindings: help / context / sessions / tasks |
 | `Ctrl+R` | Expand/collapse last tool result (or refresh the model palette) |
+| `Alt+R` | Expand/collapse the tool result under the view (any result still in scrollback) |
 | `Ctrl+Y` | Cycle transcript output: compact → clean → verbose → compact |
 | `Ctrl+B` | File-intelligence board |
 | `Ctrl+K` | Listening view |
 | `Alt+T` | Expand/collapse thinking blocks in the transcript (collapsed by default) |
 | `Ctrl+O` | Transcript / history |
 | `Ctrl+F` | Search the transcript; prefix the query with `/` for a regex (`/foo|bar`) |
-| `↑` / `↓` | Navigate picker rows |
-| `Enter` | Select / submit |
+| `↑` / `↓` | Navigate picker rows and permission-dialog options (focus starts on Deny) |
+| `Enter` | Select / submit; confirm the focused permission answer (never approves unseen text) |
 | `Esc` | Cancel / close picker / dismiss filter |
 | `F2` | Rename focused session (in picker) |
 | `s` | Toggle semantic search (in session picker) |

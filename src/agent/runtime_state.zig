@@ -21,9 +21,6 @@ pub fn applyFinishTps(io: std.Io, start_ns: i128, chars: usize, completion: i64,
     if (r.valid) tps_last.* = r.tps;
 }
 
-/// Live TPS window update (used by streaming delta handler).
-pub const TpsWindow = struct { win_ns: i128, win_chars: usize, tps_live: f64, tps_last: f64 };
-
 pub fn updateTpsWindow(
     now_ns: i128,
     stream_start_ns: i128,

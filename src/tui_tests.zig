@@ -12,6 +12,7 @@ const agent = @import("app").agent;
 const ed = @import("lib/editor.zig");
 const prompthistory = @import("lib/prompthistory.zig");
 const fileview = @import("lib/fileview.zig");
+const filechange = @import("lib/filechange.zig");
 const commands_mod = @import("app").commands;
 const keybinds = @import("lib/keybinds.zig");
 const mascot = @import("lib/mascot.zig");
@@ -2153,11 +2154,11 @@ test "file editor: Ctrl+F finds every hit and n/N walks the same offsets" {
     _ = m.fileEditorHandleKey(.{ .codepoint = vaxis.Key.enter });
     try std.testing.expectEqual(@as(usize, 2), m.file_ed_search_hits.items.len);
     const first = m.file_ed_search_hits.items[0];
-    try std.testing.expectEqual(@as(usize, first + "needle".len), m.file_ed.cursor);
+    try std.testing.expectEqual(@as(usize, first.end), m.file_ed.cursor);
 
     _ = m.fileEditorHandleKey(.{ .codepoint = 'n' });
     try std.testing.expectEqual(@as(usize, 1), m.file_ed_search_idx);
-    try std.testing.expectEqual(@as(usize, m.file_ed_search_hits.items[1] + "needle".len), m.file_ed.cursor);
+    try std.testing.expectEqual(@as(usize, m.file_ed_search_hits.items[1].end), m.file_ed.cursor);
     _ = m.fileEditorHandleKey(.{ .codepoint = 'n' });
     try std.testing.expectEqual(@as(usize, 0), m.file_ed_search_idx);
 
@@ -2198,6 +2199,71 @@ test "file editor: Ctrl+I makes the search case-insensitive" {
     for ("NEEDLE") |c| _ = m.fileEditorHandleKey(.{ .codepoint = c });
     _ = m.fileEditorHandleKey(.{ .codepoint = vaxis.Key.enter });
     try std.testing.expectEqual(@as(usize, 2), m.file_ed_search_hits.items.len);
+}
+
+test "file editor: /regex finds variable-width hits and paints the matched bytes" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const path = "/tmp/zode-editor-regex.txt";
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "x foo_12 y bar_7 z foo_9\nsecond line\n" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'f', .mods = .{ .ctrl = true } });
+    for ("/foo_[0-9]+|bar_[0-9]+") |c| _ = m.fileEditorHandleKey(.{ .codepoint = c });
+    _ = m.fileEditorHandleKey(.{ .codepoint = vaxis.Key.enter });
+
+    try std.testing.expectEqual(@as(usize, 3), m.file_ed_search_hits.items.len);
+    try std.testing.expectEqual(@as(usize, 2), m.file_ed_search_hits.items[0].start);
+    try std.testing.expectEqual(@as(usize, 8), m.file_ed_search_hits.items[0].end);
+    try std.testing.expectEqual(@as(usize, 11), m.file_ed_search_hits.items[1].start);
+    try std.testing.expectEqual(@as(usize, 16), m.file_ed_search_hits.items[1].end);
+    // The caret follows the END of each hit, not a fixed query length.
+    try std.testing.expectEqual(@as(usize, 8), m.file_ed.cursor);
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'n' });
+    try std.testing.expectEqual(@as(usize, 16), m.file_ed.cursor);
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'n' });
+    try std.testing.expectEqual(@as(usize, 24), m.file_ed.cursor);
+
+    // Move the caret off line 1: the caret row is fully highlighted, which
+    // would hide the difference between a hit background and a plain cell.
+    m.file_ed.setCursor(30);
+    const s = try drawTest(&m, a, 100, 30);
+    var buf: [256]u8 = undefined;
+    const hit_row = findRow(s, "foo_12").?;
+    const line = rowText(s, hit_row, &buf);
+    const at = std.mem.indexOf(u8, line, "foo_12").?;
+    const hit_bg = s.readCell(@intCast(at + 1), hit_row).style.bg;
+    const plain_bg = s.readCell(@intCast(at -| 2), hit_row).style.bg;
+    try std.testing.expect(!std.meta.eql(hit_bg, plain_bg));
+    const all = allText(s);
+    try std.testing.expect(std.mem.indexOf(u8, all, "3 matches (re)") != null);
+}
+
+test "file editor: an invalid regex is reported instead of highlighting nothing silently" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const path = "/tmp/zode-editor-bad-regex.txt";
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "alpha\nbeta\n" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'f', .mods = .{ .ctrl = true } });
+    for ("/[") |c| _ = m.fileEditorHandleKey(.{ .codepoint = c });
+    _ = m.fileEditorHandleKey(.{ .codepoint = vaxis.Key.enter });
+    try std.testing.expectEqual(@as(usize, 0), m.file_ed_search_hits.items.len);
+    const all = allText(try drawTest(&m, a, 100, 30));
+    try std.testing.expect(std.mem.indexOf(u8, all, "Invalid regex pattern") != null);
 }
 
 test "file editor: the review surface shows a gutter, a change mark and the mode" {
@@ -2295,6 +2361,58 @@ test "file board: a created file keeps its operation word on net cards" {
         }
     }
     try std.testing.expect(found);
+}
+
+test "file board: repeated edits keep one card with honest net totals" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+
+    m.recordFileIntel("src/a.zig", null, 4, 1, false, .modified);
+    m.recordFileIntel("src/a.zig", 7, 9, 2, true, .modified);
+    try std.testing.expectEqual(@as(usize, 1), m.file_intel_len);
+    try std.testing.expectEqual(@as(u32, 9), m.file_intel[0].added);
+    try std.testing.expectEqual(@as(u32, 2), m.file_intel[0].removed);
+    try std.testing.expect(m.file_intel[0].is_net);
+    try std.testing.expectEqual(@as(?usize, 7), m.file_intel[0].diff_para);
+
+    // An operation-level diff after a net card is NOT a new file and must not
+    // overwrite the honest cumulated stats with intermediate ones.
+    m.recordFileIntel("src/a.zig", 8, 40, 40, false, .modified);
+    m.recordFileIntel("src/b.zig", null, 3, 0, false, .modified);
+    try std.testing.expectEqual(@as(usize, 2), m.file_intel_len);
+    try std.testing.expectEqual(@as(u32, 9), m.file_intel[0].added);
+    try std.testing.expectEqual(@as(u32, 2), m.file_intel[0].removed);
+
+    try std.testing.expect(m.openFileBoard());
+    const s = try drawTest(&m, arena, 110, 30);
+    var buf: [256]u8 = undefined;
+    var found_count = false;
+    var found_totals = false;
+    for (0..s.size.height) |r| {
+        const row = rowText(s, @intCast(r), &buf);
+        if (std.mem.indexOf(u8, row, "2 files touched") != null) found_count = true;
+        // The footer uses the typographic minus (U+2212), not ASCII '-'.
+        if (std.mem.indexOf(u8, row, "review queue") != null and
+            std.mem.indexOf(u8, row, "+12 −2") != null) found_totals = true;
+    }
+    try std.testing.expect(found_count);
+    try std.testing.expect(found_totals);
+}
+
+test "file board: a created file keeps its operation word after a net edit" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+    m.recordFileIntel("src/new.zig", null, 12, 0, false, .created);
+    m.recordFileIntel("src/new.zig", null, 14, 1, true, .modified);
+    try std.testing.expectEqual(@as(usize, 1), m.file_intel_len);
+    try std.testing.expectEqual(filechange.Operation.created, m.file_intel[0].op);
+    try std.testing.expectEqual(@as(u32, 14), m.file_intel[0].added);
 }
 
 test "file editor: whole-line shortcuts go through the file editor handler" {
@@ -3760,15 +3878,22 @@ test "/output sets and reports the transcript mode" {
     try std.testing.expect(findRow(s, "output:") != null);
 }
 
-test "help: the output-mode and file-board keys are discoverable" {
+test "help: the output-mode, board and result-expansion keys are discoverable" {
     var has_cycle = false;
     var has_board = false;
+    var has_any_result = false;
+    var has_reasoning = false;
     for (commands_mod.shortcuts) |s| {
         if (std.mem.eql(u8, s.key, "ctrl+y")) has_cycle = true;
         if (std.mem.eql(u8, s.key, "ctrl+b")) has_board = true;
+        if (std.mem.eql(u8, s.key, "alt+r")) has_any_result = true;
+        if (std.mem.eql(u8, s.key, "alt+t")) has_reasoning = true;
     }
     try std.testing.expect(has_cycle);
     try std.testing.expect(has_board);
+    // Both keys are implemented in tui_events.zig but were absent from /help.
+    try std.testing.expect(has_any_result);
+    try std.testing.expect(has_reasoning);
 }
 
 test "toast: a clipped UTF-8 notification never paints a broken grapheme" {
@@ -8340,6 +8465,54 @@ test "permissions: PgDn reveals the rest of a long command without deciding for 
     try std.testing.expect(m.perm_active);
     try std.testing.expect(m.perm_answer == .none);
     m.perm_active = false;
+}
+
+test "permissions: arrows move over visible answers and Enter cannot approve unseen text" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+
+    m.streamStart();
+    @memcpy(m.perm_tool[0..4], "bash");
+    m.perm_tool_len = 4;
+    const detail = "rm -rf /tmp/x";
+    @memcpy(m.perm_detail[0..detail.len], detail);
+    m.perm_detail_len = detail.len;
+    m.perm_active = true;
+    // The dialog opens on deny: pressing Enter without reading is a refusal.
+    try std.testing.expectEqual(Model.PermAnswer.deny, m.perm_focus);
+
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.enter } });
+    try std.testing.expectEqual(Model.PermAnswer.deny, m.perm_answer);
+    m.perm_answer = .none;
+
+    // Down wraps from deny to the first visible answer; the focused row is
+    // painted, and Enter sends that answer through answerPermission.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.down } });
+    try std.testing.expectEqual(Model.PermAnswer.allow, m.perm_focus);
+    const painted = allText(try drawTest(&m, arena, 92, 26));
+    try std.testing.expect(std.mem.indexOf(u8, painted, "▸ Y Allow once") != null);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.enter } });
+    try std.testing.expectEqual(Model.PermAnswer.allow, m.perm_answer);
+    m.perm_answer = .none;
+
+    // Hidden answers can never be focused: always-allow was removed for this
+    // question and the sandbox was not offered for this command.
+    m.perm_allow_always = false;
+    m.perm_sandbox_available = false;
+    m.perm_focus = .deny;
+    for (0..8) |_| {
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.down } });
+        try std.testing.expect(m.perm_focus != .allow_always);
+        try std.testing.expect(m.perm_focus != .allow_sandbox);
+    }
+    m.perm_active = false;
+    m.perm_allow_always = true;
 }
 
 test "input: Ctrl+S stashes and restores text and staged images" {

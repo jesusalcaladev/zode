@@ -207,11 +207,6 @@ fn lineStart(k: usize, starts: []const usize) usize {
 const max_line_starts: usize = 4096;
 
 
-/// Scratch type for call sites that want a `[]const u8` out of a stack buffer.
-pub const ClipWrap = struct {
-    s: []const u8,
-};
-
 // ── tests ──────────────────────────────────────────────────
 
 test "columnCount: ASCII is one column per byte" {

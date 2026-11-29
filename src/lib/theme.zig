@@ -239,7 +239,6 @@ pub const panel_title: vaxis.Style = .{ .bold = true, .fg = .{ .rgb = .{ 0xa3, 0
 /// Accent for the older names, kept as aliases so the rename is one commit and
 /// not a hunt. Anything still using these is on its way out.
 pub const brand_bold = input_prompt;
-pub const brand_hi_old = brand_hi;
 pub const accent = brand;
 pub const accent_bold = brand;
 pub const hint = ink2;
@@ -258,10 +257,8 @@ pub const link = brand;
 pub const search_match: vaxis.Style = .{ .bg = .{ .rgb = .{ 0x3b, 0x3b, 0x1f } } };
 pub const search_match_current: vaxis.Style = .{ .bg = .{ .rgb = .{ 0x5a, 0x4a, 0x1a } }, .bold = true };
 pub const text = ink;
-pub const assistant_bold = heading;
 pub const tool = ink2;
 pub const code_gutter = gutter;
-pub const rule_old = line;
 // Still referenced by the modal code that has not been rewritten onto the
 // panel yet. `code_bg` was the old name for a modal's interior and it pointed
 // at the same value `panel_bg` does.
@@ -274,7 +271,6 @@ pub const warn_bold: vaxis.Style = .{ .bold = true, .fg = .{ .rgb = .{ 0xf5, 0xa
 pub const group: vaxis.Style = .{ .bold = true, .fg = .{ .rgb = .{ 0xa3, 0xa3, 0xa3 } } };
 pub const item: vaxis.Style = ink2;
 pub const item_sel: vaxis.Style = selected;
-pub const input_border = line;
 
 /// Context gauge: comfortable, near the compaction budget, past it.
 pub fn ctxColor(pct: u8) vaxis.Style {

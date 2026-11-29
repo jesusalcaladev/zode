@@ -568,6 +568,22 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     try self.armTick(ctx);
                     return;
                 }
+                // Same navigation contract as the ask dialog: ↑/↓ move over
+                // the VISIBLE answers, Enter sends the focused one through the
+                // very same answerPermission path as the letter keys. Focus
+                // starts on deny, so Enter never approves unseen text.
+                if (key.matches(vaxis.Key.up, .{}) or key.matches(vaxis.Key.down, .{})) {
+                    self.movePermFocus(if (key.matches(vaxis.Key.up, .{})) -1 else 1);
+                    ctx.redraw = true;
+                    try self.armTick(ctx);
+                    return;
+                }
+                if (key.matches(vaxis.Key.enter, .{})) {
+                    self.answerPermission(self.perm_focus);
+                    ctx.redraw = true;
+                    try self.armTick(ctx);
+                    return;
+                }
                 if (cp == 'y' or cp == 'Y') {
                     self.answerPermission(.allow);
                 } else if (cp == 's' or cp == 'S') {

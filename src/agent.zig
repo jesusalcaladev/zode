@@ -705,10 +705,10 @@ pub fn styleNames(entries: []const outputstyles.Entry) []const u8 {
 /// Tool results elided in the session (for /context).
 pub var session_elided: usize = 0;
 
-/// Compactación en background: se lanza cuando el contexto alcanza el umbral
-/// "warm" (`ZODE_COMPACT_BG_PCT`, default 80%) y su resultado está listo antes
-/// de llegar al umbral "hot" (`ZODE_COMPACT_HOT_PCT`, default 90%), así el
-/// usuario no espera la compactación síncrona.
+/// Background compaction: starts when the context reaches the "warm"
+/// threshold (`ZODE_COMPACT_BG_PCT`, default 80%) so its result is ready before
+/// the "hot" threshold (`ZODE_COMPACT_HOT_PCT`, default 90%): the user does not
+/// wait for synchronous compaction.
 pub var compact_bg: compaction.CompactBgState = .{};
 
 /// Has the TUI already summarized the old turns in this session?
@@ -924,7 +924,6 @@ pub fn effectiveEffort() chat.Effort {
 }
 
 // ── permissions: "always allow" per tool (session) ───────────
-pub const perm_store = permissions_store;
 pub const max_always = 8;
 pub var always_names: [max_always][48]u8 = undefined;
 pub var always_lens: [max_always]usize = @splat(0);

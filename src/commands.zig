@@ -2929,6 +2929,8 @@ pub const shortcuts = [_]struct { key: []const u8, desc: []const u8 }{
     .{ .key = "ctrl+a", .desc = "connect a provider (paste its key)" },
     .{ .key = "ctrl+l", .desc = "clear the view (the session file is untouched)" },
     .{ .key = "ctrl+r", .desc = "expand / collapse the last tool result or diff" },
+    .{ .key = "alt+r", .desc = "expand / collapse the tool result under the view (any result in scrollback)" },
+    .{ .key = "alt+t", .desc = "expand / collapse thinking blocks in the transcript" },
     .{ .key = "ctrl+y", .desc = "cycle output: compact → clean → verbose" },
     .{ .key = "ctrl+b", .desc = "file-intelligence board (cards of the files the agent touched)" },
     .{ .key = "ctrl+k", .desc = "listening panel (tasks the agent is waiting for)" },

@@ -36,9 +36,6 @@ const repeat = @import("lib/repeat.zig");
 /// configuration problem (all the free ones down), not a quota one, and from
 /// there on what you are doing is spinning and annoying the user.
 pub const max_rotations_per_turn = 3;
-/// Cap per task (prompt). Ten: covers a long session with several providers
-/// dying, and cuts off before the turn looks hung.
-pub const max_rotations_per_task = 10;
 
 /// How long a pair stays dead before it is tried again.
 ///

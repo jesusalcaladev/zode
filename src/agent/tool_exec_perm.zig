@@ -16,9 +16,6 @@ pub fn formatRuleAskText(rule_text: []const u8, pattern: []const u8, source: per
     return rule_text;
 }
 
-pub const HookPermDecision = enum { allow, deny, ask };
-
-
 /// The rule the "always allow" answer would remember, as TEXT.
 /// See agent.zig permSuggestion for semantics.
 pub fn permSuggestion(call_name: []const u8, args_json: []const u8, arena: std.mem.Allocator) ?[]const u8 {

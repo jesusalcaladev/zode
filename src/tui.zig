@@ -1277,6 +1277,54 @@ pub fn searchPattern(q: []const u8) []const u8 {
     return if (searchIsRegex(q)) q[1..] else q;
 }
 
+/// One occurrence as BYTE offsets into the buffer. The editor keeps these
+/// ranges so `n/N`, the caret and the painted highlight all use the same hit.
+pub const SearchHit = struct { start: usize, end: usize };
+
+/// Every non-empty match of a query in `text`. Shared by the file editor's
+/// hit list and by its painter: a regex and a literal query both produce the
+/// same kind of range, so painting can never disagree with navigation.
+/// `icase` lowercases ASCII into `gpa` (a caller arena on the paint path);
+/// byte offsets are preserved, so the ranges index the ORIGINAL `text`.
+pub fn searchHits(
+    gpa: std.mem.Allocator,
+    text: []const u8,
+    query: []const u8,
+    icase: bool,
+    out: *std.ArrayList(SearchHit),
+) void {
+    if (query.len == 0) return;
+    var hay = text;
+    var needle = searchPattern(query);
+    var hay_copy: ?[]u8 = null;
+    var needle_copy: ?[]u8 = null;
+    defer if (hay_copy) |h| gpa.free(h);
+    defer if (needle_copy) |n| gpa.free(n);
+    if (icase) {
+        hay_copy = std.ascii.allocLowerString(gpa, text) catch null;
+        needle_copy = std.ascii.allocLowerString(gpa, needle) catch null;
+        if (hay_copy) |h| hay = h;
+        if (needle_copy) |n| needle = n;
+    }
+    if (searchIsRegex(query)) {
+        const re = regex.Regex.compile(needle);
+        if (!re.isValid()) return;
+        var pos: usize = 0;
+        while (re.findFrom(hay, pos)) |m| {
+            if (m.end > m.start) out.append(gpa, .{ .start = m.start, .end = m.end }) catch return;
+            pos = if (m.end > pos) m.end else pos + 1;
+        }
+    } else {
+        if (needle.len == 0) return;
+        var pos: usize = 0;
+        while (std.mem.indexOfPos(u8, hay, pos, needle)) |at| {
+            const end = at + needle.len;
+            out.append(gpa, .{ .start = at, .end = end }) catch return;
+            pos = end;
+        }
+    }
+}
+
 /// Does a paragraph match the active query? Used by Enter (navigation); the
 /// cell-level marks below use the same rule, so navigation and highlighting
 /// can never disagree.
@@ -1562,7 +1610,7 @@ pub const Model = struct {
     file_ed_search_active: bool = false,
     file_ed_search_buf: [64]u8 = undefined,
     file_ed_search_len: usize = 0,
-    file_ed_search_hits: std.ArrayList(usize) = .empty,
+    file_ed_search_hits: std.ArrayList(SearchHit) = .empty,
     file_ed_search_idx: usize = 0,
     file_ed_search_icase: bool = false,
     /// code → diff → split, cycled with Ctrl+R in the editor.
@@ -1969,6 +2017,11 @@ pub const Model = struct {
     /// First wrapped row of the command shown in the dialog. Presentation-only
     /// state: scrolling never changes the permission decision.
     perm_detail_scroll: usize = 0,
+    /// Which answer ↑/↓/Enter will send. An ANSWER, not a row index: the list
+    /// of visible options changes with sandbox/always availability, and a
+    /// stale index could point at a hidden (therefore trap) option. Starts on
+    /// deny, so Enter without reading the command never approves it.
+    perm_focus: PermAnswer = .deny,
     perm_active: bool = false,
     /// The rule that matched and caused this permission question.
     ///
@@ -2238,8 +2291,8 @@ pub const Model = struct {
     /// Presentation-only: render the diff in two columns instead of one.
     diff_side_by_side: bool = false,
     /// Every tool result, not just the last one, can be expanded. `last_tool`
-    /// keeps Ctrl+R's meaning; this registry lets a click or alt+R open ANY
-    /// result in the transcript.
+    /// keeps Ctrl+R's meaning; this registry lets alt+R open ANY result in the
+    /// transcript. There is no mouse target on tool rows: the key is the path.
     tool_memos: std.ArrayList(ToolMemo) = .empty,
     /// Hunk indices folded in the diff viewer. Structured state, never parsed
     /// back out of the rendered text. `f` toggles the hunk under the cursor.
@@ -3702,8 +3755,9 @@ pub const Model = struct {
         self.fileEditorApplyGoto();
     }
 
-    /// Case-sensitive literal search over the buffer. The offsets are kept in
-    /// one array so the caret and the painted highlights cannot disagree.
+    /// Literal search, or regex when the query starts with `/` (same rule as
+    /// the transcript). Ranges are stored once so the caret, `n/N` and the
+    /// painter cannot disagree — especially for a variable-width regex hit.
     pub fn fileEditorApplySearch(self: *Model) void {
         const q = self.file_ed_search_buf[0..self.file_ed_search_len];
         self.file_ed_search_active = false;
@@ -3711,44 +3765,31 @@ pub const Model = struct {
             self.fileEditorSetNotice("Search needs a word");
             return;
         }
-        self.file_ed_search_hits.clearRetainingCapacity();
-        const text = self.file_ed.text();
-        // Lowercasing preserves byte offsets for ASCII, so the hits stay
-        // valid pointers into the ORIGINAL buffer the painter reads.
-        const haystack = if (self.file_ed_search_icase)
-            std.ascii.allocLowerString(self.allocator, text) catch text
-        else
-            text;
-        defer if (self.file_ed_search_icase and haystack.ptr != text.ptr) self.allocator.free(haystack);
-        const needle = if (self.file_ed_search_icase)
-            std.ascii.allocLowerString(self.allocator, q) catch q
-        else
-            q;
-        defer if (self.file_ed_search_icase and needle.ptr != q.ptr) self.allocator.free(needle);
-        var pos: usize = 0;
-        while (std.mem.indexOfPos(u8, haystack, pos, needle)) |at| {
-            self.file_ed_search_hits.append(self.allocator, at) catch break;
-            pos = at + needle.len;
+        if (searchIsRegex(q) and !regex.Regex.compile(searchPattern(q)).isValid()) {
+            self.fileEditorSetNotice("Invalid regex pattern");
+            return;
         }
+        self.file_ed_search_hits.clearRetainingCapacity();
+        searchHits(self.allocator, self.file_ed.text(), q, self.file_ed_search_icase, &self.file_ed_search_hits);
         if (self.file_ed_search_hits.items.len == 0) {
             self.fileEditorSetNotice("No matches in this file");
             return;
         }
         var idx: usize = 0;
-        while (idx < self.file_ed_search_hits.items.len and self.file_ed_search_hits.items[idx] < self.file_ed.cursor) idx += 1;
+        while (idx < self.file_ed_search_hits.items.len and self.file_ed_search_hits.items[idx].start < self.file_ed.cursor) idx += 1;
         if (idx == self.file_ed_search_hits.items.len) idx = 0;
         self.fileEditorSearchSelect(idx);
         var buf: [96]u8 = undefined;
-        const msg = std.mem.print(&buf, "{d} matches · n/N to move · Ctrl+Enter sends the line", .{self.file_ed_search_hits.items.len}) catch "Matches found";
+        const mode: []const u8 = if (searchIsRegex(q)) " (re)" else "";
+        const msg = std.mem.print(&buf, "{d} matches{s} · n/N to move · Ctrl+Enter sends the line", .{ self.file_ed_search_hits.items.len, mode }) catch "Matches found";
         self.fileEditorSetNotice(msg);
     }
 
     fn fileEditorSearchSelect(self: *Model, idx: usize) void {
         if (self.file_ed_search_hits.items.len == 0) return;
         self.file_ed_search_idx = idx % self.file_ed_search_hits.items.len;
-        const q = self.file_ed_search_buf[0..self.file_ed_search_len];
-        const at = self.file_ed_search_hits.items[self.file_ed_search_idx];
-        self.file_ed.cursor = @min(at + q.len, self.file_ed.text().len);
+        const hit = self.file_ed_search_hits.items[self.file_ed_search_idx];
+        self.file_ed.cursor = @min(hit.end, self.file_ed.text().len);
         self.file_ed_visual = false;
         self.file_ed_sel = null;
         self.requestRedraw();
@@ -5054,6 +5095,8 @@ pub const Model = struct {
         @memcpy(self.perm_detail[0..n_det], detail[0..n_det]);
         self.perm_detail_len = n_det;
         self.perm_detail_scroll = 0;
+        // Deny is always available, so it is always a safe focus default.
+        self.perm_focus = .deny;
         self.perm_answer = .none;
         // `perm_sandbox_available` is set by the caller before this blocks:
         // clearing it here would discard a "Run sandboxed" offer (Phase 25).
@@ -5160,6 +5203,30 @@ pub const Model = struct {
         self.permUnlock();
         // Wakes the worker (which may be in a `nanosleep` of up to 20 ms).
         self.redraw_requested.store(true, .seq_cst);
+    }
+
+    /// Moves the arrow-key focus over the SAME answers the letter keys offer.
+    /// Presentation only: the worker still learns the choice through
+    /// `answerPermission`, never through the focused row.
+    pub fn movePermFocus(self: *Model, delta: i8) void {
+        self.permLock();
+        defer self.permUnlock();
+        // Same visibility rule as the painter: the sandbox row only exists for
+        // a flagged bash command, even if the flag was left set by a caller.
+        const tool = self.perm_tool[0..self.perm_tool_len];
+        const sandbox = self.perm_sandbox_available and std.ascii.eqlIgnoreCase(tool, "bash");
+        var answers: [4]PermAnswer = undefined;
+        const n = permissionAnswers(self.perm_allow_always, sandbox, &answers);
+        if (n == 0) return;
+        var i: usize = 0;
+        while (i < n and answers[i] != self.perm_focus) : (i += 1) {}
+        const next: usize = if (delta > 0)
+            (i + 1) % n
+        else if (i == 0)
+            n - 1
+        else
+            i - 1;
+        self.perm_focus = answers[next];
     }
 
     pub fn permActive(self: *Model) bool {
@@ -7526,7 +7593,22 @@ pub const Model = struct {
         op: filechange.Operation,
     ) void {
         if (path.len == 0 or path.len > filesview.path_max) return;
-        if (self.file_intel_len >= max_file_intel) {
+        // ONE card per path. A second write to the same file must not add a
+        // card: the board footer would sum the intermediate and the net stats
+        // twice and report a file count the turn never had. Only a net diff
+        // (real turn baseline -> current content) may replace an existing
+        // card's stats; an operation-level diff never displaces an honest one.
+        var idx: usize = self.file_intel_len;
+        var i: usize = 0;
+        while (i < self.file_intel_len) : (i += 1) {
+            if (std.mem.eql(u8, self.file_intel[i].pathOf(), path)) {
+                idx = i;
+                break;
+            }
+        }
+        const updating = idx < self.file_intel_len;
+        if (updating and !is_net) return;
+        if (!updating and self.file_intel_len >= max_file_intel) {
             // Keep the newest entries: drop the oldest so navigation stays useful.
             const keep = max_file_intel - 1;
             std.mem.copyForwards(FileIntelEntry, self.file_intel[0..keep], self.file_intel[1..self.file_intel_len]);
@@ -7534,17 +7616,24 @@ pub const Model = struct {
             if (self.file_focus) |f| {
                 self.file_focus = if (f == 0) 0 else f - 1;
             }
+            idx = keep;
         }
-        const idx = self.file_intel_len;
+        // Keep the first jump target and the first special operation (a file
+        // created this turn is still "created" when a later net edit lands).
+        const existing_diff: ?usize = if (updating) self.file_intel[idx].diff_para else null;
+        const existing_op: filechange.Operation = if (updating) self.file_intel[idx].op else op;
         var e = &self.file_intel[idx];
         @memcpy(e.path[0..path.len], path);
         e.path_len = @intCast(path.len);
-        e.diff_para = diff_para;
+        e.diff_para = diff_para orelse existing_diff;
         e.added = @intCast(@min(added, std.math.maxInt(u32)));
         e.removed = @intCast(@min(removed, std.math.maxInt(u32)));
         e.is_net = is_net;
-        e.op = op;
-        self.file_intel_len = idx + 1;
+        e.op = switch (op) {
+            .created, .deleted, .renamed, .restored => op,
+            else => existing_op,
+        };
+        self.file_intel_len = if (updating) self.file_intel_len else idx + 1;
         // Focus follows the latest change by default (matches "last changed").
         self.file_focus = idx;
     }
@@ -11163,8 +11252,8 @@ pub fn drawAutocomplete(
     // Without it the popup silently truncates: 10 files in the directory,
     // `max_visible` rows on screen, and no sign that the other four exist. From
     // the user's side that is not a truncated list, it is a directory that
-    // apparently has six entries — which is exactly the "no me da la lista de
-    // files" report. A picker that lies about its size is worse than no picker.
+    // apparently has six entries — exactly the "it does not show me the list
+    // of files" report. A picker that lies about its size is worse than none.
     const item_rows = rows - 1;
     const hidden = if (total > item_rows) total - item_rows else 0;
     for (0..item_rows) |i| {
@@ -11691,6 +11780,22 @@ fn drawRoundedBox(
     p.putStable(x + w - 1, y + h - 1, "╯", 1, border_style);
 }
 
+/// The selectable answers of the permission dialog, in display order. Shared
+/// by the painter and the arrow-key handler so a hidden option can never be
+/// focused (sandbox and always-allow are conditional). `ESC` is deliberately
+/// excluded: it is its own key, with extra cancel semantics.
+pub fn permissionAnswers(allow_always: bool, allow_sandbox: bool, out: *[4]Model.PermAnswer) usize {
+    const all = [_]Model.PermAnswer{ .allow, .allow_sandbox, .allow_always, .deny };
+    var n: usize = 0;
+    for (all) |a| {
+        if (a == .allow_sandbox and !allow_sandbox) continue;
+        if (a == .allow_always and !allow_always) continue;
+        out[n] = a;
+        n += 1;
+    }
+    return n;
+}
+
 pub fn drawPermissionModal(
     p: *Painter,
     width: u16,
@@ -11702,6 +11807,7 @@ pub fn drawPermissionModal(
     allow_sandbox: bool,
     suggestion: []const u8,
     detail_scroll: usize,
+    focus: Model.PermAnswer,
 ) void {
     // Responsive width: fit the terminal, keep readable margins, and adapt
     // cleanly to zoom/resize (vaxis redraws on winsize).
@@ -11821,24 +11927,34 @@ pub fn drawPermissionModal(
         dy += 1;
     }
 
+    // Arrow navigation hint. The options are also letters, but a first-time
+    // user should not have to guess that ↑/↓/Enter work here (they do in the
+    // ask dialog, so this is the same contract).
+    _ = p.putClipped(x + inner_x_pad, y + 2, "↑↓ choose · Enter confirm · PgUp/PgDn read", inner_w, theme.hint_faint);
+
     // Options row — always on the last content row, clipped to the border.
     const opts_y: u16 = y + h -| 2;
-    const Opt = struct { key: []const u8, label: []const u8, is_always: bool, is_sandbox: bool };
-    const opts_all = [_]Opt{
-        .{ .key = "Y", .label = "Allow once", .is_always = false, .is_sandbox = false },
-        .{ .key = "S", .label = "Run sandboxed", .is_always = false, .is_sandbox = true },
-        .{ .key = "A", .label = "Always allow", .is_always = true, .is_sandbox = false },
-        .{ .key = "N", .label = "Deny", .is_always = false, .is_sandbox = false },
-        .{ .key = "ESC", .label = "Cancel", .is_always = false, .is_sandbox = false },
-    };
+    const Opt = struct { key: []const u8, label: []const u8, answer: Model.PermAnswer, is_always: bool, is_cancel: bool };
     var opts_buf: [5]Opt = undefined;
     var opts_n: usize = 0;
-    for (opts_all) |o| {
-        if (o.is_always and !allow_always) continue;
-        if (o.is_sandbox and !sandbox_note) continue;
+    var answers_buf: [4]Model.PermAnswer = undefined;
+    const answers_n = permissionAnswers(allow_always, sandbox_note, &answers_buf);
+    for (answers_buf[0..answers_n]) |a| {
+        const o: Opt = switch (a) {
+            .allow => .{ .key = "Y", .label = "Allow once", .answer = .allow, .is_always = false, .is_cancel = false },
+            .allow_sandbox => .{ .key = "S", .label = "Run sandboxed", .answer = .allow_sandbox, .is_always = false, .is_cancel = false },
+            .allow_always => .{ .key = "A", .label = "Always allow", .answer = .allow_always, .is_always = true, .is_cancel = false },
+            .deny => .{ .key = "N", .label = "Deny", .answer = .deny, .is_always = false, .is_cancel = false },
+            else => continue,
+        };
         opts_buf[opts_n] = o;
         opts_n += 1;
     }
+    // ESC is displayed but not in the arrow cycle: it also kills the
+    // foreground command and cancels the stream, so Enter must not impersonate
+    // it. The letters keep working exactly as before.
+    opts_buf[opts_n] = .{ .key = "ESC", .label = "Cancel", .answer = .none, .is_always = false, .is_cancel = true };
+    opts_n += 1;
     const opts = opts_buf[0..opts_n];
     var suggestion_buf: [128]u8 = undefined;
     const suggestion_label_text = if (allow_always) suggestion_label(suggestion, &suggestion_buf) else "";
@@ -11846,10 +11962,16 @@ pub fn drawPermissionModal(
     const right_edge: u16 = x + w -| 2;
     for (opts, 0..) |o, i| {
         if (ox >= right_edge) break;
+        const focused = !o.is_cancel and o.answer == focus;
+        var key_x = ox;
+        if (focused and ox + 2 < right_edge) {
+            _ = p.putClipped(ox, opts_y, "▸ ", 2, theme.brand);
+            key_x += 2;
+        }
         const key_w = p.measure(o.key);
-        if (ox +| key_w > right_edge) break;
-        _ = p.putClipped(ox, opts_y, o.key, right_edge -| ox, theme.brand_bold);
-        ox +|= key_w +| 1;
+        if (key_x +| key_w > right_edge) break;
+        _ = p.putClipped(key_x, opts_y, o.key, right_edge -| key_x, if (focused) theme.brand_hi else theme.brand_bold);
+        ox = key_x +| key_w +| 1;
         if (ox >= right_edge) break;
         var label: []const u8 = if (o.is_always and suggestion_label_text.len > 0) suggestion_label_text else o.label;
         // Keep the suggestion label from blowing past the border on narrow/zoomed terminals.
@@ -11857,9 +11979,9 @@ pub fn drawPermissionModal(
             const room: usize = @intCast(right_edge -| ox);
             if (room < 18) label = "Always allow";
         }
-        const label_style = if (i == 0)
+        const label_style = if (focused)
             theme.brand
-        else if (o.is_sandbox)
+        else if (o.answer == .allow_sandbox)
             theme.ok
         else if (o.is_always and dangerous_suggestion)
             theme.err
@@ -12482,6 +12604,8 @@ fn paintEditorColumn(
     }
 
     var state = hl.State{};
+    var hits: std.ArrayList(SearchHit) = .empty;
+    defer hits.deinit(p.arena);
     var i: usize = 0;
     while (i < body_rows) : (i += 1) {
         const ln = win.first + i;
@@ -12531,24 +12655,20 @@ fn paintEditorColumn(
                 col = p.putClipped(col, row, seg.text, text_x + text_w - col, st);
             }
         }
-        // Search hits are painted last, from the SAME byte offsets n/N uses.
+        // Search hits are painted last, from the SAME byte ranges n/N uses —
+        // a regex hit has its own width, so the query string is not enough.
         if (search.len > 0) {
-            var hay = line;
-            var needle = search;
-            if (search_icase) {
-                hay = std.ascii.allocLowerString(p.arena, line) catch line;
-                needle = std.ascii.allocLowerString(p.arena, search) catch search;
-            }
-            var from: usize = 0;
-            while (std.mem.indexOfPos(u8, hay, from, needle)) |at| {
-                const prefix = line[0..at];
+            hits.clearRetainingCapacity();
+            searchHits(p.arena, line, search, search_icase, &hits);
+            for (hits.items) |hit| {
+                const prefix = line[0..hit.start];
                 var col: u16 = 0;
                 var pit = vaxis.unicode.graphemeIterator(prefix);
                 while (pit.next()) |g| col += p.measure(g.bytes(prefix));
                 var hit_style = theme.selected;
                 hit_style.bg = theme.brand_faint.fg;
-                _ = p.putClipped(text_x + col, row, search, text_w -| col, hit_style);
-                from = at + needle.len;
+                const shown = line[hit.start..@min(hit.end, line.len)];
+                _ = p.putClipped(text_x + col, row, shown, text_w -| col, hit_style);
             }
         }
     }
@@ -12780,7 +12900,10 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
     p.fillRange(0, width, foot, " ", .{ .bg = status_bg });
     if (self.file_ed_search_active) {
         var sb: [128]u8 = undefined;
-        const label = std.mem.print(&sb, " /{s}_  Enter find · Esc cancel", .{search_text}) catch " /_";
+        const label = if (searchIsRegex(search_text))
+            std.mem.print(&sb, " {s}_  Enter find · regex · Ctrl+I case · Esc", .{search_text}) catch " /_"
+        else
+            std.mem.print(&sb, " /{s}_  Enter find · /regex · Ctrl+I case · Esc", .{search_text}) catch " /_";
         _ = p.putClipped(1, foot, label, width -| 30, theme.brand);
     } else if (self.file_ed_notice_len > 0) {
         _ = p.putClipped(1, foot, self.file_ed_notice[0..self.file_ed_notice_len], width -| 30, theme.hint);

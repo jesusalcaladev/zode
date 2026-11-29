@@ -47,7 +47,6 @@ pub const full_label_prefix = "Full response";
 pub const always_label = "Always copy full response";
 pub const no_messages_msg = "No assistant message to copy";
 pub const cancelled_msg = "Copy cancelled";
-pub const preference_msg = "Preference saved: /copy now takes the full response (this session).";
 pub const full_filename = "response.md";
 pub const always_desc = "skip this picker in the future";
 

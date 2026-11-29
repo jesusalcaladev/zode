@@ -44,10 +44,6 @@ pub fn exitCode(w: *std.Io.Writer, code: u8) !void {
     try w.print("{s}: {d} (exit={d})\n", .{ title(.exit), code, code });
 }
 
-pub fn stoppedAtCap(w: *std.Io.Writer) !void {
-    try w.writeAll("Exit: stopped at the tool's output cap (exit=(stopped at the tool's output cap))\n");
-}
-
 pub fn section(w: *std.Io.Writer, label: Label) !void {
     try w.print("{s}\n", .{title(label)});
 }
