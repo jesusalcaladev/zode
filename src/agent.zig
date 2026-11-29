@@ -166,6 +166,8 @@ const session_replay = @import("agent/session_replay.zig");
 const tool_ask = @import("agent/tool_ask.zig");
 const skill_cmd = @import("agent/skill_cmd.zig");
 const tool_messages = @import("agent/tool_messages.zig");
+const tool_worktree = @import("agent/tool_worktree.zig");
+const cmd_dispatch = @import("agent/cmd_dispatch.zig");
 
 // The `/help` tables live with the commands they document. Re-exported because
 // the palette builds its items from `commands`, and that is not a commands
@@ -2487,276 +2489,25 @@ pub fn parsePermMode(a: []const u8) ?PermMode {
 /// What it does NOT do is accept a level the model cannot take and say nothing:
 /// `/effort xhigh` on a three-rung model says so, because the alternative is the
 /// user finding out from a 400 halfway through a turn.
+/// Command dispatch lives in `agent/cmd_dispatch.zig`; the facade assembles
+/// the actions that touch agent-owned state.
+fn commandCtx() cmd_dispatch.Ctx {
+    return .{
+        .start_chat = startChat,
+        .open_provider_picker = openProviderPicker,
+        .open_model_palette_async = openModelPaletteAsync,
+        .open_connect_palette = openConnectPalette,
+        .start_pipeline = startPipeline,
+        .start_code_review = startCodeReview,
+        .new_session = newSession,
+        .branch_session = branchSession,
+        .resume_term = resumeTerm,
+        .run_user_command = runUserCommand,
+    };
+}
+
 pub fn submit(m: *tui.Model, input: []const u8) !void {
-    if (input.len == 0) return;
-    if (input[0] != '/') return startChat(m, input);
-
-    var it = std.mem.tokenizeScalar(u8, input[1..], ' ');
-    const cmd = it.next() orelse return;
-    // Without arguments it is a real `null`, not an empty slice. `it.rest()`
-    // returns `""` for "/effort", and with an empty non-null slice the `else` of
-    // "low|medium|high" swallowed the case: `/effort` on its own answered
-    // "unknown effort:  (low|medium|high)" instead of opening the picker.
-    const rest = it.rest();
-    const arg: ?[]const u8 = if (rest.len == 0) null else rest;
-
-    // Harness reports go to one read-only picker instead of a burst of
-    // transcript paragraphs. A `defer` guarantees the picker opens even when
-    // the command returns early on an error.
-    const chrome = commands_mod.chromeCaptureTitle(cmd);
-    if (chrome != null) m.beginChromeCapture();
-    defer if (chrome) |title| m.endChromeCapture(title);
-
-    if (std.mem.eql(u8, cmd, "help")) {
-        commands_mod.cmdHelp(m);
-    } else if (std.mem.eql(u8, cmd, "memory")) {
-        commands_mod.cmdMemory(m, arg);
-    } else if (std.mem.eql(u8, cmd, "history")) {
-        m.openHistoryPicker();
-    } else if (std.mem.eql(u8, cmd, "focus")) {
-        const next: tui.ViewMode = if (m.view_mode == .focus) .normal else .focus;
-        commands_mod.cmdView(m, if (next == .focus) "focus" else "normal");
-    } else if (std.mem.eql(u8, cmd, "quit")) {
-        // the TUI handles it
-    } else if (std.mem.eql(u8, cmd, "exit")) {
-        // alias of /quit — the TUI handles it
-    } else if (std.mem.eql(u8, cmd, "clear")) {
-        commands_mod.cmdClear(m);
-    } else if (std.mem.eql(u8, cmd, "providers")) {
-        commands_mod.cmdProviders(m);
-    } else if (std.mem.eql(u8, cmd, "provider")) {
-        openProviderPicker(m);
-    } else if (std.mem.eql(u8, cmd, "model")) {
-        // It opens RIGHT AWAY (the providers column is local) and the models are
-        // painted when they arrive. Before, nothing opened until the network
-        // answered, and with a slow provider it looked like the command did
-        // nothing.
-        openModelPaletteAsync(m);
-    } else if (std.mem.eql(u8, cmd, "effort")) {
-        commands_mod.cmdEffort(m, arg);
-    } else if (std.mem.eql(u8, cmd, "diff-color") or std.mem.eql(u8, cmd, "color")) {
-        commands_mod.cmdColor(m, arg);
-    } else if (std.mem.eql(u8, cmd, "submodel")) {
-        commands_mod.cmdSubmodel(m, arg);
-    } else if (std.mem.eql(u8, cmd, "task-parallel")) {
-        commands_mod.cmdTaskParallel(m, arg);
-    } else if (std.mem.eql(u8, cmd, "undo")) {
-        commands_mod.cmdUndo(m, arg);
-    } else if (std.mem.eql(u8, cmd, "rewind")) {
-        commands_mod.cmdRewind(m, arg);
-    } else if (std.mem.eql(u8, cmd, "clean")) {
-        // `m.allocator`, not the `Allocator` TYPE. The local `a` above shadows
-        // the type name inside this function, so the annotation resolved to a
-        // variable and the whole module failed to compile. The tests that build
-        // a `Model` on a FixedBufferAllocator caught it.
-        commands_mod.cmdClean(m, commands_mod.cleanWanted(m.environ, arg));
-    } else if (std.mem.eql(u8, cmd, "free-auto") or std.mem.eql(u8, cmd, "free")) {
-        free_auto.cmdFreeAuto(m, arg);
-    } else if (std.mem.eql(u8, cmd, "bg")) {
-        commands_mod.cmdBg(m, arg);
-    } else if (std.mem.eql(u8, cmd, "yolo")) {
-        commands_mod.cmdYolo(m);
-    } else if (std.mem.eql(u8, cmd, "mode")) {
-        commands_mod.cmdMode(m, arg);
-    } else if (std.mem.eql(u8, cmd, "allowlist")) {
-        commands_mod.cmdAllowlist(m);
-    } else if (std.mem.eql(u8, cmd, "permissions")) {
-        commands_mod.cmdPermissions(m, arg);
-    } else if (std.mem.eql(u8, cmd, "hooks")) {
-        commands_mod.cmdHooks(m, arg);
-    } else if (std.mem.eql(u8, cmd, "agents")) {
-        commands_mod.cmdAgents(m);
-    } else if (std.mem.eql(u8, cmd, "mcp")) {
-        commands_mod.cmdMcp(m);
-    } else if (std.mem.eql(u8, cmd, "sandbox")) {
-        commands_mod.cmdSandbox(m);
-    } else if (std.mem.eql(u8, cmd, "add-dir") or std.mem.eql(u8, cmd, "add_dir")) {
-        commands_mod.cmdAddDir(m, arg);
-    } else if (std.mem.eql(u8, cmd, "keybinds")) {
-        commands_mod.cmdKeybinds(m, arg);
-    } else if (std.mem.eql(u8, cmd, "plugin")) {
-        commands_mod.cmdPlugin(m, arg);
-    } else if (std.mem.eql(u8, cmd, "remote")) {
-        commands_mod.cmdRemote(m, arg);
-    } else if (std.mem.eql(u8, cmd, "vim")) {
-        commands_mod.cmdVim(m);
-    } else if (std.mem.eql(u8, cmd, "ticks")) {
-        m.tick_state.enabled = !m.tick_state.enabled;
-        m.tick_state.reset();
-        m.pushInfoFmt("· periodic check-ins {s}", .{if (m.tick_state.enabled) "on" else "off"});
-    } else if (std.mem.eql(u8, cmd, "context")) {
-        commands_mod.cmdContext(m);
-    } else if (std.mem.eql(u8, cmd, "inspect")) {
-        commands_mod.cmdInspect(m, arg);
-    } else if (std.mem.eql(u8, cmd, "tasks")) {
-        commands_mod.cmdTasks(m);
-    } else if (std.mem.eql(u8, cmd, "view") or std.mem.eql(u8, cmd, "workbench")) {
-        commands_mod.cmdView(m, arg);
-    } else if (std.mem.eql(u8, cmd, "usage")) {
-        commands_mod.cmdUsage(m);
-    } else if (std.mem.eql(u8, cmd, "doctor")) {
-        commands_mod.cmdDoctor(m);
-    } else if (std.mem.eql(u8, cmd, "cost")) {
-        commands_mod.cmdCost(m);
-    } else if (std.mem.eql(u8, cmd, "export")) {
-        commands_mod.cmdExport(m, arg);
-    } else if (std.mem.eql(u8, cmd, "stats")) {
-        commands_mod.cmdStats(m);
-    } else if (std.mem.eql(u8, cmd, "config")) {
-        commands_mod.cmdConfig(m, rest);
-    } else if (std.mem.eql(u8, cmd, "status")) {
-        commands_mod.cmdStatus(m);
-    } else if (std.mem.eql(u8, cmd, "update")) {
-        commands_mod.cmdUpdate(m);
-    } else if (std.mem.eql(u8, cmd, "compact")) {
-        commands_mod.cmdCompact(m, rest);
-    } else if (std.mem.eql(u8, cmd, "version")) {
-        commands_mod.cmdVersion(m);
-    } else if (std.mem.eql(u8, cmd, "release-notes") or std.mem.eql(u8, cmd, "releasenotes")) {
-        commands_mod.cmdReleaseNotes(m);
-    } else if (std.mem.eql(u8, cmd, "goal")) {
-        commands_mod.cmdGoal(m, rest);
-    } else if (std.mem.eql(u8, cmd, "init")) {
-        commands_mod.cmdInit(m);
-    } else if (std.mem.eql(u8, cmd, "commit")) {
-        commands_mod.cmdCommit(m, arg);
-    } else if (std.mem.eql(u8, cmd, "pr")) {
-        commands_mod.cmdPr(m, arg);
-    } else if (std.mem.eql(u8, cmd, "commit-push-pr") or std.mem.eql(u8, cmd, "commit_push_pr")) {
-        commands_mod.cmdCommitPushPr(m, arg);
-    } else if (std.mem.eql(u8, cmd, "review")) {
-        commands_mod.cmdReview(m, arg);
-    } else if (std.mem.eql(u8, cmd, "security-review") or std.mem.eql(u8, cmd, "security_review")) {
-        commands_mod.cmdSecurityReview(m, arg);
-    } else if (std.mem.eql(u8, cmd, "session")) {
-        commands_mod.cmdSession(m);
-    } else if (std.mem.eql(u8, cmd, "files")) {
-        commands_mod.cmdFiles(m);
-    } else if (std.mem.eql(u8, cmd, "file")) {
-        commands_mod.cmdFile(m, arg);
-    } else if (std.mem.eql(u8, cmd, "hunk")) {
-        commands_mod.cmdHunk(m, arg);
-    } else if (std.mem.eql(u8, cmd, "diff")) {
-        commands_mod.cmdDiff(m, arg);
-    } else if (std.mem.eql(u8, cmd, "output")) {
-        commands_mod.cmdOutput(m, arg);
-    } else if (std.mem.eql(u8, cmd, "listening")) {
-        commands_mod.cmdListening(m, arg);
-    } else if (std.mem.eql(u8, cmd, "git")) {
-        commands_mod.cmdGit(m, arg);
-    } else if (std.mem.eql(u8, cmd, "github")) {
-        commands_mod.cmdGithub(m, arg);
-    } else if (std.mem.eql(u8, cmd, "cache")) {
-        commands_mod.cmdCache(m);
-    } else if (std.mem.eql(u8, cmd, "bench")) {
-        commands_mod.cmdBench(m);
-    } else if (std.mem.eql(u8, cmd, "diag")) {
-        commands_mod.cmdDiag(m);
-    } else if (std.mem.eql(u8, cmd, "iter")) {
-        cmdIter(m, rest);
-    } else if (std.mem.eql(u8, cmd, "pipeline")) {
-        const task = std.mem.trim(u8, rest, " \t\r\n");
-        if (task.len == 0) {
-            m.pushInfo("usage: /pipeline <task> — the staged pipeline: evidence → implement → tester → verify → review");
-        } else {
-            startPipeline(m, task) catch |err| {
-                m.pushInfoFmt("Pipeline: {t}", .{err});
-            };
-        }
-    } else if (std.mem.eql(u8, cmd, "code-review")) {
-        const paths = std.mem.trim(u8, rest, " \t\r\n");
-        startCodeReview(m, paths) catch |err| {
-            m.pushInfoFmt("Code-review: {t}", .{err});
-        };
-    } else if (std.mem.eql(u8, cmd, "ask")) {
-        commands_mod.cmdAskMode(m, arg);
-    } else if (std.mem.eql(u8, cmd, "dots")) {
-        commands_mod.cmdDots(m, arg);
-    } else if (std.mem.eql(u8, cmd, "skills")) {
-        commands_mod.cmdSkills(m);
-    } else if (std.mem.eql(u8, cmd, "style")) {
-        commands_mod.cmdStyle(m, arg);
-    } else if (std.mem.eql(u8, cmd, "copy")) {
-        commands_mod.cmdCopy(m, arg);
-    } else if (std.mem.eql(u8, cmd, "btw")) {
-        commands_mod.cmdBtw(m, arg);
-    } else if (std.mem.eql(u8, cmd, "reload-cmds") or std.mem.eql(u8, cmd, "reloadcmds") or std.mem.eql(u8, cmd, "reloadcmd")) {
-        if (m.io_ready) {
-            refreshUserCommandsForce(m.allocator, m.io, m.environ, true);
-            const uc = userCommands();
-            m.pushInfoFmt("reloaded user commands: {d} found (.zode/commands + ~/.config/zode/commands)", .{uc.len});
-        } else {
-            m.pushInfo("cannot reload: io not ready");
-        }
-    } else if (std.mem.eql(u8, cmd, "which-cmd") or std.mem.eql(u8, cmd, "whichcmd")) {
-        if (arg) |a| {
-            var token = std.mem.trim(u8, a, " \t\r\n");
-            // "which-cmd /hola" has to work like "which-cmd hola": the dispatch
-            // token arrives WITHOUT the slash, and a user who just typed the
-            // command's name in full should not get "not found" for it.
-            if (token.len > 0 and token[0] == '/') token = token[1..];
-            // Refresh first: "not found" has to mean "there is no such file",
-            // not "there was no such file at startup". The mtime cache makes
-            // this two stats when nothing moved.
-            refreshUserCommandsModel(m);
-            if (findUserCmd(token)) |idx| {
-                if (userCommandInfo(idx)) |info| {
-                    const origin = if (info.root == 0) ".zode/commands" else "~/.config/zode/commands";
-                    const name = if (info.key.len > 0) info.key[1..] else info.key;
-                    m.pushInfoFmt("{s} -> {s}/{s}.md", .{ info.key, origin, name });
-                    return;
-                }
-            }
-            // The token may name a BUILTIN: saying "not found" about /help
-            // would be a lie, and this command's whole job is to say where a
-            // name comes from.
-            var is_builtin = false;
-            for (commands) |c| {
-                if (c.key.len == token.len + 1 and c.key[0] == '/' and
-                    std.mem.eql(u8, c.key[1..], token))
-                {
-                    is_builtin = true;
-                    break;
-                }
-            }
-            if (is_builtin) {
-                m.pushInfoFmt("/{s} is a builtin, not a file (.zode/commands holds only the user's)", .{token});
-            } else {
-                m.pushInfoFmt("not found: /{s} (no builtin and no file)", .{token});
-            }
-        } else {
-            m.pushInfo("usage: /which-cmd <name>");
-        }
-    } else if (std.mem.eql(u8, cmd, "new-session") or std.mem.eql(u8, cmd, "new")) {
-        newSession(m);
-    } else if (std.mem.eql(u8, cmd, "reset")) {
-        commands_mod.cmdClear(m);
-    } else if (std.mem.eql(u8, cmd, "connect")) {
-        openConnectPalette(m);
-    } else if (std.mem.eql(u8, cmd, "branch")) {
-        branchSession(m, arg);
-    } else if (std.mem.eql(u8, cmd, "resume")) {
-        const resume_arg = std.mem.trim(u8, arg orelse "", " \t");
-        if (resume_arg.len == 0) {
-            commands_mod.cmdSession(m);
-        } else {
-            resumeTerm(m, resume_arg);
-        }
-    } else if (std.mem.eql(u8, cmd, "rename")) {
-        commands_mod.cmdRename(m, arg);
-    } else {
-        // An unknown token is where a USER command lives: refresh first, so a
-        // file created while zode was open runs without a restart.
-        refreshUserCommandsModel(m);
-        if (findUserCmd(cmd)) |idx| {
-            try runUserCommand(m, idx, arg);
-        } else {
-            // `pushInfoFmt` and not `allocPrint … catch "literal"`: on OOM that
-            // pattern hands a .rodata pointer to `pushInfoOwned` and the process
-            // dies on exit with an Invalid free (the documented trap).
-            m.pushInfoFmt("unknown command: {s} (/help)", .{cmd});
-        }
-    }
+    return cmd_dispatch.submit(m, input, commandCtx());
 }
 
 // ── user slash commands (.zode/commands, ~/.config/zode/commands) ────
@@ -5867,157 +5618,23 @@ pub fn drainScheduleNotifications(m: *tui.Model) void {
     }
 }
 
-/// Phase 18: run a git command with fixed argv (safe for a model-supplied
-/// worktree name), returning the foreground result. Caller deinits it.
-fn wtGit(arena: std.mem.Allocator, io: std.Io, argv: []const []const u8) !bg_tool.Foreground {
-    return bg_tool.runForegroundArgv(arena, io, argv, 20, 64 * 1024);
-}
-
-fn wtOk(r: *const bg_tool.Foreground) bool {
-    return r.term != null and r.term.?.exited == 0;
-}
-
-fn wtNotRepo(r: *const bg_tool.Foreground) bool {
-    return std.mem.indexOf(u8, r.stderr, "not a git repository") != null;
-}
-
-/// Phase 18: `worktree` tool — enter/exit/status of an isolated worktree.
-/// NEVER proactive: the tool description says so, and nothing in the harness
-/// calls this except an explicit model tool call in response to a user asking.
-fn worktreeCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, _arena: std.mem.Allocator, budget: *ResultBudget) usize {
-    var astate = std.heap.ArenaAllocator.init(m.allocator);
-    defer astate.deinit();
-    const arena = astate.allocator();
-    _ = _arena;
-
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, call.args_json, .{}) catch {
-        return wtReply(m, s, call, arena, budget, "worktree needs a JSON object with operation=enter|exit|status.", "malformed arguments");
+/// Worktree protocol lives in `agent/tool_worktree.zig`.
+fn worktreeOps() tool_worktree.Ops {
+    return .{
+        .worktree_session = &worktree_session,
+        .project_cwd = struct {
+            fn f() []const u8 { return project_info.cwd(); }
+        }.f,
+        .project_root = struct {
+            fn f() ?[]const u8 { return project_info.root(); }
+        }.f,
+        .switch_context = switchProjectContext,
+        .sync_system_prompt = syncSystemPrompt,
+        .cap_store = capStoreAppendToolResult,
     };
-    if (parsed != .object) return wtReply(m, s, call, arena, budget, "worktree needs a JSON object.", "malformed arguments");
-    const obj = parsed.object;
-    const op_v = obj.get("operation") orelse return wtReply(m, s, call, arena, budget, "worktree needs operation=enter|exit|status.", "missing operation");
-    if (op_v != .string) return wtReply(m, s, call, arena, budget, "operation must be a string.", "bad operation");
-    const io = m.io;
-
-    // No-op with a clear message outside a git repository (status is allowed
-    // so the model can ask where it is even outside a repo).
-    if (!std.mem.eql(u8, op_v.string, "status")) {
-        const root = project_info.root() orelse project_info.cwd();
-        var top = wtGit(arena, io, &.{ "git", "-C", root, "rev-parse", "--show-toplevel" }) catch
-            return wtReply(m, s, call, arena, budget, "not in a git repository — worktree is a no-op here.", "not a repo");
-        defer top.deinit(arena);
-        if (!wtOk(&top) or wtNotRepo(&top)) {
-            return wtReply(m, s, call, arena, budget, "not in a git repository — worktree is a no-op here.", "not a repo");
-        }
-    }
-
-    if (std.mem.eql(u8, op_v.string, "status")) {
-        if (!worktree_session.active) {
-            return wtReply(m, s, call, arena, budget, "no active worktree — you are in the main checkout.", "status");
-        }
-        const text = std.fmt.allocPrint(arena, "active worktree '{s}' at {s} (return to {s})", .{
-            worktree_session.name(), worktree_session.path(), worktree_session.returnCwd(),
-        }) catch "active worktree";
-        return wtReply(m, s, call, arena, budget, text, "status");
-    }
-
-    if (std.mem.eql(u8, op_v.string, "enter")) {
-        if (worktree_session.active) {
-            const text = std.fmt.allocPrint(arena, "already in worktree '{s}'. Exit it first — a second enter is refused.", .{worktree_session.name()}) catch "already in a worktree";
-            return wtReply(m, s, call, arena, budget, text, "refused");
-        }
-        const name_v = obj.get("name") orelse return wtReply(m, s, call, arena, budget, "enter needs a `name` (lowercase letters, digits, - or _).", "missing name");
-        if (name_v != .string or !worktree_mod.validName(name_v.string)) {
-            return wtReply(m, s, call, arena, budget, "invalid worktree name — use lowercase letters, digits, - or _.", "invalid name");
-        }
-        const root = project_info.root() orelse project_info.cwd();
-        var pbuf: [std.fs.max_path_bytes]u8 = undefined;
-        const path = worktree_mod.worktreePath(&pbuf, root, name_v.string) orelse
-            return wtReply(m, s, call, arena, budget, "worktree path is too long.", "path too long");
-        var bbuf: [128]u8 = undefined;
-        const branch = worktree_mod.branchName(&bbuf, name_v.string) orelse unreachable;
-
-        // git worktree add -b <branch> <path> <HEAD>  — fixed argv, model name validated.
-        var add = wtGit(arena, io, &.{ "git", "-C", root, "worktree", "add", "-b", branch, path, "HEAD" }) catch
-            return wtReply(m, s, call, arena, budget, "could not create the worktree (git failed).", "git failed");
-        defer add.deinit(arena);
-        if (!wtOk(&add)) {
-            const text = std.fmt.allocPrint(arena, "git worktree add failed: {s}", .{std.mem.trim(u8, add.stderr, " \t\r\n")}) catch "git worktree add failed";
-            return wtReply(m, s, call, arena, budget, text, "git failed");
-        }
-
-        // Remember where to return, then switch EVERY cwd-derived cache.
-        _ = worktree_session.enter(name_v.string, path, project_info.cwd(), root);
-        switchProjectContext(m.allocator, io, m.environ, path);
-        // Re-compose the system prompt so the new tree's AGENTS.md and location
-        // block are on the wire (replaceSystem invalidates the prefix — correct).
-        syncSystemPrompt(s);
-
-        const text = std.fmt.allocPrint(arena,
-            "entered worktree '{s}' at {s} (branch {s}). Project instructions, skills, agent definitions, permissions, plan and session were switched to this tree. Return with operation=exit.",
-            .{ name_v.string, path, branch },
-        ) catch "entered worktree";
-        return wtReply(m, s, call, arena, budget, text, "entered");
-    }
-
-    if (std.mem.eql(u8, op_v.string, "exit")) {
-        if (!worktree_session.active) {
-            return wtReply(m, s, call, arena, budget, "no active worktree to exit.", "no-op");
-        }
-        const remove = if (obj.get("remove")) |v| (v == .bool and v.bool) else false;
-        const discard = if (obj.get("discard")) |v| (v == .bool and v.bool) else false;
-        const path = worktree_session.path();
-        const return_cwd = worktree_session.returnCwd();
-
-        if (remove) {
-            // Dirty check BEFORE removing. A dirty tree is refused with the
-            // list of changes unless discard:true is explicit.
-            var st = wtGit(arena, io, &.{ "git", "-C", path, "status", "--porcelain=v1" }) catch
-                return wtReply(m, s, call, arena, budget, "could not check the worktree's dirty state.", "git failed");
-            defer st.deinit(arena);
-            const changes = worktree_mod.parseStatus(arena, st.stdout) catch &.{};
-            if (worktree_mod.isDirty(changes) and !discard) {
-                const text = worktree_mod.dirtyRefusal(arena, worktree_session.name(), changes) catch "dirty worktree";
-                return wtReply(m, s, call, arena, budget, text, "refused (dirty)");
-            }
-            const rm_argv: []const []const u8 = if (discard)
-                &.{ "git", "worktree", "remove", "--force", path }
-            else
-                &.{ "git", "worktree", "remove", path };
-            var rm = wtGit(arena, io, rm_argv) catch
-                return wtReply(m, s, call, arena, budget, "could not remove the worktree.", "git failed");
-            defer rm.deinit(arena);
-            if (!wtOk(&rm)) {
-                const text = std.fmt.allocPrint(arena, "git worktree remove failed: {s}", .{std.mem.trim(u8, rm.stderr, " \t\r\n")}) catch "git worktree remove failed";
-                return wtReply(m, s, call, arena, budget, text, "git failed");
-            }
-        }
-
-        // Restore the original tree's context, then forget the worktree.
-        switchProjectContext(m.allocator, io, m.environ, return_cwd);
-        syncSystemPrompt(s);
-        const kept = if (remove) "removed" else "kept on disk";
-        const name_copy = m.allocator.dupe(u8, worktree_session.name()) catch "";
-        const path_copy = m.allocator.dupe(u8, path) catch "";
-        defer {
-            if (name_copy.len > 0) m.allocator.free(name_copy);
-            if (path_copy.len > 0) m.allocator.free(path_copy);
-        }
-        worktree_session.leave();
-        const note = worktree_mod.leftoverNote(arena, name_copy, path_copy) catch "";
-        const text = std.fmt.allocPrint(arena, "exited worktree '{s}' ({s}); back at {s}. {s}", .{
-            name_copy, kept, return_cwd, note,
-        }) catch "exited worktree";
-        return wtReply(m, s, call, arena, budget, text, "exited");
-    }
-
-    return wtReply(m, s, call, arena, budget, "unknown operation — use enter, exit or status.", "bad operation");
 }
-
-fn wtReply(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget, text: []const u8, summary: []const u8) usize {
-    m.pushToolDone("worktree", summary, 0, text, null);
-    capStoreAppendToolResult(m, s, call.id, "worktree", text, arena, budget);
-    return 1;
+fn worktreeCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget) usize {
+    return tool_worktree.worktreeCall(m, s, call, arena, budget, worktreeOps());
 }
 
 /// Phase 23: `config` tool — read/change whitelisted settings.
