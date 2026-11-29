@@ -205,8 +205,10 @@ that file in the same editor.
 ### `/listening`
 
 Show the tasks the agent explicitly decided to wait for (background commands
-and subagents). Each completion injects a `[listening complete]` message that
-tells the model to continue; the footer shows `◉ N waiting` while watches exist.
+and subagents). The `listen` tool accepts `ids`, a single `id`, or `"all": true`
+to watch every live background job; each completion injects a
+`[listening complete]` message that tells the model to continue, and the footer
+shows `◉ N waiting` (with the oldest wait's age) while watches exist.
 
 ### `/output`
 
