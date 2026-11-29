@@ -73,6 +73,7 @@ const configkeys_mod = @import("../lib/configkeys.zig");
 const bash_output_prompt = @import("prompts/bash_output.zig");
 const bash_kill_prompt = @import("prompts/bash_kill.zig");
 const sleep_prompt = @import("prompts/sleep.zig");
+const listen_prompt = @import("prompts/listen.zig");
 const batch_prompt = @import("prompts/batch.zig");
 const mcp_prompt = @import("prompts/mcp.zig");
 const memory_prompt = @import("prompts/memory.zig");
@@ -566,6 +567,15 @@ pub const defs: []const ToolDef = &[_]ToolDef{
         .name = "bash_kill",
         .desc = "Kill a backgrounded command",
         .schema = bash_kill_prompt.json,
+        .read_only = true,
+        .parallel_safe = false,
+        .destructive = false,
+        .max_result_chars = resultcap.default_max_result_chars,
+    },
+    .{
+        .name = "listen",
+        .desc = "Wait for background tasks or subagents and continue when they finish (harness notification)",
+        .schema = listen_prompt.json,
         .read_only = true,
         .parallel_safe = false,
         .destructive = false,

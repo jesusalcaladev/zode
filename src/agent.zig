@@ -3,6 +3,8 @@ const pluginstore_mod = @import("lib/pluginstore.zig");
 const posix = std.posix;
 const sleepz = @import("lib/sleep.zig");
 const duration = @import("lib/duration.zig");
+const listening = @import("lib/listening.zig");
+const common = @import("tools/common.zig");
 const vaxis = @import("vaxis");
 const env_mod = @import("lib/env.zig");
 const builtin = @import("builtin");
@@ -3066,6 +3068,8 @@ pub fn submit(m: *tui.Model, input: []const u8) !void {
         commands_mod.cmdDiff(m, arg);
     } else if (std.mem.eql(u8, cmd, "output")) {
         commands_mod.cmdOutput(m, arg);
+    } else if (std.mem.eql(u8, cmd, "listening")) {
+        commands_mod.cmdListening(m);
     } else if (std.mem.eql(u8, cmd, "git")) {
         commands_mod.cmdGit(m, arg);
     } else if (std.mem.eql(u8, cmd, "github")) {
@@ -4384,7 +4388,13 @@ fn pipelineApplies(m: *tui.Model, user_text: []const u8) bool {
     return loop_runtime.pipelineApplies(envGet(environ_global, "ZODE_PIPELINE"), user_text);
 }
 
-fn pushBgTaskInfo(m: *tui.Model, id: u32, status_word: []const u8) void {
+fn pushBgTaskInfo(m: *tui.Model, id: u32, status_word: []const u8, watched: ?[]const u8) void {
+    if (watched) |label| {
+        var buf: [192]u8 = undefined;
+        const msg = std.mem.print(&buf, "Listening complete: {s} — {s}", .{ label, status_word }) catch "Listening complete";
+        m.pushNotifTone(msg, .ok);
+        return;
+    }
     m.pushInfoFmt("bg task {d} {s}", .{ id, status_word });
 }
 
@@ -4451,14 +4461,26 @@ fn drainBackgroundTaskNotifications(m: *tui.Model) void {
             if (c.description.len > 0) m.allocator.free(@constCast(c.description));
             if (c.report.len > 0) m.allocator.free(@constCast(c.report));
         }
+        const watched = m.listening.take(m.allocator, .subagent, c.id);
+        defer if (watched) |label| m.allocator.free(label);
+        const listen_part = if (watched) |label|
+            std.fmt.allocPrint(arena_state.allocator(), "\n[listening complete] You were waiting for {s} (subagent {d}): continue the task now.", .{ label, c.id }) catch ""
+        else
+            "";
         const msg = std.fmt.allocPrint(
             m.allocator,
-            "[background subagent finished] subagent {d} ({s})\n{s}",
-            .{ c.id, c.description, c.report },
+            "[background subagent finished] subagent {d} ({s})\n{s}{s}",
+            .{ c.id, c.description, c.report, listen_part },
         ) catch continue;
         defer m.allocator.free(msg);
         appendHarnessPrompt(m, msg);
-        m.pushInfoFmt("bg subagent {d} finished", .{c.id});
+        if (watched) |label| {
+            var buf: [192]u8 = undefined;
+            const note = std.mem.print(&buf, "Listening complete: {s} — subagent finished", .{label}) catch "Listening complete";
+            m.pushNotifTone(note, .ok);
+        } else {
+            m.pushInfoFmt("bg subagent {d} finished", .{c.id});
+        }
     }
 }
 
@@ -9704,6 +9726,61 @@ fn withSandboxArg(arena: std.mem.Allocator, args_json: []const u8) []const u8 {
     return tool_exec_perm.withSandboxArg(arena, args_json);
 }
 
+/// The TUI half of the `listen` tool: the Model owns the watch list, so the
+/// registration happens here and not in the stateless dispatcher.
+fn listenCall(m: *tui.Model, args_json: []const u8, arena: std.mem.Allocator) usize {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch {
+        m.pushToolStart("listen", "invalid arguments");
+        m.pushToolDone("listen", "listen needs an id or ids array", 0, "invalid arguments", false);
+        return 1;
+    };
+    if (parsed != .object) {
+        m.pushToolStart("listen", "invalid arguments");
+        m.pushToolDone("listen", "listen needs a JSON object", 0, "invalid arguments", false);
+        return 1;
+    }
+    const obj = parsed.object;
+    const kind: listening.Kind = if (std.mem.eql(u8, common.getStr(obj, "kind") orelse "background", "subagent")) .subagent else .background;
+    var label_buf: [128]u8 = undefined;
+    const label = std.mem.print(&label_buf, "{s}", .{common.getStr(obj, "label") orelse kind.word()}) catch kind.word();
+    var ids_buf: [32]u32 = undefined;
+    var n: usize = 0;
+    if (obj.get("ids")) |v| {
+        if (v == .array) {
+            for (v.array.items) |item| {
+                if (item != .integer or n >= ids_buf.len) continue;
+                const id: u32 = @intCast(@max(0, item.integer));
+                ids_buf[n] = id;
+                n += 1;
+            }
+        }
+    } else if (obj.get("id")) |v| {
+        if (v == .integer) {
+            ids_buf[0] = @intCast(@max(0, v.integer));
+            n = 1;
+        }
+    }
+    if (n == 0) {
+        m.pushToolStart("listen", "no ids");
+        m.pushToolDone("listen", "listen needs at least one task id", 0, "no ids", false);
+        return 1;
+    }
+    for (ids_buf[0..n]) |id| {
+        m.listening.add(m.allocator, kind, id, label, 0) catch {};
+    }
+    var sum_buf: [192]u8 = undefined;
+    const summary = std.mem.print(&sum_buf, "Listening to {d} {s}{s} · {s}", .{
+        n,
+        kind.word(),
+        if (n == 1) "" else "s",
+        label,
+    }) catch "Listening";
+    m.pushToolStart("listen", label);
+    m.pushToolDone("listen", summary, 0, summary, true);
+    m.pushNotification(summary);
+    return 1;
+}
+
 fn execOneCall(
     m: *tui.Model,
     s: *session_mod.Session,
@@ -9870,6 +9947,7 @@ fn execOneCall(
         .hooks_set = &hooks_set,
         .accept_edits = accept_edits,
     };
+    if (std.mem.eql(u8, call.name, "listen")) return listenCall(m, call.args_json, arena);
     return tool_exec.execOneCall(m, s, call, arena, denied, budget, state, ops);
 }
 
@@ -15620,6 +15698,30 @@ test "autoCheckResult: no job, and a job still running, both say nothing" {
     // exists to avoid. The job keeps its slot and the next iteration reads it.
     try std.testing.expect(m.auto_check.collect(&m.bg, std.testing.io) == null);
     try std.testing.expectEqual(@as(u32, 3), m.auto_check.job);
+}
+
+test "listen: the harness tool registers watches from JSON args" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    _ = listenCall(&m, "{\"ids\":[3,4],\"label\":\"the suite\"}", arena_state.allocator());
+    try std.testing.expectEqual(@as(usize, 2), m.listening.count());
+    try std.testing.expectEqualStrings("the suite", m.listening.find(.background, 3).?.labelOf());
+    _ = listenCall(&m, "{\"id\":9,\"kind\":\"subagent\",\"label\":\"reviewer\"}", arena_state.allocator());
+    try std.testing.expectEqual(@as(usize, 3), m.listening.count());
+    try std.testing.expect(m.listening.find(.subagent, 9) != null);
+}
+
+test "listening: the completion toast names the task the agent waited for" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    pushBgTaskInfo(&m, 7, "finished (exit 0)", "the test suite");
+    try std.testing.expect(m.notification_len > 0);
+    try std.testing.expectEqual(tui.Notification.Tone.ok, m.notifications[0].tone);
+    const note = m.notifications[0].slice();
+    try std.testing.expect(std.mem.indexOf(u8, note, "Listening complete") != null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "the test suite") != null);
 }
 
 test "the headless prompt is the SAME prompt as the TUI's, routing included" {

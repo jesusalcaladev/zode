@@ -29,7 +29,7 @@ pub fn drainBackgroundTaskNotifications(
     m: *Model,
     arena: std.mem.Allocator,
     appendHarnessPrompt: *const fn (*Model, []const u8) void,
-    pushInfo: *const fn (*Model, u32, []const u8) void, // (m, id, status_word)
+    pushInfo: *const fn (*Model, u32, []const u8, ?[]const u8) void, // (m, id, status_word, watched label)
 ) void {
     const done = m.bg.drainCompletions(arena);
     for (done) |c| {
@@ -47,13 +47,19 @@ pub fn drainBackgroundTaskNotifications(
                 std.fmt.allocPrint(arena, " Use `bash_output` with id {d} to read output.", .{c.id}) catch ""
         else
             std.fmt.allocPrint(arena, " Use `bash_output` with id {d} to read output.", .{c.id}) catch "";
+        const watched = m.listening.take(m.allocator, .background, c.id);
+        defer if (watched) |label| m.allocator.free(label);
+        const listen_part = if (watched) |label|
+            std.fmt.allocPrint(arena, " [listening complete] You were waiting for {s} ({s}): continue the task now.", .{ label, c.command }) catch ""
+        else
+            "";
         const msg = std.fmt.allocPrint(
             m.allocator,
-            "[background task finished] job {d} ({s}) {s}{s}.{s}",
-            .{ c.id, c.command, status, exit_part, path_part },
+            "[background task finished] job {d} ({s}) {s}{s}.{s}{s}",
+            .{ c.id, c.command, status, exit_part, path_part, listen_part },
         ) catch continue;
         defer m.allocator.free(msg);
         appendHarnessPrompt(m, msg);
-        pushInfo(m, c.id, if (c.state == .killed) "killed" else "finished");
+        pushInfo(m, c.id, if (c.state == .killed) "killed" else "finished", watched);
     }
 }

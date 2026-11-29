@@ -71,6 +71,7 @@ Do not edit by hand — the table there is the one the TUI uses.
 | `/file` | changed file intelligence: /file \| list\|board \| next\|prev \| copy\|open \| show | `list\|board\|next\|prev\|copy\|open\|show` |
 | `/diff` | uncommitted changes, timeline diff nav, or modal viewer for changed files (/diff view) | — |
 | `/output` | transcript output: compact \| clean \| verbose (no arg: report the current mode) | `compact\|clean\|verbose` |
+| `/listening` | show the background tasks and subagents the agent is waiting for | — |
 | `/git` | read-only Git overview (branch, status, recent commits) | — |
 | `/github` | GitHub integration status: repo/auth context and native `github` tool ops | — |
 | `/hunk` | navigate hunks in the last diff: /hunk next\|prev (also alt+] / alt+[) | `next\|prev` |

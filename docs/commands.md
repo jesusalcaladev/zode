@@ -202,6 +202,12 @@ external `$EDITOR` is spawned and the terminal is never suspended.
 Clicking a file path printed in the transcript (including a file card) opens
 that file in the same editor.
 
+### `/listening`
+
+Show the tasks the agent explicitly decided to wait for (background commands
+and subagents). Each completion injects a `[listening complete]` message that
+tells the model to continue; the footer shows `◉ N waiting` while watches exist.
+
 ### `/output`
 
 Set the transcript presentation without leaving the keyboard: `/output compact`,

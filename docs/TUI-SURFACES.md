@@ -22,6 +22,7 @@ visible instead of assumed.
 | Search | transcript `search_matches`, editor `file_ed_search_hits` | `search:` family, `file editor: Ctrl+F…`, `Ctrl+I…` | `scroll`, `find` | done |
 | Notifications / toasts | `Notification.tone`, bounded queue | `toast:`, `chrome:`, `notification` tests | visible in `compact`, `errors` | done |
 | Shell (`!cmd`) | `ShellOut`, session writer | `shell output: a !cmd…` | covered by `compact` timeline | done |
+| Listening (bg tasks / subagents) | `listening.Registry` on `Model` | `listening:` pure tests, `listen:` harness tool, `/listening`, footer chip | `listening` | done |
 | Footer / mascot | `Activity`, animator | `footer:`, mascot family | all scenes | done |
 
 ## Validation commands

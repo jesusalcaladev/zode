@@ -2770,6 +2770,19 @@ pub fn cmdGit(m: *tui.Model, arg: ?[]const u8) void {
     m.pushInfoOwned(owned);
 }
 
+/// `/listening`: the tasks the agent explicitly decided to wait for.
+pub fn cmdListening(m: *tui.Model) void {
+    const n = m.listening.count();
+    if (n == 0) {
+        m.pushInfo("listening: no tasks watched");
+        return;
+    }
+    m.pushInfo("listening: waiting for these tasks");
+    for (m.listening.items.items) |*w| {
+        m.pushInfoFmt("  ◉ {s} {d} · {s}", .{ w.kind.word(), w.id, w.labelOf() });
+    }
+}
+
 /// `/output [compact|clean|verbose]`: the scriptable form of Ctrl+Y.
 pub fn cmdOutput(m: *tui.Model, arg: ?[]const u8) void {
     const a = std.mem.trim(u8, arg orelse "", " \t\r\n");
@@ -2987,6 +3000,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/file", .desc = "changed file intelligence: /file | list|show | next|prev | copy|open", .key_hint = "list|next|prev|copy|open" },
     .{ .key = "/diff", .desc = "uncommitted changes, timeline diff nav, or modal viewer for changed files (/diff view)" },
     .{ .key = "/output", .desc = "transcript output: compact | clean | verbose (no arg: report the current mode)" },
+    .{ .key = "/listening", .desc = "show the background tasks and subagents the agent is waiting for" },
     .{ .key = "/git", .desc = "read-only Git overview (branch, status, recent commits)", .palette_visible = true },
     .{ .key = "/github", .desc = "GitHub integration status: repo/auth context and native `github` tool ops", .palette_visible = true },
     .{ .key = "/hunk", .desc = "navigate hunks in the last diff: /hunk next|prev (also alt+] / alt+[)", .key_hint = "next|prev" },

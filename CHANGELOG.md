@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - literal in-file search with highlights and n/N navigation (tui) [`d4ba0f15`](https://github.com/jesusalcaladev/zode/commit/d4ba0f15)
 - case-insensitive in-file search with Ctrl+I (tui) [`b27651b1`](https://github.com/jesusalcaladev/zode/commit/b27651b1)
 - stage a file mention from the board with Ctrl+Enter (tui) [`21fdd446`](https://github.com/jesusalcaladev/zode/commit/21fdd446)
+- listening tool for background tasks and subagents (tui) [`e2f1af6e`](https://github.com/jesusalcaladev/zode/commit/e2f1af6e)
 
 ### Bug Fixes
 
@@ -40,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 
 - audit every TUI surface and fix the ask scene sample (tui) [`2b77d244`](https://github.com/jesusalcaladev/zode/commit/2b77d244)
-- record editor search in the surface checklist (tui) [`de1c892c`](https://github.com/jesusalcaladev/zode/commit/de1c892c)
+- record editor search in the surface checklist (tui) [`ff55053a`](https://github.com/jesusalcaladev/zode/commit/ff55053a)
 
 ### Tests
 

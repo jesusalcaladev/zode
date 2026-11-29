@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · compact · listening · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -89,6 +89,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "reasoning", .fill = sceneReasoning },
         .{ .name = "tools", .fill = sceneTools },
         .{ .name = "compact", .fill = sceneCompact },
+        .{ .name = "listening", .fill = sceneListening },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -392,6 +393,23 @@ fn sceneCompact(m: *tui.Model) void {
     m.pushKindEx(.diff, "@@ -1 +1 @@\n-old\n+new", true);
     m.streamStart();
     m.streamDelta("All 2244 tests pass. The only change is the range mention in `mentions.zig`.\n");
+    m.streamEnd();
+}
+
+/// A task the agent decided to wait for: the footer says how many watches are
+/// armed, and the completion toast will name the one that just finished.
+fn sceneListening(m: *tui.Model) void {
+    m.quiet_output = true;
+    m.tool_lines_visible = true;
+    m.pushHeader(.idle);
+    m.pushKind(.user, "run the tests and keep going when they finish");
+    m.pushToolStart("Bash", "zig build test");
+    m.pushToolDone("Bash", "exit 0 · 2244 tests", 12400, "still running", true);
+    m.listening.add(m.allocator, .background, 7, "full test suite", 0) catch {};
+    m.pushToolStart("listen", "id 7");
+    m.pushToolDone("listen", "Listening to 1 task · full test suite", 0, "watching", true);
+    m.streamStart();
+    m.streamDelta("I will keep reviewing the diff while the suite runs.\n");
     m.streamEnd();
 }
 

@@ -2031,6 +2031,24 @@ test "file editor: Ctrl+G 2-3 selects a range and Ctrl+Enter stages it in the pr
     try std.testing.expect(std.mem.indexOf(u8, m.ed.text(), "Review ") != null);
 }
 
+test "file editor: Enter carries the current line indentation" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const path = "/tmp/zode-editor-indent.txt";
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "    alpha\n" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    m.file_ed.setCursor(9);
+    _ = m.fileEditorHandleKey(.{ .codepoint = vaxis.Key.enter });
+    try std.testing.expectEqualStrings("    alpha\n    \n", m.file_ed.text());
+}
+
 test "file editor: Ctrl+F finds every hit and n/N walks the same offsets" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -3563,6 +3581,19 @@ test "search: an invalid regex says so instead of silently finding nothing" {
         }
     }
     try std.testing.expect(found);
+}
+
+test "/listening reports the watched tasks with real ids" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    commands_mod.cmdListening(&m);
+    try std.testing.expectEqual(@as(usize, 1), m.paras.items.len + m.pending.items.len);
+    try m.listening.add(m.allocator, .background, 7, "the suite", 0);
+    commands_mod.cmdListening(&m);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const s = try drawTest(&m, arena_state.allocator(), 100, 20);
+    try std.testing.expect(findRow(s, "task 7 · the suite") != null);
 }
 
 test "/output sets and reports the transcript mode" {
@@ -8479,6 +8510,18 @@ test "compact output: the tool timeline stays visible, heavy output stays folded
     try std.testing.expect(findRow(s, "all green") != null);
     // The diff is real structured state, just not part of the default view.
     try std.testing.expect(findRow(s, "-old") == null);
+}
+
+test "footer shows how many tasks the agent is listening to" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    try m.listening.add(m.allocator, .background, 4, "the suite", 0);
+    const s = try drawTest(&m, arena_state.allocator(), 110, 30);
+    var buf: [256]u8 = undefined;
+    const foot = rowText(s, s.size.height - 1, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, foot, "waiting") != null);
 }
 
 test "footer shows the active output mode as a small chip" {

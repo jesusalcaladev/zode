@@ -33,6 +33,7 @@ const todo_tool = @import("todo.zig");
 const goal_tool = @import("goal.zig");
 const tasks_tool = @import("tasks.zig");
 const sleep_tool = @import("sleep.zig");
+const listen_tool = @import("listen.zig");
 const batch_tool = @import("batch.zig");
 const lsp_tool = @import("lsp.zig");
 const mcp_tool = @import("mcp.zig");
@@ -346,6 +347,8 @@ pub fn executeTeam(
         return bg_tool.toolBashOutput(io, obj, arena, bg);
     } else if (std.mem.eql(u8, name, "bash_kill")) {
         return bg_tool.toolBashKill(obj, arena, bg, io);
+    } else if (std.mem.eql(u8, name, "listen")) {
+        return listen_tool.toolListen(obj, arena);
     } else if (std.mem.eql(u8, name, "sleep")) {
         return sleep_tool.toolSleep(io, obj, arena);
     } else if (std.mem.eql(u8, name, "batch")) {

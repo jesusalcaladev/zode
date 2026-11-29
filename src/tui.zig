@@ -23,6 +23,7 @@ const ed = @import("lib/editor.zig");
 const hl = @import("lib/highlight.zig");
 const filerange = @import("lib/filerange.zig");
 const fileview = @import("lib/fileview.zig");
+const listening = @import("lib/listening.zig");
 const textcap = @import("lib/textcap.zig");
 const duration = @import("lib/duration.zig");
 const prompthistory = @import("lib/prompthistory.zig");
@@ -77,7 +78,7 @@ pub const StatusKind = enum {
 
 /// 33.9: transient notifications channel (absolutely positioned, no layout shift).
 pub const Notification = struct {
-    pub const Tone = enum { info, warn, err };
+    pub const Tone = enum { info, ok, warn, err };
 
     text: [160]u8 = undefined,
     len: usize = 0,
@@ -1563,6 +1564,10 @@ pub const Model = struct {
     file_board_active: bool = false,
     file_board_sel: usize = 0,
 
+    /// Tasks the agent explicitly decided to wait for. Presentation-only:
+    /// completion still comes from bgproc / the task store.
+    listening: listening.Registry = .{},
+
     /// User keybindings (Phase 13.3), owned by the config arena. Resolved
     /// before the composer sees a key, so a binding can call any slash command.
     keybindings: []const keybinds.Binding = &.{},
@@ -2824,6 +2829,7 @@ pub const Model = struct {
         if (self.file_ed_baseline) |b| self.allocator.free(b);
         if (self.file_ed_marks.len > 0) self.allocator.free(self.file_ed_marks);
         self.file_ed_search_hits.deinit(self.allocator);
+        self.listening.deinit(self.allocator);
         for (self.link_uris.items) |u| self.allocator.free(u);
         self.link_uris.deinit(self.allocator);
         self.link_map.deinit(self.allocator);
@@ -3987,7 +3993,21 @@ pub const Model = struct {
         if (!ctrl and !alt and key.codepoint > 0) {
             if (key.matches(vaxis.Key.enter, .{})) {
                 if (self.file_ed_visual) self.fileEditorDeleteSelection();
+                // Carry the current line's leading whitespace into the new
+                // line. Tabs and spaces are copied verbatim: no invented
+                // indentation width, no configuration to teach the user.
+                const text = self.file_ed.text();
+                const line_no = fileview.lineOfOffset(text, self.file_ed.cursor);
+                const line = filerange.lineAt(text, line_no);
+                var indent_len: usize = 0;
+                while (indent_len < line.len and (line[indent_len] == ' ' or line[indent_len] == '\t')) indent_len += 1;
+                // Copy BEFORE insert: the editor may reallocate its buffer and
+                // `line` would then point into freed memory.
+                var indent_buf: [64]u8 = undefined;
+                const n = @min(indent_len, indent_buf.len);
+                @memcpy(indent_buf[0..n], line[0..n]);
                 self.file_ed.insert("\n") catch {};
+                if (n > 0) self.file_ed.insert(indent_buf[0..n]) catch {};
             } else {
                 if (self.file_ed_visual) self.fileEditorDeleteSelection();
                 var buf: [4]u8 = undefined;
@@ -10705,11 +10725,13 @@ pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const
     // through putClipped. No severity is sniffed out of the rendered string.
     const glyph: []const u8 = switch (tone) {
         .info => "·",
+        .ok => "✓",
         .warn => "!",
         .err => "✗",
     };
     const glyph_style: vaxis.Style = switch (tone) {
         .info => theme.hint,
+        .ok => theme.ok,
         .warn => theme.warn,
         .err => theme.err,
     };
@@ -12941,6 +12963,16 @@ pub fn drawStateFooter(
     // Presentation mode is a fact about what the user is seeing: a tiny chip
     // at the TAIL of the right group, so it is the first thing dropped on a
     // narrow row — the model and the context gauge keep their space.
+    const listening_count = self.listening.count();
+    if (listening_count > 0 and rn + 2 < right.len) {
+        right[rn] = .{ .text = " · ", .style = theme.line };
+        rn += 1;
+        var lb: [48]u8 = undefined;
+        const lt = std.mem.print(&lb, "◉ {d} waiting", .{listening_count}) catch "◉";
+        const owned = arena.dupe(u8, lt) catch "";
+        right[rn] = .{ .text = owned, .style = theme.brand };
+        rn += 1;
+    }
     const mode_label: []const u8 = switch (self.outputMode()) {
         .compact => "cmp",
         .clean => "clean",
