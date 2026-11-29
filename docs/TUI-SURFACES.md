@@ -14,12 +14,12 @@ visible instead of assumed.
 | Reasoning | `reasoning_expanded`, atomic char count | `reasoning:` family | `reasoning` | done |
 | Diffs (timeline + preview) | `pushDiffLang`, fold state | `diff:`, `file diff:`, `diff viewer:` family | `diff`, `bigwrite` | done |
 | File cards | `file_intel`, `FileIntelEntry` | `file diff: emits a compact file change card…`, `file board:` family | `board`, `review` | done |
-| File editor / board | `file_ed_*`, `file_board_*` | `file editor:` + `file board:` family | `review`, `board` | done |
+| File editor / board | `file_ed_*`, `file_board_*` | `file editor:` + `file board:` family, incl. hit-offsets and painted highlight | `review`, `find`, `board` | done |
 | Ask / question dialog | ask state, options | `ask:` family in `tui_tests.zig` | `ask` | done (English sample text, no duplicate option) |
 | Permission dialog | runtime verdict + rule | `permissions:` family | `perm` (sets `perm_active`, shows rule + 4 options) | done |
 | Palette / pickers | `Palette`, `PickerItem` | palette and picker tests in `src/palette.zig` | `palette`, `models`, `Session`, `Providers`, `Connect`, `Suggested`, `Model` | done |
 | Settings | `configmenu` sections | `settings: the screen shows sections…` | `config`, `config-style`, `config-agents` | done |
-| Search | `search_matches`, regex flag | `search:` family | `scroll` | done |
+| Search | transcript `search_matches`, editor `file_ed_search_hits` | `search:` family, `file editor: Ctrl+F…`, `Ctrl+I…` | `scroll`, `find` | done |
 | Notifications / toasts | `Notification.tone`, bounded queue | `toast:`, `chrome:`, `notification` tests | visible in `compact`, `errors` | done |
 | Shell (`!cmd`) | `ShellOut`, session writer | `shell output: a !cmd…` | covered by `compact` timeline | done |
 | Footer / mascot | `Activity`, animator | `footer:`, mascot family | all scenes | done |

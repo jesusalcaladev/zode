@@ -40,11 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 
 - audit every TUI surface and fix the ask scene sample (tui) [`2b77d244`](https://github.com/jesusalcaladev/zode/commit/2b77d244)
+- record editor search in the surface checklist (tui) [`de1c892c`](https://github.com/jesusalcaladev/zode/commit/de1c892c)
 
 ### Tests
 
 - add a design scene for in-file search (ui) [`a9409c94`](https://github.com/jesusalcaladev/zode/commit/a9409c94)
-- assert search highlights change the painted cell background (tui) [`b828f385`](https://github.com/jesusalcaladev/zode/commit/b828f385)
+- assert search highlights change the painted cell background (tui) [`36410513`](https://github.com/jesusalcaladev/zode/commit/36410513)
 
 ## [0.3.0-beta.3] - 2026-11-27
 
