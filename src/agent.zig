@@ -9760,8 +9760,12 @@ fn listenCall(m: *tui.Model, args_json: []const u8, arena: std.mem.Allocator) us
         m.pushToolDone("listen", "listen needs at least one task id", 0, "no ids", false);
         return 1;
     }
+    const started_ms: u64 = if (m.io_ready)
+        @intCast(@divTrunc(std.Io.Timestamp.now(io_global, .real).nanoseconds, std.time.ns_per_ms))
+    else
+        0;
     for (ids_buf[0..n]) |id| {
-        m.listening.add(m.allocator, kind, id, label, 0) catch {};
+        m.listening.add(m.allocator, kind, id, label, started_ms) catch {};
         // If the completion was drained BEFORE the model decided to listen,
         // no future drain can resolve this watch. Answer now instead of
         // leaving a listener that never fires.

@@ -13033,7 +13033,17 @@ pub fn drawStateFooter(
         right[rn] = .{ .text = " · ", .style = theme.line };
         rn += 1;
         var lb: [48]u8 = undefined;
-        const lt = std.mem.print(&lb, "◉ {d} waiting", .{listening_count}) catch "◉";
+        var oldest_ms: u64 = 0;
+        for (self.listening.items.items) |w| {
+            if (w.started_ms > 0) oldest_ms = @max(oldest_ms, now_ms -| w.started_ms);
+        }
+        var age_buf: [40]u8 = undefined;
+        var dur_buf: [24]u8 = undefined;
+        const age: []const u8 = if (oldest_ms > 0)
+            std.mem.print(&age_buf, " {s}", .{duration.format(&dur_buf, oldest_ms)}) catch ""
+        else
+            "";
+        const lt = std.mem.print(&lb, "◉ {d} waiting{s}", .{ listening_count, age }) catch "◉";
         const owned = arena.dupe(u8, lt) catch "";
         right[rn] = .{ .text = owned, .style = theme.brand };
         rn += 1;
