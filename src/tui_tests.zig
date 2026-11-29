@@ -3597,6 +3597,15 @@ test "Ctrl+K opens the listening view" {
     try std.testing.expect(m.listening_active);
 }
 
+test "/listening clear drops stale watches without touching tasks" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    try m.listening.add(m.allocator, .background, 1, "stale", 0);
+    commands_mod.cmdListening(&m, "clear");
+    try std.testing.expectEqual(@as(usize, 0), m.listening.count());
+    try std.testing.expectEqual(@as(usize, 0), m.bg.liveCount());
+}
+
 test "/listening view shows a full-surface listening panel" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
