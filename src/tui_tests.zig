@@ -320,6 +320,33 @@ test "toggleLastTool with no previous tool does nothing" {
     try std.testing.expect(!m.toggleLastTool());
 }
 
+test "vim composer: dd yanks the line and p pastes it back" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    m.vim_mode = true;
+    m.vim_normal = true;
+    try m.ed.load("one\ntwo\nthree");
+    m.ed.setCursor(5); // in "two" (offset 4 = 't', 5 = 'w')
+
+    // dd
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'd', .text = "d" } });
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'd', .text = "d" } });
+    try std.testing.expectEqualStrings("one\nthree", m.ed.text());
+    try std.testing.expectEqualStrings("two\n", m.vim_register[0..m.vim_register_len]);
+
+    // p pastes the yanked line back
+    m.ed.moveToEnd();
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'p', .text = "p" } });
+    try std.testing.expect(std.mem.indexOf(u8, m.ed.text(), "two") != null);
+}
+
 test "composer: whole-line shortcuts work through the real key handler" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

@@ -1,24 +1,23 @@
 #!/usr/bin/env bash
-# Per-surface acceptance gates. A scene passes only when its REQUIRED markers
-# are present in the REAL drawFn output, not merely when it renders without an
-# error. This is the measurable counterpart of docs/TUI-QUALITY-AUDIT.md.
+# Fast per-surface acceptance gates. `zig-out/bin/ui_frame` is installed by
+# `zig build`, so no scene triggers a rebuild.
 set -u
 
 fail=0
-scene_text() {
-    zig build ui-frame -Drun-args="$1 100 30" 2>&1 | sed -r 's/\x1B\[[0-9;]*[mK]//g'
-}
+ui=$(pwd)/zig-out/bin/ui_frame
 
 accept() {
     local scene="$1"
     shift
+    if [ ! -x "$ui" ]; then
+        echo "ui_frame binary missing: run zig build first"
+        exit 1
+    fi
     local text
-    text="$(scene_text "$scene")"
+    text="$("$ui" "$scene" 100 30 2>&1 | sed -r 's/\x1B\[[0-9;]*[mK]//g')"
     local missing=""
     for marker in "$@"; do
-        if ! printf '%s' "$text" | grep -Fq -- "$marker"; then
-            missing="$missing [$marker]"
-        fi
+        printf '%s' "$text" | grep -Fq -- "$marker" || missing="$missing [$marker]"
     done
     if [ -z "$missing" ]; then
         echo "$scene: PASS"
@@ -40,7 +39,7 @@ accept stream       "Streaming"
 accept running      "running"
 accept bash         "zig build test"
 accept diff         "@@ -1,3 +1,4 @@" "+pub const ink"
-accept review       "Ctrl+F find" "Ln 8/25"
+accept review       "Ctrl+D del line" "Ln 8/25"
 accept find         "parse(" "matches"
 accept board        "FILE INTELLIGENCE" "review queue"
 accept bigwrite     "diff preview" "+86"

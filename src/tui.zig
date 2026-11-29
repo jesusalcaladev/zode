@@ -10098,6 +10098,22 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
         return true;
     }
 
+    // Pending 'y' (yy): yank the whole line INCLUDING its newline, so `p`
+    // pastes a real new line rather than gluing text to the current one.
+    if (self.vim_pending == 'y') {
+        vimReset(self);
+        if (c != 'y') return false;
+        const s = self.ed.text();
+        var ls = self.ed.cursor;
+        while (ls > 0 and s[ls - 1] != '\n') ls -= 1;
+        var le = ls;
+        while (le < s.len and s[le] != '\n') le += 1;
+        if (le < s.len) le += 1;
+        vimYankRange(self, ls, le);
+        self.vim_dot = 'y';
+        self.vim_dot_count = 1;
+        return true;
+    }
     // Pending 'g' (gg)
     if (self.vim_pending == 'g') {
         vimReset(self);
@@ -10119,6 +10135,9 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
             var le = self.ed.cursor;
             while (le < s.len and s[le] != '\n') le += 1;
             if (le < s.len and s[le] == '\n') le += 1; // include newline
+            vimYankRange(self, ls, le);
+            self.vim_dot = 'd';
+            self.vim_dot_count = 1;
             if (le > ls) self.ed.deleteRange(ls, le) catch {};
             syncAutocomplete(self);
             ctx.redraw = true;
@@ -10178,6 +10197,11 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
             ctx.redraw = true;
             return true;
         },
+        'y' => {
+            self.vim_pending = 'y';
+            ctx.redraw = true;
+            return true;
+        },
         'x' => {
             var i: usize = 0;
             while (i < count) : (i += 1) {
@@ -10234,6 +10258,9 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
             } else if (dot == 'p' and self.vim_register_len > 0) {
                 vimRepeatMotion(self, 'l', 1);
                 self.ed.insert(self.vim_register[0..self.vim_register_len]) catch {};
+            } else if (dot == 'd') {
+                var i: usize = 0;
+                while (i < n) : (i += 1) self.ed.deleteLine();
             }
             self.vim_count = 0;
             syncAutocomplete(self);
@@ -10259,7 +10286,7 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
                 return true;
             }
         },
-        'y', 'c' => {
+        'c' => {
             if (self.message_target_para) |_| {
                 if (self.targetedMessageText()) |text| {
                     commands.copyTargetedText(self, text);

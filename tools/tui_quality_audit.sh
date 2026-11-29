@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reproducible TUI quality gate. Prints PASS/FAIL per check; never claims a
-# quality level that is not backed by a command.
+# Fast reproducible TUI quality gate. Compiles once, then uses the installed
+# ui_frame binary for every scene instead of rebuilding 27 times.
 set -u
 
 fail=0
@@ -21,16 +21,24 @@ check "zig build test" zig build test
 check "zig build memaudit" zig build memaudit
 check "tools/pty_smoke.py" python3 tools/pty_smoke.py
 
+ui=$(pwd)/zig-out/bin/ui_frame
 scenes="welcome turn reasoning tools compact listening watch errors batch stream running bash diff review find board bigwrite ask perm palette models config config-style config-agents plan long scroll"
 scene_fail=0
-for scene in $scenes; do
-    if ! zig build ui-frame -Drun-args="$scene 100 30" >/tmp/zode-audit-last.log 2>&1; then
-        echo "scene $scene: FAIL"
-        scene_fail=1
-    fi
-done
+count=0
+if [ -x "$ui" ]; then
+    for scene in $scenes; do
+        count=$((count + 1))
+        if ! "$ui" "$scene" 100 30 >/tmp/zode-audit-last.log 2>&1; then
+            echo "scene $scene: FAIL"
+            scene_fail=1
+        fi
+    done
+else
+    echo "ui_frame binary missing"
+    scene_fail=1
+fi
 if [ "$scene_fail" -eq 0 ]; then
-    echo "ui-frame scenes ($(echo $scenes | wc -w)): PASS"
+    echo "ui-frame scenes ($count): PASS"
 else
     fail=1
 fi

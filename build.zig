@@ -358,6 +358,9 @@ pub fn build(b: *std.Build) void {
     // worse than no harness: the design check silently stops existing.
     ui_frame_mod.addImport("build_options", build_options_mod);
     const ui_frame = b.addExecutable(.{ .name = "ui_frame", .root_module = ui_frame_mod });
+    // Install it once with `zig build` so the quality gates can run all scenes
+    // by invoking the binary directly. Rebuilding 27 times took minutes.
+    b.installArtifact(ui_frame);
     const ui_frame_run = b.addRunArtifact(ui_frame);
     ui_frame_run.addArgs(run_args);
     const ui_frame_step = b.step("ui-frame", "Render scripted TUI scenes as ANSI text (design review)");

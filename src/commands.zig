@@ -2934,6 +2934,7 @@ pub const shortcuts = [_]struct { key: []const u8, desc: []const u8 }{
     .{ .key = "ctrl+k", .desc = "listening panel (tasks the agent is waiting for)" },
     .{ .key = "ctrl+d", .desc = "delete the current input line (Ctrl+Shift+D duplicates it)" },
     .{ .key = "alt+↑ / alt+↓", .desc = "move the current input line up / down" },
+    .{ .key = "dd / yy / p", .desc = "vim normal mode: delete / yank / paste a line" },
     .{ .key = "ctrl+v", .desc = "attach the clipboard image to your next message" },
     .{ .key = "ctrl+s", .desc = "stash the draft (text + images); press again on an empty input to restore" },
     .{ .key = "ctrl+c", .desc = "clear the draft; press again on empty input to quit (Esc interrupts the turn)" },
