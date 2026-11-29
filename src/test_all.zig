@@ -37,6 +37,7 @@ pub const json_string = @import("agent/json_string.zig");
 pub const text_excerpt = @import("agent/text_excerpt.zig");
 pub const auth_crypto = @import("agent/auth_crypto.zig");
 pub const last_model = @import("agent/last_model.zig");
+pub const session_titles = @import("agent/session_titles.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");

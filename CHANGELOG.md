@@ -59,7 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Refactors
 
-- split 15 focused modules out of agent.zig (agent) [`53d1de80`](https://github.com/jesusalcaladev/zode/commit/53d1de80)
+- split 15 focused modules out of agent.zig (agent) [`70df35aa`](https://github.com/jesusalcaladev/zode/commit/70df35aa)
+- extract session title generation (agent) [`a4fc93d9`](https://github.com/jesusalcaladev/zode/commit/a4fc93d9)
 
 ### Performance
 
