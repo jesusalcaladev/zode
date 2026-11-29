@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - /listening clear for stale watches (tui) [`f2d15601`](https://github.com/jesusalcaladev/zode/commit/f2d15601)
 - show the oldest listening age in the footer chip (tui) [`fd25bda5`](https://github.com/jesusalcaladev/zode/commit/fd25bda5)
 - listen to all live background jobs with one call (tui) [`3949e34b`](https://github.com/jesusalcaladev/zode/commit/3949e34b)
+- bare short diffs and measurable diff presentation checks (tui) [`48e4d634`](https://github.com/jesusalcaladev/zode/commit/48e4d634)
 
 ### Bug Fixes
 
@@ -51,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - document listen all and the age chip (tui) [`3246e4ec`](https://github.com/jesusalcaladev/zode/commit/3246e4ec)
 - per-feature quality audit and fix listening age without clock (tui) [`203205e9`](https://github.com/jesusalcaladev/zode/commit/203205e9)
 - audit all 17 TUI surfaces against Claude Code equivalents (tui) [`36b7f488`](https://github.com/jesusalcaladev/zode/commit/36b7f488)
-- add side-by-side Claude Code reference comparison (tui) [`a1543a9a`](https://github.com/jesusalcaladev/zode/commit/a1543a9a)
+- add side-by-side Claude Code reference comparison (tui) [`4061376c`](https://github.com/jesusalcaladev/zode/commit/4061376c)
 
 ### Tests
 

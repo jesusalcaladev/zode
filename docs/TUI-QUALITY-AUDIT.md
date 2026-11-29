@@ -201,7 +201,7 @@ layout and information density, not about byte-identical glyphs.
 | Tool call | `● Read(theme.zig)` + `⎿ Read 60 lines` | `● Read(src/lib/theme.zig)` + `│ Read 60 lines · 3ms · ^R` | none: adjacent pair, richer real timing; glyph is a rail, not an elbow, by deliberate design |
 | Failure | `⏺ Bash(...) ⎿ Error: exit 1` | `│ ✗ exit 1 · stderr 1 line · 840ms · ^R` + red harness error | none: failure is a distinct rail, stays visible in clean mode |
 | Parallel wave | several `●` calls with per-call results | `● 3 tools in parallel` then each pair | none: group header plus exact pairing |
-| Diff | `@@ -1 +1 @@` with `+`/`-` colors | boxed diff, gutter, word colors, `+86 −86 · 1 hunk` | cosmetic: box instead of bare diff; keeps hunk count and preview |
+| Diff | `@@ -1 +1 @@` with `+`/`-` colors | short diff: bare `@@ -1,3 +1,4 @@` + numbered `+/-` lines; long diff: framed preview with `+86 −86 · 1 hunk` | closed: `diff presentation: short diffs…` asserts bare/no box, framed preview for long diffs |
 | Changed files | `M src/a.ts`, `?? src/b.ts` at turn end | cards with op, chip, path, `+A −R`, bar, click | none: superset with real stats and navigation |
 | Question | numbered options + free text | `▸ 1 …`, `4 Type your own answer…`, `Waiting 0s` | none |
 | Permission | centered approval with choices | `⚠ Permission required`, rule, `Y/A/N/ESC` | none: rule is shown, not guessed |

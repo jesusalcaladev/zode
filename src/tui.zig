@@ -1155,6 +1155,7 @@ fn buildDiffBlockLines(
     width: u16,
     nerd_icons: bool,
     query: ?[]const u8,
+    bare: bool,
 ) ![]const PLine {
     // ── first pass: build every line's cells and find the max width ─────────
     var raw_lines: std.ArrayList([]const CellRun) = .empty;
@@ -1186,11 +1187,27 @@ fn buildDiffBlockLines(
         if (ln_w > max_w) max_w = ln_w;
     }
 
+    var lines: std.ArrayList(PLine) = .empty;
+    if (bare) {
+        // Short diffs read like Claude Code's output: bare coloured lines, no
+        // box or chip. Long diffs keep the framed preview with its hunk count.
+        for (raw_lines.items) |src| {
+            var out: std.ArrayList(CellRun) = .empty;
+            var used: u16 = 0;
+            for (src) |c| {
+                if (used + c.w > width) break;
+                try out.append(pa, c);
+                used += c.w;
+            }
+            try lines.append(pa, .{ .cells = out.items, .w = used });
+        }
+        return lines.items;
+    }
+
     const inner_w: u16 = @intCast(@min(max_w, std.math.maxInt(u16)));
     const box_w: u16 = @min(inner_w + 4, width);
     const text_w: u16 = box_w -| 4;
 
-    var lines: std.ArrayList(PLine) = .empty;
 
     // ── top border ──────────────────────────────────────────────────────────
     {
@@ -1366,7 +1383,8 @@ fn buildLinesBase(
             // bottom borders, optional language chip, `│ … │` padding. The
             // diff's own per-line colours (green add / red del / grey context)
             // are preserved inside the box.
-            const diff_lines = try buildDiffBlockLines(pa, ctx, blk, width, nerd_icons, search);
+            const bare_diff = blk.lines.len <= 12 and width >= 40;
+            const diff_lines = try buildDiffBlockLines(pa, ctx, blk, width, nerd_icons, search, bare_diff);
             for (diff_lines) |ln| try lines.append(pa, ln);
             continue;
         }

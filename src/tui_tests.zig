@@ -1294,6 +1294,38 @@ test "input: the cursor is anchored at the real position" {
     try std.testing.expectEqual(@as(u16, 6), s2.cursor.?.col);
 }
 
+test "diff presentation: short diffs are bare and long diffs keep the frame" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    {
+        var m = Model.init(std.testing.allocator);
+        defer m.deinit();
+        _ = m.pushFileDiff("a\nb\n", "a\nc\n", "x.zig");
+        const s = try drawTest(&m, arena, 100, 24);
+        try std.testing.expect(findRow(s, "+c") != null);
+        try std.testing.expect(findRow(s, "╭") == null);
+    }
+    {
+        var m = Model.init(std.testing.allocator);
+        defer m.deinit();
+        var before: std.ArrayList(u8) = .empty;
+        defer before.deinit(std.testing.allocator);
+        var after: std.ArrayList(u8) = .empty;
+        defer after.deinit(std.testing.allocator);
+        var i: usize = 0;
+        while (i < 40) : (i += 1) {
+            try before.appendSlice(std.testing.allocator, "old line\n");
+            try after.appendSlice(std.testing.allocator, "new line\n");
+        }
+        _ = m.pushFileDiff(before.items, after.items, "x.zig");
+        const s = try drawTest(&m, arena, 100, 24);
+        try std.testing.expect(findRow(s, "diff preview") != null);
+        try std.testing.expect(findRow(s, "╭") != null);
+    }
+}
+
 test "diff: pushDiff paints -/+ lines after the tool result" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
