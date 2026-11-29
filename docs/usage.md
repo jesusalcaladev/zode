@@ -178,6 +178,7 @@ Project-level `zig build test` is the primary gate (the full test suite); `tools
 | `Ctrl+R` | Expand/collapse last tool result (or refresh history) |
 | `Ctrl+Y` | Cycle output: compact → clean → verbose → compact |
 | `Ctrl+B` | File-intelligence board (cards of the files the agent touched) |
+| `Ctrl+K` | Listening panel (background tasks / subagents being waited on) |
 | `Ctrl+O` | Transcript / history |
 | `↑` / `↓` | Navigate picker rows |
 | `Enter` | Select / submit |

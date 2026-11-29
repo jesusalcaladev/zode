@@ -2915,6 +2915,7 @@ pub const shortcuts = [_]struct { key: []const u8, desc: []const u8 }{
     .{ .key = "ctrl+r", .desc = "expand / collapse the last tool result or diff" },
     .{ .key = "ctrl+y", .desc = "cycle output: compact → clean → verbose" },
     .{ .key = "ctrl+b", .desc = "file-intelligence board (cards of the files the agent touched)" },
+    .{ .key = "ctrl+k", .desc = "listening panel (tasks the agent is waiting for)" },
     .{ .key = "ctrl+v", .desc = "attach the clipboard image to your next message" },
     .{ .key = "ctrl+s", .desc = "stash the draft (text + images); press again on an empty input to restore" },
     .{ .key = "ctrl+c", .desc = "clear the draft; press again on empty input to quit (Esc interrupts the turn)" },

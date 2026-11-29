@@ -229,6 +229,15 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 try self.armTick(ctx);
                 return;
             }
+            // Ctrl+K: the listening panel — what the agent is waiting for.
+            if (key.matches('k', .{ .ctrl = true })) {
+                if (!self.openListening()) {
+                    self.pushInfo("listening: no tasks watched");
+                }
+                ctx.redraw = true;
+                try self.armTick(ctx);
+                return;
+            }
             // Ctrl+L: clear the view.
             if (key.matches('l', .{ .ctrl = true })) {
                 self.clearHistory();

@@ -221,6 +221,7 @@ with real `+added / −removed` stats, a relative magnitude bar and a clickable
 path. `↑↓`/`j k` select, `g/G` jump to the ends, `Enter` open in the editor,
 `Ctrl+Enter` stage `@path` in the prompt, `Ctrl+D` jump to the diff, `Esc` close.
 `Ctrl+B` opens it from anywhere (also from inside a running session).
+`Ctrl+K` opens the listening view described above.
 
 ### `/glob <pattern>`
 
@@ -357,6 +358,7 @@ Quit the application.
 | `Ctrl+R` | Expand/collapse last tool result (or refresh the model palette) |
 | `Ctrl+Y` | Cycle transcript output: compact → clean → verbose → compact |
 | `Ctrl+B` | File-intelligence board |
+| `Ctrl+K` | Listening view |
 | `Alt+T` | Expand/collapse thinking blocks in the transcript (collapsed by default) |
 | `Ctrl+O` | Transcript / history |
 | `Ctrl+F` | Search the transcript; prefix the query with `/` for a regex (`/foo|bar`) |

@@ -3583,6 +3583,20 @@ test "search: an invalid regex says so instead of silently finding nothing" {
     try std.testing.expect(found);
 }
 
+test "Ctrl+K opens the listening view" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+    try m.listening.add(m.allocator, .background, 4, "suite", 0);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'k', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(m.listening_active);
+}
+
 test "/listening view shows a full-surface listening panel" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

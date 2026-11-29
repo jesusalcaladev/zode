@@ -26,7 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - case-insensitive in-file search with Ctrl+I (tui) [`b27651b1`](https://github.com/jesusalcaladev/zode/commit/b27651b1)
 - stage a file mention from the board with Ctrl+Enter (tui) [`21fdd446`](https://github.com/jesusalcaladev/zode/commit/21fdd446)
 - listening tool for background tasks and subagents (tui) [`73b9dcee`](https://github.com/jesusalcaladev/zode/commit/73b9dcee)
-- full-surface listening view with /listening view (tui) [`2f29a545`](https://github.com/jesusalcaladev/zode/commit/2f29a545)
+- full-surface listening view with /listening view (tui) [`4cd4d082`](https://github.com/jesusalcaladev/zode/commit/4cd4d082)
+- Ctrl+K shortcut for the listening panel (tui) [`915b0427`](https://github.com/jesusalcaladev/zode/commit/915b0427)
 
 ### Bug Fixes
 
