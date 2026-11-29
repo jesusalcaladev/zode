@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - literal in-file search with highlights and n/N navigation (tui) [`d4ba0f15`](https://github.com/jesusalcaladev/zode/commit/d4ba0f15)
 - case-insensitive in-file search with Ctrl+I (tui) [`b27651b1`](https://github.com/jesusalcaladev/zode/commit/b27651b1)
 - stage a file mention from the board with Ctrl+Enter (tui) [`21fdd446`](https://github.com/jesusalcaladev/zode/commit/21fdd446)
-- listening tool for background tasks and subagents (tui) [`e2f1af6e`](https://github.com/jesusalcaladev/zode/commit/e2f1af6e)
+- listening tool for background tasks and subagents (tui) [`73b9dcee`](https://github.com/jesusalcaladev/zode/commit/73b9dcee)
 
 ### Bug Fixes
 
@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - add a design scene for in-file search (ui) [`a9409c94`](https://github.com/jesusalcaladev/zode/commit/a9409c94)
 - assert search highlights change the painted cell background (tui) [`36410513`](https://github.com/jesusalcaladev/zode/commit/36410513)
+- end-to-end listening completion for tasks and subagents (tui) [`cffb61ed`](https://github.com/jesusalcaladev/zode/commit/cffb61ed)
 
 ## [0.3.0-beta.3] - 2026-11-27
 

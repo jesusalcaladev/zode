@@ -4388,6 +4388,17 @@ fn pipelineApplies(m: *tui.Model, user_text: []const u8) bool {
     return loop_runtime.pipelineApplies(envGet(environ_global, "ZODE_PIPELINE"), user_text);
 }
 
+fn pushSubagentInfo(m: *tui.Model, id: u32, status_word: []const u8, watched: ?[]const u8) void {
+    _ = status_word;
+    if (watched) |label| {
+        var buf: [192]u8 = undefined;
+        const note = std.mem.print(&buf, "Listening complete: {s} — subagent finished", .{label}) catch "Listening complete";
+        m.pushNotifTone(note, .ok);
+        return;
+    }
+    m.pushInfoFmt("bg subagent {d} finished", .{id});
+}
+
 fn pushBgTaskInfo(m: *tui.Model, id: u32, status_word: []const u8, watched: ?[]const u8) void {
     if (watched) |label| {
         var buf: [192]u8 = undefined;
@@ -4398,11 +4409,7 @@ fn pushBgTaskInfo(m: *tui.Model, id: u32, status_word: []const u8, watched: ?[]c
     m.pushInfoFmt("bg task {d} {s}", .{ id, status_word });
 }
 
-const BgSubagentCompletion = struct {
-    id: u32,
-    description: []const u8,
-    report: []const u8,
-};
+const BgSubagentCompletion = loop_runtime.SubagentDone;
 
 var bg_subagent_mutex: std.atomic.Mutex = .unlocked;
 var bg_subagent_next_id: u32 = 1;
@@ -4455,33 +4462,21 @@ fn drainBackgroundTaskNotifications(m: *tui.Model) void {
     );
     const bg_done = drainBgSubagentCompletions(m.allocator);
     if (bg_done.len == 0) return;
-    defer m.allocator.free(@constCast(bg_done));
-    for (bg_done) |c| {
-        defer {
+    defer {
+        for (bg_done) |c| {
             if (c.description.len > 0) m.allocator.free(@constCast(c.description));
             if (c.report.len > 0) m.allocator.free(@constCast(c.report));
         }
-        const watched = m.listening.take(m.allocator, .subagent, c.id);
-        defer if (watched) |label| m.allocator.free(label);
-        const listen_part = if (watched) |label|
-            std.fmt.allocPrint(arena_state.allocator(), "\n[listening complete] You were waiting for {s} (subagent {d}): continue the task now.", .{ label, c.id }) catch ""
-        else
-            "";
-        const msg = std.fmt.allocPrint(
-            m.allocator,
-            "[background subagent finished] subagent {d} ({s})\n{s}{s}",
-            .{ c.id, c.description, c.report, listen_part },
-        ) catch continue;
-        defer m.allocator.free(msg);
-        appendHarnessPrompt(m, msg);
-        if (watched) |label| {
-            var buf: [192]u8 = undefined;
-            const note = std.mem.print(&buf, "Listening complete: {s} — subagent finished", .{label}) catch "Listening complete";
-            m.pushNotifTone(note, .ok);
-        } else {
-            m.pushInfoFmt("bg subagent {d} finished", .{c.id});
-        }
+        m.allocator.free(@constCast(bg_done));
     }
+    loop_runtime.drainSubagentNotifications(
+        tui.Model,
+        m,
+        arena_state.allocator(),
+        bg_done,
+        appendHarnessPrompt,
+        pushSubagentInfo,
+    );
 }
 
 /// Phase 20: wake teammates that have pending messages, one bounded turn each,
@@ -9767,6 +9762,23 @@ fn listenCall(m: *tui.Model, args_json: []const u8, arena: std.mem.Allocator) us
     }
     for (ids_buf[0..n]) |id| {
         m.listening.add(m.allocator, kind, id, label, 0) catch {};
+        // If the completion was drained BEFORE the model decided to listen,
+        // no future drain can resolve this watch. Answer now instead of
+        // leaving a listener that never fires.
+        if (kind == .background) {
+            for (&m.bg.slots) |*job| {
+                if (job.id != id) continue;
+                if (!job.notified) break;
+                const watched = m.listening.take(m.allocator, .background, id);
+                defer if (watched) |w| m.allocator.free(w);
+                if (watched == null) break;
+                var cb: [256]u8 = undefined;
+                const note = std.mem.print(&cb, "[listening complete] You asked to listen to {s}, which had already finished: continue the task now.", .{label}) catch "[listening complete]";
+                if (m.session != null) appendHarnessPrompt(m, note);
+                pushBgTaskInfo(m, id, "finished", label);
+                break;
+            }
+        }
     }
     var sum_buf: [192]u8 = undefined;
     const summary = std.mem.print(&sum_buf, "Listening to {d} {s}{s} · {s}", .{
@@ -15711,6 +15723,75 @@ test "listen: the harness tool registers watches from JSON args" {
     _ = listenCall(&m, "{\"id\":9,\"kind\":\"subagent\",\"label\":\"reviewer\"}", arena_state.allocator());
     try std.testing.expectEqual(@as(usize, 3), m.listening.count());
     try std.testing.expect(m.listening.find(.subagent, 9) != null);
+}
+
+test "listening: a job that finished before listen resolves immediately" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.bg.slots[0] = .{ .state = .finished, .id = 7, .exit = 0, .notified = true };
+    _ = listenCall(&m, "{\"id\":7,\"label\":\"already done\"}", arena_state.allocator());
+    try std.testing.expectEqual(@as(usize, 0), m.listening.count());
+    try std.testing.expect(m.notification_len > 0);
+    try std.testing.expect(std.mem.indexOf(u8, m.notifications[0].slice(), "already done") != null);
+}
+
+test "listening: a completion resolves the watch and names it in the toast" {
+    const NoopPrompt = struct {
+        fn call(_: *tui.Model, _: []const u8) void {}
+    };
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    try m.listening.add(m.allocator, .background, 7, "the test suite", 0);
+
+    var job = bgproc.Job{ .state = .finished, .id = 7, .exit = 0 };
+    job.idle_tracker.tagged = true;
+    m.bg.slots[0] = job;
+
+    loop_runtime.drainBackgroundTaskNotifications(
+        tui.Model,
+        &m,
+        arena_state.allocator(),
+        NoopPrompt.call,
+        pushBgTaskInfo,
+    );
+    try std.testing.expectEqual(@as(usize, 0), m.listening.count());
+    try std.testing.expect(m.notification_len > 0);
+    const note = m.notifications[0].slice();
+    try std.testing.expect(std.mem.indexOf(u8, note, "Listening complete") != null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "the test suite") != null);
+}
+
+test "listening: a watched subagent completion resolves end-to-end" {
+    const NoopPrompt = struct {
+        fn call(_: *tui.Model, _: []const u8) void {}
+    };
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    try m.listening.add(m.allocator, .subagent, 11, "the reviewer", 0);
+    const done = [_]loop_runtime.SubagentDone{.{
+        .id = 11,
+        .description = "reviewer",
+        .report = "two medium findings",
+    }};
+    loop_runtime.drainSubagentNotifications(
+        tui.Model,
+        &m,
+        arena_state.allocator(),
+        &done,
+        NoopPrompt.call,
+        pushSubagentInfo,
+    );
+    try std.testing.expectEqual(@as(usize, 0), m.listening.count());
+    try std.testing.expect(m.notification_len > 0);
+    const note = m.notifications[0].slice();
+    try std.testing.expect(std.mem.indexOf(u8, note, "Listening complete") != null);
+    try std.testing.expect(std.mem.indexOf(u8, note, "the reviewer") != null);
 }
 
 test "listening: the completion toast names the task the agent waited for" {

@@ -22,6 +22,41 @@ pub fn pipelineApplies(pipeline_env: ?[]const u8, user_text: []const u8) bool {
     };
 }
 
+pub const SubagentDone = struct {
+    id: u32,
+    description: []const u8,
+    report: []const u8,
+};
+
+/// Same contract as background completions: the watch is resolved here, and
+/// the caller only decides how the prompt and toast are delivered. Keeping it
+/// here makes the "listening" path testable without a live session.
+pub fn drainSubagentNotifications(
+    comptime Model: type,
+    m: *Model,
+    arena: std.mem.Allocator,
+    done: []const SubagentDone,
+    appendHarnessPrompt: *const fn (*Model, []const u8) void,
+    pushInfo: *const fn (*Model, u32, []const u8, ?[]const u8) void,
+) void {
+    for (done) |c| {
+        const watched = m.listening.take(m.allocator, .subagent, c.id);
+        defer if (watched) |label| m.allocator.free(label);
+        const listen_part = if (watched) |label|
+            std.fmt.allocPrint(arena, "\n[listening complete] You were waiting for {s} (subagent {d}): continue the task now.", .{ label, c.id }) catch ""
+        else
+            "";
+        const msg = std.fmt.allocPrint(
+            m.allocator,
+            "[background subagent finished] subagent {d} ({s})\n{s}{s}",
+            .{ c.id, c.description, c.report, listen_part },
+        ) catch continue;
+        defer m.allocator.free(msg);
+        appendHarnessPrompt(m, msg);
+        pushInfo(m, c.id, "finished", watched);
+    }
+}
+
 /// Drains finished/killed background task notifications and emits harness/UI
 /// notifications through callbacks.
 pub fn drainBackgroundTaskNotifications(
