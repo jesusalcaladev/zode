@@ -9755,17 +9755,36 @@ fn listenCall(m: *tui.Model, args_json: []const u8, arena: std.mem.Allocator) us
             n = 1;
         }
     }
+    if (obj.get("all") != null and obj.get("all").? == .bool and obj.get("all").?.bool) {
+        for (&m.bg.slots) |*job| {
+            if (!job.isLive() or job.state == .finished or job.state == .killed) continue;
+            if (n >= ids_buf.len) break;
+            ids_buf[n] = job.id;
+            n += 1;
+        }
+    }
     if (n == 0) {
         m.pushToolStart("listen", "no ids");
-        m.pushToolDone("listen", "listen needs at least one task id", 0, "no ids", false);
+        m.pushToolDone("listen", "listen needs at least one task id or all=true", 0, "no ids", false);
         return 1;
     }
     const started_ms: u64 = if (m.io_ready)
         @intCast(@divTrunc(std.Io.Timestamp.now(io_global, .real).nanoseconds, std.time.ns_per_ms))
     else
         0;
+    const listen_all = obj.get("all") != null and obj.get("all").? == .bool and obj.get("all").?.bool;
     for (ids_buf[0..n]) |id| {
-        m.listening.add(m.allocator, kind, id, label, started_ms) catch {};
+        var watch_label_buf: [128]u8 = undefined;
+        var watch_label: []const u8 = label;
+        if (listen_all and kind == .background) {
+            for (&m.bg.slots) |*job| {
+                if (job.id == id and job.isLive()) {
+                    watch_label = std.mem.print(&watch_label_buf, "{s}", .{job.commandSlice()}) catch label;
+                    break;
+                }
+            }
+        }
+        m.listening.add(m.allocator, kind, id, watch_label, started_ms) catch {};
         // If the completion was drained BEFORE the model decided to listen,
         // no future drain can resolve this watch. Answer now instead of
         // leaving a listener that never fires.
@@ -15727,6 +15746,24 @@ test "listen: the harness tool registers watches from JSON args" {
     _ = listenCall(&m, "{\"id\":9,\"kind\":\"subagent\",\"label\":\"reviewer\"}", arena_state.allocator());
     try std.testing.expectEqual(@as(usize, 3), m.listening.count());
     try std.testing.expect(m.listening.find(.subagent, 9) != null);
+}
+
+test "listen all: every live background job gets a watch" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.bg.slots[0] = .{ .state = .running, .id = 4 };
+    @memcpy(m.bg.slots[0].cmd_buf[0..4], "zig ");
+    m.bg.slots[0].cmd_len = 4;
+    m.bg.slots[1] = .{ .state = .running, .id = 5 };
+    m.bg.slots[2] = .{ .state = .finished, .id = 6, .exit = 0, .notified = true };
+
+    _ = listenCall(&m, "{\"all\":true}", arena_state.allocator());
+    try std.testing.expectEqual(@as(usize, 2), m.listening.count());
+    try std.testing.expect(m.listening.find(.background, 4) != null);
+    try std.testing.expect(m.listening.find(.background, 5) != null);
+    try std.testing.expect(m.listening.find(.background, 6) == null);
 }
 
 test "listening: a job that finished before listen resolves immediately" {
