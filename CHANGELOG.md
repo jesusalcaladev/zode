@@ -31,7 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - /listening clear for stale watches (tui) [`f2d15601`](https://github.com/jesusalcaladev/zode/commit/f2d15601)
 - show the oldest listening age in the footer chip (tui) [`fd25bda5`](https://github.com/jesusalcaladev/zode/commit/fd25bda5)
 - listen to all live background jobs with one call (tui) [`3949e34b`](https://github.com/jesusalcaladev/zode/commit/3949e34b)
-- bare short diffs and measurable diff presentation checks (tui) [`48e4d634`](https://github.com/jesusalcaladev/zode/commit/48e4d634)
+- bare short diffs and measurable diff presentation checks (tui) [`8775baf2`](https://github.com/jesusalcaladev/zode/commit/8775baf2)
+- whole-line composer editing with Ctrl+D/Ctrl+Shift+D/Alt+arrows (tui) [`1a0cdb06`](https://github.com/jesusalcaladev/zode/commit/1a0cdb06)
 
 ### Bug Fixes
 
@@ -63,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Other
 
 - English scene samples and ages in the listening list [`bdf2c848`](https://github.com/jesusalcaladev/zode/commit/bdf2c848)
+- add reproducible TUI quality gate [`53cedf17`](https://github.com/jesusalcaladev/zode/commit/53cedf17)
+- add per-surface TUI acceptance gate [`716add46`](https://github.com/jesusalcaladev/zode/commit/716add46)
 
 ## [0.3.0-beta.3] - 2026-11-27
 

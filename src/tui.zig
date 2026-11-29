@@ -9766,6 +9766,25 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
         try submitInput(self, ctx);
         return true;
     }
+    // Whole-line editing, in the same language as the review editor.
+    // Ctrl+D deletes the line, Ctrl+Shift+D duplicates it, Alt+Up/Down moves it.
+    if (k.codepoint == 'd' and k.mods.ctrl) {
+        if (k.mods.shift) self.ed.duplicateLine() else self.ed.deleteLine();
+        syncAutocomplete(self);
+        ctx.redraw = true;
+        return true;
+    }
+    if (k.matches(vaxis.Key.up, .{ .alt = true }) or k.matches(vaxis.Key.up, .{ .alt = true, .shift = true })) {
+        self.ed.moveLine(false);
+        ctx.redraw = true;
+        return true;
+    }
+    if (k.matches(vaxis.Key.down, .{ .alt = true }) or k.matches(vaxis.Key.down, .{ .alt = true, .shift = true })) {
+        self.ed.moveLine(true);
+        ctx.redraw = true;
+        return true;
+    }
+
     // Ctrl+J also submits (legacy from vaxis's TextField).
     if (k.matches('j', .{ .ctrl = true })) {
         try submitInput(self, ctx);

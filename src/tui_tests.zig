@@ -320,6 +320,31 @@ test "toggleLastTool with no previous tool does nothing" {
     try std.testing.expect(!m.toggleLastTool());
 }
 
+test "composer: whole-line shortcuts work through the real key handler" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    try m.ed.load("one\ntwo\nthree");
+    m.ed.setCursor(5);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'd', .mods = .{ .ctrl = true } } });
+    try std.testing.expectEqualStrings("one\nthree", m.ed.text());
+
+    try m.ed.load("alpha");
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'd', .mods = .{ .ctrl = true, .shift = true } } });
+    try std.testing.expectEqualStrings("alpha\nalpha", m.ed.text());
+
+    try m.ed.load("a\nb");
+    m.ed.setCursor(2);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.up, .mods = .{ .alt = true } } });
+    try std.testing.expectEqualStrings("b\na", m.ed.text());
+}
+
 test "input: compact prompt, prompt glyph and placeholder" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -8026,11 +8051,18 @@ test "input: Ctrl+U and Ctrl+D edit the buffer while text is present" {
     try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
     try std.testing.expectEqualStrings("world", m.ed.text());
 
+    // Ctrl+D now deletes the WHOLE line; it no longer halves the text.
     m.ed.clear();
     try m.ed.insert("abcdef");
     m.ed.cursor = 0;
     try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'd', .mods = .{ .ctrl = true } } });
-    try std.testing.expectEqualStrings("bcdef", m.ed.text());
+    try std.testing.expect(m.ed.isEmpty());
+
+    // With a second line, only that line goes — not the rest of the draft.
+    try m.ed.load("keep\ndrop");
+    m.ed.setCursor(6);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'd', .mods = .{ .ctrl = true } } });
+    try std.testing.expectEqualStrings("keep", m.ed.text());
 
     // With an empty box both keys are still the documented half-page scroll.
     m.ed.clear();

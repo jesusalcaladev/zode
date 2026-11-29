@@ -326,6 +326,75 @@ pub const Editor = struct {
         self.cursor = next_start + @min(col, next_len);
     }
 
+    // ── whole-line operations (compose mode, Claude-Code-like) ────
+
+    fn lineRange(self: *const Editor, line: usize) struct { start: usize, end: usize } {
+        var start: usize = 0;
+        var n: usize = 0;
+        while (n < line and start < self.buf.items.len) : (n += 1) {
+            start = (std.mem.indexOfScalarPos(u8, self.buf.items, start, '\n') orelse self.buf.items.len) + 1;
+        }
+        if (start > self.buf.items.len) start = self.buf.items.len;
+        const end = std.mem.indexOfScalarPos(u8, self.buf.items, start, '\n') orelse self.buf.items.len;
+        return .{ .start = start, .end = end };
+    }
+
+    /// Delete the line under the caret, keeping the caret on the same index.
+    pub fn deleteLine(self: *Editor) void {
+        const line = self.cursorLine();
+        const r = self.lineRange(line);
+        const after = @min(r.end + 1, self.buf.items.len);
+        var cut_start = r.start;
+        // Deleting the last line must also remove the '\n' that introduced it,
+        // otherwise the buffer keeps a dangling empty line.
+        if (after >= self.buf.items.len and cut_start > 0 and self.buf.items[cut_start - 1] == '\n') cut_start -= 1;
+        self.recordUndo(false, cut_start);
+        self.buf.replaceRange(self.gpa, cut_start, after - cut_start, &.{}) catch return;
+        self.cursor = @min(cut_start, self.buf.items.len);
+        self.recountLines();
+    }
+
+    /// Duplicate the line under the caret below it; caret follows the copy.
+    pub fn duplicateLine(self: *Editor) void {
+        const line = self.cursorLine();
+        const r = self.lineRange(line);
+        const body = self.buf.items[r.start..r.end];
+        self.recordUndo(false, r.end + 1 + body.len);
+        var piece: std.ArrayList(u8) = .empty;
+        defer piece.deinit(self.gpa);
+        piece.append(self.gpa, '\n') catch return;
+        piece.appendSlice(self.gpa, body) catch return;
+        self.buf.insertSlice(self.gpa, r.end, piece.items) catch return;
+        self.cursor = r.end + 1 + body.len;
+        self.recountLines();
+    }
+
+    /// Swap the current line with the one above (or below with `down = true`).
+    pub fn moveLine(self: *Editor, down: bool) void {
+        const line = self.cursorLine();
+        const here = self.lineRange(line);
+        const other_line = if (down) line + 1 else if (line == 0) return else line - 1;
+        const other = self.lineRange(other_line);
+        if (down and here.end >= self.buf.items.len) return;
+        const a = self.buf.items[here.start..here.end];
+        const b = self.buf.items[other.start..other.end];
+        const na = self.gpa.dupe(u8, a) catch return;
+        defer self.gpa.free(na);
+        const nb = self.gpa.dupe(u8, b) catch return;
+        defer self.gpa.free(nb);
+        self.recordUndo(false, if (down) other.end else other.start);
+        const first = @min(here.start, other.start);
+        const last = @max(here.end, other.end);
+        const joined = if (down)
+            std.mem.concat(self.gpa, u8, &.{ b, "\n", a }) catch return
+        else
+            std.mem.concat(self.gpa, u8, &.{ a, "\n", b }) catch return;
+        defer self.gpa.free(joined);
+        self.buf.replaceRange(self.gpa, first, last - first, joined) catch return;
+        self.cursor = if (down) other.end + 1 + b.len else other.start + a.len;
+        self.recountLines();
+    }
+
     pub fn moveWordLeft(self: *Editor) void {
         var i = self.cursor;
         // Skip spaces backwards, then the word.
@@ -853,6 +922,35 @@ test "word movement" {
     // And from there, on "gamma".
     e.moveWordRight();
     try std.testing.expectEqual(@as(usize, 11), e.cursor);
+}
+
+test "whole-line operations: delete, duplicate and move" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.load("one\ntwo\nthree");
+
+    e.setCursor(5); // inside "two"
+    e.deleteLine();
+    try std.testing.expectEqualStrings("one\nthree", e.text());
+
+    e.setCursor(0);
+    e.duplicateLine();
+    try std.testing.expectEqualStrings("one\none\nthree", e.text());
+    try std.testing.expectEqual(@as(usize, 7), e.cursor);
+
+    e.setCursor(0);
+    e.moveLine(true);
+    try std.testing.expectEqualStrings("one\none\nthree", e.text());
+
+    try e.load("a\nb\nc");
+    e.setCursor(2); // end of "b"
+    e.moveLine(false);
+    try std.testing.expectEqualStrings("b\na\nc", e.text());
+
+    try e.load("a\nb\nc");
+    e.setCursor(2);
+    e.moveLine(true);
+    try std.testing.expectEqualStrings("a\nc\nb", e.text());
 }
 
 test "home/end per line with multiline content" {
