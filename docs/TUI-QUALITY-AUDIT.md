@@ -88,6 +88,76 @@ and the test evidence exist.
   `Ctrl+Y`/`Ctrl+B`/`Ctrl+K` in `/help`. Evidence: `footer shows…`, `/output…`,
   `help:…` tests.
 
+## 9. Ask / question dialog
+
+- Claude Code equivalent: a question with numbered choices and free text.
+- Acceptance: question, numbered options, one free-text option, `Esc` = "you decide".
+- Before: the `ask` design scene used Spanish text and added its own free-text
+  choice, so the dialog showed the same option twice.
+- After: English sample, three options plus the dialog's own `4 Type your own
+  answer…`, `Waiting 0s`. Evidence: `ask` scene, `ask:` tests.
+
+## 10. Permission dialog
+
+- Claude Code equivalent: a centered, unmissable approval box with the rule.
+- Acceptance: centered box, rule visible, 4 explicit choices, compact fallback.
+- Before: the `perm` scene never set `perm_active`, so it exercised only the tool
+  timeline and the dialog was invisible in the design harness.
+- After: `⚠ Permission required`, `Asked by rule: project
+  .zode/permissions.json`, `Y Allow once   A Always allow   N Deny   ESC Cancel`.
+  Evidence: `perm` scene, `permissions:` tests.
+
+## 11. Palette / pickers
+
+- Claude Code equivalent: command palette plus model/provider pickers.
+- Acceptance: two columns where relevant, shortcut hints, keyboard-only flow.
+- Before: scenes `palette`, `models`, `Session`, `Providers`, `Connect`,
+  `Suggested`, `Model` already existed.
+- After: same scenes still pass, now with `Ctrl+Y`/`Ctrl+B`/`Ctrl+K` discoverable
+  in `/help`. Evidence: `palette`/`models` scenes, `src/palette.zig` tests.
+
+## 12. Settings
+
+- Claude Code equivalent: a settings list with current values and a picker.
+- Acceptance: sections, hints, value editor, honest tiny-terminal fallback.
+- Before: `config`, `config-style`, `config-agents` scenes existed.
+- After: unchanged and still green; the new output-mode chip is presentation
+  only. Evidence: config scenes, `settings: the screen shows sections…` test.
+
+## 13. Search
+
+- Claude Code equivalent: transcript search plus in-buffer find.
+- Acceptance: regex flag, match count, byte-accurate highlight, `n/N` navigation.
+- Before: only transcript search (`/regex`, `search_matches`).
+- After: adds in-file literal + `Ctrl+I` case-insensitive search with painted
+  hit backgrounds. Evidence: `scroll` and `find` scenes, `search:` and
+  `file editor: Ctrl+F/Ctrl+I` tests.
+
+## 14. Notifications / toasts
+
+- Claude Code equivalent: short, tone-aware transient feedback.
+- Acceptance: info/ok/warn/err glyphs, bounded queue, no broken UTF-8.
+- Before: one flat toast style, byte clipping that could split a grapheme.
+- After: `·`, `✓`, `!`, `✗` with theme roles and grapheme clipping. Evidence:
+  `errors` scene toast, `toast: a clipped UTF-8…` test.
+
+## 15. Shell (`!cmd`)
+
+- Claude Code equivalent: a command line with its result beneath it.
+- Acceptance: command + duration header, full untruncated output, always visible.
+- Before: `m.pushInfoFmt("$ {s}\n{s}", …)` — one gray paragraph, no duration.
+- After: `*$ cmd* · 12.4s` followed by the full output lines. Evidence:
+  `shell output: a !cmd…` test, `compact`-style presentation.
+
+## 16. Footer / mascot
+
+- Claude Code equivalent: a compact status strip that never hides the truth.
+- Acceptance: real phase, real clock, model, context gauge, compact degradation.
+- Before: status line without output-mode or listening indicators.
+- After: adds `cmp|clean|verb` and `◉ N waiting <age>`; the model and context
+  gauge are still the last things dropped on narrow rows. Evidence: footer
+  tests, all 27 scenes.
+
 ## Visual evidence appendix (current HEAD, 100x30)
 
 ```
@@ -102,6 +172,18 @@ find:    1 const a = parse("40-120") orelse return;   (2 matches, n/N to move)
 watch:   LISTENING                                  3 tasks watched
          ◉ task 7 · full test suite
 bigwrite: ● Write(src/lib/taskstore.zig), diff preview · +86 −86 · 1 hunk
+```
+
+Additional current captures:
+
+```
+ask:    ▌? Type your answer…  Enter to send · Esc to choose
+        ( ! ! )  Waiting for your answer · 0s to answer
+perm:   ( ! ! )  Waiting for your permission
+palette: 1/9  ↑↓ move · enter or click run · esc close
+config: Esc: close · changes apply now and are saved to config.json
+stream: ( o o )  Streaming 3ms
+footer: ( o o )  Ready  ? for shortcuts   kimi-k2.6 · verb
 ```
 
 The `watch` scene originally printed a nonsense age for watches with no clock
