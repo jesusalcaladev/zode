@@ -536,6 +536,9 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     }
     // The file-intelligence board and the review editor are full-surface
     // views: opening one closes the other, so the order here is just a guard.
+    if (self.listening_active) {
+        tui.drawListening(&p, width, height, self);
+    }
     if (self.file_board_active) {
         tui.drawFileBoard(&p, width, height, self);
     }

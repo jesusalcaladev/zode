@@ -104,6 +104,13 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     return;
                 }
             }
+            if (self.listening_active) {
+                if (self.listeningHandleKey(key)) {
+                    ctx.redraw = true;
+                    try self.armTick(ctx);
+                    return;
+                }
+            }
             // The file board is a full-surface review queue and owns every key
             // while it is open, like the picker.
             if (self.file_board_active) {

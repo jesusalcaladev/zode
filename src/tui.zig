@@ -1567,6 +1567,7 @@ pub const Model = struct {
     /// Tasks the agent explicitly decided to wait for. Presentation-only:
     /// completion still comes from bgproc / the task store.
     listening: listening.Registry = .{},
+    listening_active: bool = false,
 
     /// User keybindings (Phase 13.3), owned by the config arena. Resolved
     /// before the composer sees a key, so a binding can call any slash command.
@@ -3511,6 +3512,7 @@ pub const Model = struct {
     /// editor works on its own copy, so nothing on disk changes until Ctrl+S.
     pub fn openFileEditor(self: *Model, path: []const u8) bool {
         self.file_board_active = false;
+        self.listening_active = false;
         if (!self.io_ready) {
             self.pushInfo("file: the in-TUI editor needs a live terminal IO");
             return false;
@@ -4019,11 +4021,34 @@ pub const Model = struct {
         return true;
     }
 
+    pub fn openListening(self: *Model) bool {
+        if (self.listening.count() == 0) return false;
+        if (self.file_ed_active) self.closeFileEditor();
+        if (self.file_board_active) self.closeFileBoard();
+        self.listening_active = true;
+        self.requestRedraw();
+        return true;
+    }
+
+    pub fn closeListening(self: *Model) void {
+        self.listening_active = false;
+        self.requestRedraw();
+    }
+
+    pub fn listeningHandleKey(self: *Model, key: vaxis.Key) bool {
+        if (!self.listening_active) return false;
+        if (key.matches(vaxis.Key.escape, .{}) or key.matches('q', .{})) {
+            self.closeListening();
+        }
+        return true;
+    }
+
     /// Open the file-intelligence board. It is a presentation of the SAME
     /// structured entries `/file list` uses — no new truth is invented here.
     pub fn openFileBoard(self: *Model) bool {
         if (self.file_intel_len == 0) return false;
         if (self.file_ed_active) self.closeFileEditor();
+        self.listening_active = false;
         // The review queue opens on the most recent file, like `/file show`.
         self.file_board_sel = self.file_intel_len - 1;
         self.file_board_active = true;
@@ -12552,6 +12577,46 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
         if (n == 0) 0 else self.file_board_sel + 1, n, total_add, total_rem,
     }) catch "";
     _ = p.putClipped(1, foot, foot_text, width -| 2, theme.key_hint);
+}
+
+/// Full-surface view of the tasks the agent decided to wait for. This is a
+/// reading surface, not a control panel: presenting a watch must never cancel
+/// it or claim knowledge the background registry does not have.
+pub fn drawListening(p: *Painter, width: u16, height: u16, self: *const Model) void {
+    if (!self.listening_active) return;
+    var r: u16 = 0;
+    while (r < height) : (r += 1) p.fillRange(0, width, r, " ", theme.code_bg);
+    if (width < 30 or height < 8) {
+        if (width > 0 and height > 0) _ = p.putClipped(0, 0, "listening needs 30x8", width, theme.hint);
+        return;
+    }
+
+    const n = self.listening.count();
+    p.fillRange(0, width, 0, " ", .{ .bg = theme.brand_faint.fg });
+    _ = p.putText(1, 0, "LISTENING", theme.brand_hi);
+    var head: [64]u8 = undefined;
+    const title = std.mem.print(&head, "{d} task{s} watched", .{ n, if (n == 1) "" else "s" }) catch "";
+    _ = p.putClipped(width -| (@as(u16, @intCast(title.len)) + 1), 0, title, width, theme.ink2);
+    _ = p.putClipped(1, 1, "The agent is waiting for these to finish, then continues automatically · q/Esc close", width -| 2, theme.key_hint);
+
+    const now_ms = @constCast(self).nowMs();
+    var shown: usize = 0;
+    for (self.listening.items.items) |*w| {
+        if (shown + 2 >= height) break;
+        const y = 2 + @as(u16, @intCast(shown * 2));
+        p.fillRange(1, width -| 1, y, " ", .{ .bg = theme.brand_faint.fg });
+        _ = p.putClipped(2, y, "◉", 1, theme.brand);
+        var label: [160]u8 = undefined;
+        const text = std.mem.print(&label, "{s} {d} · {s}", .{ w.kind.word(), w.id, w.labelOf() }) catch "";
+        _ = p.putClipped(4, y, text, width -| 26, theme.ink);
+        var dur_buf: [24]u8 = undefined;
+        const age = duration.format(&dur_buf, now_ms -| w.started_ms);
+        _ = p.putClipped(width -| (@as(u16, @intCast(age.len)) + 2), y, age, width, theme.hint);
+        shown += 1;
+    }
+    const foot = height - 1;
+    p.fillRange(0, width, foot, " ", .{ .bg = theme.brand_faint.fg });
+    _ = p.putClipped(1, foot, "No polling needed: each completion is injected when it happens.", width -| 2, theme.key_hint);
 }
 
 pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) void {

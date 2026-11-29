@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · listening · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · compact · listening · watch · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -90,6 +90,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "tools", .fill = sceneTools },
         .{ .name = "compact", .fill = sceneCompact },
         .{ .name = "listening", .fill = sceneListening },
+        .{ .name = "watch", .fill = sceneListeningView },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -411,6 +412,15 @@ fn sceneListening(m: *tui.Model) void {
     m.streamStart();
     m.streamDelta("I will keep reviewing the diff while the suite runs.\n");
     m.streamEnd();
+}
+
+/// The full-surface listening view: one row per watch, with its id, label and
+/// age. A reading surface only — no watch is changed by being displayed.
+fn sceneListeningView(m: *tui.Model) void {
+    m.listening.add(m.allocator, .background, 7, "full test suite", 0) catch {};
+    m.listening.add(m.allocator, .subagent, 3, "reviewer", 0) catch {};
+    m.listening.add(m.allocator, .background, 8, "npm install", 0) catch {};
+    commands.cmdListening(m, "view");
 }
 
 /// Errors must be the most visible thing in the transcript: a failed tool and

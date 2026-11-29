@@ -3069,7 +3069,7 @@ pub fn submit(m: *tui.Model, input: []const u8) !void {
     } else if (std.mem.eql(u8, cmd, "output")) {
         commands_mod.cmdOutput(m, arg);
     } else if (std.mem.eql(u8, cmd, "listening")) {
-        commands_mod.cmdListening(m);
+        commands_mod.cmdListening(m, arg);
     } else if (std.mem.eql(u8, cmd, "git")) {
         commands_mod.cmdGit(m, arg);
     } else if (std.mem.eql(u8, cmd, "github")) {

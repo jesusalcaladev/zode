@@ -3583,13 +3583,28 @@ test "search: an invalid regex says so instead of silently finding nothing" {
     try std.testing.expect(found);
 }
 
+test "/listening view shows a full-surface listening panel" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    try m.listening.add(m.allocator, .background, 7, "the test suite", 0);
+    commands_mod.cmdListening(&m, "view");
+    try std.testing.expect(m.listening_active);
+    const s = try drawTest(&m, arena_state.allocator(), 100, 30);
+    try std.testing.expect(findRow(s, "LISTENING") != null);
+    try std.testing.expect(findRow(s, "task 7 · the test suite") != null);
+    _ = m.listeningHandleKey(.{ .codepoint = vaxis.Key.escape });
+    try std.testing.expect(!m.listening_active);
+}
+
 test "/listening reports the watched tasks with real ids" {
     var m = Model.init(std.testing.allocator);
     defer m.deinit();
-    commands_mod.cmdListening(&m);
+    commands_mod.cmdListening(&m, null);
     try std.testing.expectEqual(@as(usize, 1), m.paras.items.len + m.pending.items.len);
     try m.listening.add(m.allocator, .background, 7, "the suite", 0);
-    commands_mod.cmdListening(&m);
+    commands_mod.cmdListening(&m, null);
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const s = try drawTest(&m, arena_state.allocator(), 100, 20);
