@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - full-surface listening view with /listening view (tui) [`4cd4d082`](https://github.com/jesusalcaladev/zode/commit/4cd4d082)
 - Ctrl+K shortcut for the listening panel (tui) [`3978a790`](https://github.com/jesusalcaladev/zode/commit/3978a790)
 - /listening clear for stale watches (tui) [`f2d15601`](https://github.com/jesusalcaladev/zode/commit/f2d15601)
-- show the oldest listening age in the footer chip (tui) [`df67f555`](https://github.com/jesusalcaladev/zode/commit/df67f555)
+- show the oldest listening age in the footer chip (tui) [`fd25bda5`](https://github.com/jesusalcaladev/zode/commit/fd25bda5)
 
 ### Bug Fixes
 
@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - audit every TUI surface and fix the ask scene sample (tui) [`2b77d244`](https://github.com/jesusalcaladev/zode/commit/2b77d244)
 - record editor search in the surface checklist (tui) [`ff55053a`](https://github.com/jesusalcaladev/zode/commit/ff55053a)
+- record listening modal, shortcut and age in the checklist (tui) [`e9b9792b`](https://github.com/jesusalcaladev/zode/commit/e9b9792b)
 
 ### Tests
 
