@@ -48,13 +48,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - audit every TUI surface and fix the ask scene sample (tui) [`2b77d244`](https://github.com/jesusalcaladev/zode/commit/2b77d244)
 - record editor search in the surface checklist (tui) [`ff55053a`](https://github.com/jesusalcaladev/zode/commit/ff55053a)
 - record listening modal, shortcut and age in the checklist (tui) [`6245566f`](https://github.com/jesusalcaladev/zode/commit/6245566f)
-- document listen all and the age chip (tui) [`11e38811`](https://github.com/jesusalcaladev/zode/commit/11e38811)
+- document listen all and the age chip (tui) [`3246e4ec`](https://github.com/jesusalcaladev/zode/commit/3246e4ec)
+- per-feature quality audit and fix listening age without clock (tui) [`a4ee10e7`](https://github.com/jesusalcaladev/zode/commit/a4ee10e7)
 
 ### Tests
 
 - add a design scene for in-file search (ui) [`a9409c94`](https://github.com/jesusalcaladev/zode/commit/a9409c94)
 - assert search highlights change the painted cell background (tui) [`36410513`](https://github.com/jesusalcaladev/zode/commit/36410513)
 - end-to-end listening completion for tasks and subagents (tui) [`3d90664b`](https://github.com/jesusalcaladev/zode/commit/3d90664b)
+
+### Other
+
+- English scene samples and ages in the listening list [`bdf2c848`](https://github.com/jesusalcaladev/zode/commit/bdf2c848)
 
 ## [0.3.0-beta.3] - 2026-11-27
 

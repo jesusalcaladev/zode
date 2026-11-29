@@ -12610,8 +12610,13 @@ pub fn drawListening(p: *Painter, width: u16, height: u16, self: *const Model) v
         const text = std.mem.print(&label, "{s} {d} · {s}", .{ w.kind.word(), w.id, w.labelOf() }) catch "";
         _ = p.putClipped(4, y, text, width -| 26, theme.ink);
         var dur_buf: [24]u8 = undefined;
-        const age = duration.format(&dur_buf, now_ms -| w.started_ms);
-        _ = p.putClipped(width -| (@as(u16, @intCast(age.len)) + 2), y, age, width, theme.hint);
+        const age: []const u8 = if (w.started_ms == 0)
+            ""
+        else
+            duration.format(&dur_buf, now_ms -| w.started_ms);
+        if (age.len > 0) {
+            _ = p.putClipped(width -| (@as(u16, @intCast(age.len)) + 2), y, age, width, theme.hint);
+        }
         shown += 1;
     }
     const foot = height - 1;
