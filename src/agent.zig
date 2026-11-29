@@ -162,6 +162,7 @@ const text_excerpt = @import("agent/text_excerpt.zig");
 const auth_crypto = @import("agent/auth_crypto.zig");
 const last_model = @import("agent/last_model.zig");
 const session_titles = @import("agent/session_titles.zig");
+const session_replay = @import("agent/session_replay.zig");
 
 // The `/help` tables live with the commands they document. Re-exported because
 // the palette builds its items from `commands`, and that is not a commands
@@ -1395,85 +1396,9 @@ pub fn replayPlanFromSessionMessages(plan: *plan_mod.Plan, msgs: []const session
     plan_apply.replayPlanFromSessionMessages(plan, msgs, arena);
 }
 
-/// Rehydrates the in-memory plan on resume by replaying todo tool calls (30.5).
-fn hydratePlanFromSession(m: *tui.Model, s: *session_mod.Session) void {
-    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var plan = plan_mod.Plan.init();
-    replayPlanFromSessionMessages(&plan, s.messages.items, arena);
-    m.replacePlan(plan);
-}
-
-/// Replays the session messages into the TUI history so they are visible
-/// when a session is resumed. Reconstructs conversation output (including tool
-/// results/summaries and compaction notes) so prior work is visible again.
-///
-/// Internal harness/pipeline prompts are kept in the session (the model needs
-/// them on the wire) but hidden from the visible transcript.
-pub fn replaySessionMessages(m: *tui.Model, s: *session_mod.Session) void {
-    if (s.compact_summary) |summary| {
-        const note = std.fmt.allocPrint(m.allocator, "compaction summary\n{s}", .{summary}) catch null;
-        if (note) |n| {
-            m.pushKind(.info, n);
-            m.allocator.free(n);
-        }
-    }
-
-    for (s.messages.items) |sm| {
-        if (sm.role == .user and isHarnessInternalUserMessage(sm.content)) continue;
-        switch (sm.role) {
-            .user => m.pushKind(.user, sm.content),
-            .assistant => {
-                if (sm.tool_calls_json) |tj| {
-                    replayAssistantToolCalls(m, tj);
-                }
-                if (sm.content.len > 0) m.pushKind(.assistant, sm.content);
-            },
-            .tool => {
-                if (sm.tool_name) |name| {
-                    const labeled = std.fmt.allocPrint(m.allocator, "tool {s}\n{s}", .{ name, sm.content }) catch null;
-                    if (labeled) |txt| {
-                        m.pushKindEx(.tool_res, txt, true);
-                        m.allocator.free(txt);
-                    } else {
-                        m.pushKindEx(.tool_res, sm.content, true);
-                    }
-                } else {
-                    m.pushKindEx(.tool_res, sm.content, true);
-                }
-            },
-            .system => m.pushKind(.info, sm.content),
-        }
-    }
-    // Drain the pending queue so the paragraphs are in `paras` immediately
-    m.drainPending();
-}
-
-fn replayAssistantToolCalls(m: *tui.Model, tool_calls_json: []const u8) void {
-    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, tool_calls_json, .{}) catch return;
-    if (parsed != .array) return;
-    for (parsed.array.items) |item| {
-        if (item != .object) continue;
-        const obj = item.object;
-        var name: []const u8 = "tool";
-        if (obj.get("function")) |f| {
-            if (f == .object) {
-                if (f.object.get("name")) |n| if (n == .string) {
-                    name = n.string;
-                };
-            }
-        } else if (obj.get("name")) |n| {
-            if (n == .string) name = n.string;
-        }
-        const line = std.fmt.allocPrint(m.allocator, "tool call: {s}", .{name}) catch continue;
-        defer m.allocator.free(line);
-        m.pushKindEx(.info, line, true);
-    }
-}
+/// Replay of a resumed session lives in `agent/session_replay.zig`.
+pub const replaySessionMessages = session_replay.replaySessionMessages;
+const hydratePlanFromSession = session_replay.hydratePlanFromSession;
 
 /// Error to the history, in RED (`md.Kind.error_msg`, `✗` prefix).
 ///
