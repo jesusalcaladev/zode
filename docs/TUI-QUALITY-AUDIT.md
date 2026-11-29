@@ -189,6 +189,25 @@ footer: ( o o )  Ready  ? for shortcuts   kimi-k2.6 · verb
 The `watch` scene originally printed a nonsense age for watches with no clock
 (`29932071m 27s`); the painter now omits the age when `started_ms == 0`.
 
+## Side-by-side comparison
+
+Claude Code itself is not installed or authenticated in this workspace, so its
+column is the canonical output shape documented by its UI (not a live capture).
+Zode's column is a real `ui-frame` render at 100x30. The comparison is about
+layout and information density, not about byte-identical glyphs.
+
+| Surface | Claude Code reference shape | Zode actual render | Gap |
+| --- | --- | --- | --- |
+| Tool call | `● Read(theme.zig)` + `⎿ Read 60 lines` | `● Read(src/lib/theme.zig)` + `│ Read 60 lines · 3ms · ^R` | none: adjacent pair, richer real timing; glyph is a rail, not an elbow, by deliberate design |
+| Failure | `⏺ Bash(...) ⎿ Error: exit 1` | `│ ✗ exit 1 · stderr 1 line · 840ms · ^R` + red harness error | none: failure is a distinct rail, stays visible in clean mode |
+| Parallel wave | several `●` calls with per-call results | `● 3 tools in parallel` then each pair | none: group header plus exact pairing |
+| Diff | `@@ -1 +1 @@` with `+`/`-` colors | boxed diff, gutter, word colors, `+86 −86 · 1 hunk` | cosmetic: box instead of bare diff; keeps hunk count and preview |
+| Changed files | `M src/a.ts`, `?? src/b.ts` at turn end | cards with op, chip, path, `+A −R`, bar, click | none: superset with real stats and navigation |
+| Question | numbered options + free text | `▸ 1 …`, `4 Type your own answer…`, `Waiting 0s` | none |
+| Permission | centered approval with choices | `⚠ Permission required`, rule, `Y/A/N/ESC` | none: rule is shown, not guessed |
+| Background work | notification when a task ends | `◉ 1 waiting` chip, `✓ Listening complete`, `[listening complete]` prompt | none: adds explicit `listen` decision and panel |
+| Prompt | `>` glyph, single line, history | `▌› Ask anything…`, accent bar, wrap, history | none: caret anchored, cap named on overflow |
+
 ## Validation matrix
 
 ```

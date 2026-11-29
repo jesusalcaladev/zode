@@ -50,7 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - record listening modal, shortcut and age in the checklist (tui) [`6245566f`](https://github.com/jesusalcaladev/zode/commit/6245566f)
 - document listen all and the age chip (tui) [`3246e4ec`](https://github.com/jesusalcaladev/zode/commit/3246e4ec)
 - per-feature quality audit and fix listening age without clock (tui) [`203205e9`](https://github.com/jesusalcaladev/zode/commit/203205e9)
-- audit all 17 TUI surfaces against Claude Code equivalents (tui) [`7ea5cd20`](https://github.com/jesusalcaladev/zode/commit/7ea5cd20)
+- audit all 17 TUI surfaces against Claude Code equivalents (tui) [`36b7f488`](https://github.com/jesusalcaladev/zode/commit/36b7f488)
+- add side-by-side Claude Code reference comparison (tui) [`a1543a9a`](https://github.com/jesusalcaladev/zode/commit/a1543a9a)
 
 ### Tests
 
