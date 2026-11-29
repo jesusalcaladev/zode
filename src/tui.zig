@@ -3935,6 +3935,21 @@ pub const Model = struct {
             if (changed) self.fileEditorAfterEdit();
             return true;
         }
+        if (key.codepoint == 'd' and ctrl) {
+            if (key.mods.shift) self.file_ed.duplicateLine() else self.file_ed.deleteLine();
+            self.fileEditorAfterEdit();
+            return true;
+        }
+        if (key.matches(vaxis.Key.up, .{ .alt = true })) {
+            self.file_ed.moveLine(false);
+            self.fileEditorAfterEdit();
+            return true;
+        }
+        if (key.matches(vaxis.Key.down, .{ .alt = true })) {
+            self.file_ed.moveLine(true);
+            self.fileEditorAfterEdit();
+            return true;
+        }
         if (key.matches('a', .{ .ctrl = true })) {
             self.file_ed_visual = true;
             self.file_ed_anchor = 0;
@@ -12703,7 +12718,7 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
     // ── always-visible shortcuts: discoverability is the UX ──────
     p.fillRange(0, width, 1, " ", .{ .bg = status_bg });
     _ = p.putClipped(1, 1,
-        "Ctrl+S save · Ctrl+R code/diff/split · Ctrl+F find · v select · Ctrl+G line · Ctrl+Enter add to prompt · Esc close",
+        "Ctrl+S save · Ctrl+R view · Ctrl+F find · v select · Ctrl+G line · Ctrl+D del line · Alt+↑↓ move · Ctrl+Enter prompt · Esc close",
         width -| 2, theme.key_hint);
 
     const rows: usize = height - 3;

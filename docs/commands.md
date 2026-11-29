@@ -195,8 +195,9 @@ external `$EDITOR` is spawned and the terminal is never suspended.
 - `Ctrl+Enter` stages `@path:first-last` in the composer. Type your instruction
   and press Enter to send: the model receives ONLY the selected lines with
   their real line numbers, not the whole file.
-- `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo; `Tab`-free plain typing, real newlines,
-  and bracketed paste all stay inside the editor while it is open.
+- `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo; `Ctrl+D` deletes the current line,
+  `Ctrl+Shift+D` duplicates it, `Alt+↑`/`Alt+↓` moves it. Plain typing, real
+  newlines, auto-indent and bracketed paste stay inside the editor.
 - Files above 256 KB are refused rather than partially loaded.
 
 Clicking a file path printed in the transcript (including a file card) opens

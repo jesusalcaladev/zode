@@ -2270,6 +2270,31 @@ test "file board: a created file keeps its operation word on net cards" {
     try std.testing.expect(found);
 }
 
+test "file editor: whole-line shortcuts go through the file editor handler" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const path = "/tmp/zode-file-lines.txt";
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "one\ntwo\nthree\n" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    m.file_ed.setCursor(5);
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'd', .mods = .{ .ctrl = true } });
+    try std.testing.expectEqualStrings("one\nthree\n", m.file_ed.text());
+
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'd', .mods = .{ .ctrl = true, .shift = true } });
+    try std.testing.expectEqualStrings("one\nthree\nthree\n", m.file_ed.text());
+
+    m.file_ed.setCursor(0);
+    _ = m.fileEditorHandleKey(.{ .codepoint = vaxis.Key.down, .mods = .{ .alt = true } });
+    try std.testing.expectEqualStrings("three\none\nthree\n", m.file_ed.text());
+}
+
 test "file editor: Ctrl+B hands off from the file to the review board" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

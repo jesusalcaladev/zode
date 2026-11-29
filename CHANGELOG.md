@@ -32,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - show the oldest listening age in the footer chip (tui) [`fd25bda5`](https://github.com/jesusalcaladev/zode/commit/fd25bda5)
 - listen to all live background jobs with one call (tui) [`3949e34b`](https://github.com/jesusalcaladev/zode/commit/3949e34b)
 - bare short diffs and measurable diff presentation checks (tui) [`8775baf2`](https://github.com/jesusalcaladev/zode/commit/8775baf2)
-- whole-line composer editing with Ctrl+D/Ctrl+Shift+D/Alt+arrows (tui) [`1a0cdb06`](https://github.com/jesusalcaladev/zode/commit/1a0cdb06)
+- whole-line composer editing with Ctrl+D/Ctrl+Shift+D/Alt+arrows (tui) [`ab96a629`](https://github.com/jesusalcaladev/zode/commit/ab96a629)
+- whole-line editing in the review editor too (tui) [`b4fd3ff1`](https://github.com/jesusalcaladev/zode/commit/b4fd3ff1)
 
 ### Bug Fixes
 
