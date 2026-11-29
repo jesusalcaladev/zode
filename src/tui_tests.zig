@@ -2066,6 +2066,15 @@ test "file editor: Ctrl+F finds every hit and n/N walks the same offsets" {
         if (std.mem.indexOf(u8, rowText(s, @intCast(r), &buf), "2 matches") != null) found_prompt = true;
     }
     try std.testing.expect(found_prompt);
+
+    // The hit on a NON-current line is painted with a different background.
+    // (The current line is fully highlighted as the caret's row.)
+    const hit_row = findRow(s, "omega").?;
+    const line = rowText(s, hit_row, &buf);
+    const at = std.mem.indexOf(u8, line, "needle").?;
+    const hit_bg = s.readCell(@intCast(at + 1), hit_row).style.bg;
+    const plain_bg = s.readCell(@intCast(at -| 2), hit_row).style.bg;
+    try std.testing.expect(!std.meta.eql(hit_bg, plain_bg));
 }
 
 test "file editor: Ctrl+I makes the search case-insensitive" {

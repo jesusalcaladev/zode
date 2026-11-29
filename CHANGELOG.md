@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - g/G navigation in the diff viewer too (tui) [`25d7dec6`](https://github.com/jesusalcaladev/zode/commit/25d7dec6)
 - literal in-file search with highlights and n/N navigation (tui) [`d4ba0f15`](https://github.com/jesusalcaladev/zode/commit/d4ba0f15)
 - case-insensitive in-file search with Ctrl+I (tui) [`b27651b1`](https://github.com/jesusalcaladev/zode/commit/b27651b1)
-- stage a file mention from the board with Ctrl+Enter (tui) [`36e90a3a`](https://github.com/jesusalcaladev/zode/commit/36e90a3a)
+- stage a file mention from the board with Ctrl+Enter (tui) [`21fdd446`](https://github.com/jesusalcaladev/zode/commit/21fdd446)
 
 ### Bug Fixes
 
@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Tests
 
 - add a design scene for in-file search (ui) [`a9409c94`](https://github.com/jesusalcaladev/zode/commit/a9409c94)
+- assert search highlights change the painted cell background (tui) [`b828f385`](https://github.com/jesusalcaladev/zode/commit/b828f385)
 
 ## [0.3.0-beta.3] - 2026-11-27
 
