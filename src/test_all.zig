@@ -57,6 +57,7 @@ pub const goal_apply = @import("agent/goal_apply.zig");
 pub const plan_file = @import("agent/plan_file.zig");
 pub const turn_request = @import("agent/turn_request.zig");
 pub const turn_stream = @import("agent/turn_stream.zig");
+pub const model_palette = @import("agent/model_palette.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");

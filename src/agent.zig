@@ -7326,128 +7326,6 @@ const freeFirst = model_catalog.freeFirst;
 /// providers (providers that have a key), showing "Model Name    Provider · free/ctx".
 /// Reads from the cache of each connected provider, so it opens instantly.
 /// All strings are own copies from the model's allocator.
-fn buildModelItems(m: *tui.Model, list: []models_mod.Model) ?[]palette.Item {
-    // A fresh network list wins over the disk cache. The old version ignored
-    // the argument and re-read the cache, so the worker's fetch was discarded
-    // and the palette never showed the update (it kept reading `io_global`
-    // from the worker thread too).
-    if (list.len > 0) return fallbackModelItems(m, list);
-    const gpa = m.allocator;
-    var defs_arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer defs_arena_state.deinit();
-    const defs = allProviders(defs_arena_state.allocator());
-
-    // Single pass into ArrayList: the old count-then-fill re-read the cache
-    // twice and could overflow `items` if a warmupWorker write landed
-    // between the passes (TOCTOU).
-    var models: std.ArrayList(palette.Item) = .empty;
-    defer models.deinit(gpa);
-    var any_connected = false;
-    for (defs) |d| {
-        if (!providers.hasKey(&d, m.environ)) continue;
-        any_connected = true;
-        var cache_arena = std.heap.ArenaAllocator.init(gpa);
-        defer cache_arena.deinit();
-        if (modelcache.read(io_global, m.environ, cache_arena.allocator(), d.id, d.models_url)) |entry| {
-            // Sort each provider's cache free-first for stable order.
-            const sorted = cache_arena.allocator().dupe(models_mod.Model, entry.models) catch continue;
-            defer cache_arena.allocator().free(sorted);
-            std.mem.sort(models_mod.Model, sorted, {}, freeFirst);
-            for (sorted) |mi| {
-                var hint_buf: [32]u8 = undefined;
-                const hint: []const u8 = if (mi.is_free) "free" else if (mi.context_length > 0)
-                    std.mem.print(&hint_buf, "{d}k", .{mi.context_length / 1024}) catch ""
-                else
-                    "";
-                const label = gpa.dupe(u8, mi.id) catch {
-                    continue;
-                };
-                const hint_owned = if (hint.len > 0)
-                    std.fmt.allocPrint(gpa, "{s} · {s}", .{ d.id, hint }) catch gpa.dupe(u8, d.id) catch ""
-                else
-                    gpa.dupe(u8, d.id) catch "";
-                const prov = gpa.dupe(u8, d.id) catch "";
-                const it: palette.Item = .{
-                    .kind = .model,
-                    .group = 1,
-                    .label = label,
-                    .hint = hint_owned,
-                    .provider = prov,
-                    .ctx_tokens = mi.context_length,
-                    .is_free = mi.is_free,
-                    .price_prompt = mi.price_prompt,
-                    .price_completion = mi.price_completion,
-                };
-                models.append(gpa, it) catch {
-                    gpa.free(label);
-                    if (hint_owned.len > 0) gpa.free(hint_owned);
-                    if (prov.len > 0) gpa.free(prov);
-                };
-            }
-        }
-    }
-    // Fallback to active provider when no connected cache had models
-    if (models.items.len == 0 and !any_connected) {
-        const active_def = activeProviderDef(m.environ);
-        if (active_def.id.len > 0) {
-            var cache_arena = std.heap.ArenaAllocator.init(gpa);
-            defer cache_arena.deinit();
-            if (modelcache.read(io_global, m.environ, cache_arena.allocator(), active_def.id, active_def.models_url)) |entry| {
-                const sorted = cache_arena.allocator().dupe(models_mod.Model, entry.models) catch return null;
-                defer cache_arena.allocator().free(sorted);
-                std.mem.sort(models_mod.Model, sorted, {}, freeFirst);
-                for (sorted) |mi| {
-                    var hint_buf: [32]u8 = undefined;
-                    const hint: []const u8 = if (mi.is_free) "free" else if (mi.context_length > 0)
-                        std.mem.print(&hint_buf, "{d}k", .{mi.context_length / 1024}) catch ""
-                    else
-                        "";
-                    const label = gpa.dupe(u8, mi.id) catch continue;
-                    const hint_owned = if (hint.len > 0)
-                        std.fmt.allocPrint(gpa, "{s} · {s}", .{ active_def.id, hint }) catch gpa.dupe(u8, active_def.id) catch ""
-                    else
-                        gpa.dupe(u8, active_def.id) catch "";
-                    const prov = gpa.dupe(u8, active_def.id) catch "";
-                    models.append(gpa, .{
-                        .kind = .model,
-                        .group = 1,
-                        .label = label,
-                        .hint = hint_owned,
-                        .provider = prov,
-                        .ctx_tokens = mi.context_length,
-                        .is_free = mi.is_free,
-                        .price_prompt = mi.price_prompt,
-                        .price_completion = mi.price_completion,
-                    }) catch {};
-                }
-            }
-        }
-    }
-    if (models.items.len == 0) return null;
-    const items = gpa.alloc(palette.Item, models.items.len + 1) catch return null;
-    const count = models.items.len;
-    @memcpy(items[0..count], models.items[0..count]);
-    models.items.len = 0;
-    items[count] = .{
-        .kind = .connect,
-        .group = 2,
-        .label = gpa.dupe(u8, "+ connect") catch return null,
-        .hint = gpa.dupe(u8, "ctrl+a") catch return null,
-    };
-    return items;
-}
-
-fn providerKeyHint(gpa: std.mem.Allocator, def: *const providers.ProviderDef, active: bool, has_key: bool) ?[]u8 {
-    const state: []const u8 = if (def.key_env.len == 0)
-        "no key needed"
-    else if (has_key)
-        "connected"
-    else
-        "key needed";
-    if (active) return std.fmt.allocPrint(gpa, "active · {s}", .{state}) catch null;
-    return gpa.dupe(u8, state) catch null;
-}
-
 /// Builds a mode indicator string for the model palette title.
 fn buildModeTitlePart(m: *tui.Model, buf: *[128]u8) []const u8 {
     var parts: std.ArrayList([]const u8) = .empty;
@@ -7518,55 +7396,27 @@ fn openModelPalette(m: *tui.Model, list: []models_mod.Model) void {
 
 /// Fallback: builds model items from the active provider's list only.
 /// Used when no connected provider has cached models.
-fn fallbackModelItems(m: *tui.Model, list: []models_mod.Model) ?[]palette.Item {
-    const gpa = m.allocator;
-    const total_models = list.len;
-    const items = gpa.alloc(palette.Item, total_models + 1) catch return null; // +1 for "+ connect"
-    var i: usize = 0;
-
-    const active_provider = if (cur_provider_id.len > 0) cur_provider_id else "unknown";
-
-    for (list) |mi| {
-        var hint_buf: [32]u8 = undefined;
-        const hint: []const u8 = if (isFree(mi)) "free" else if (mi.context_length > 0)
-            std.mem.print(&hint_buf, "{d}k", .{mi.context_length / 1024}) catch ""
-        else
-            "";
-        items[i] = .{
-            .kind = .model,
-            .group = 1,
-            .label = gpa.dupe(u8, mi.id) catch return null,
-            .hint = if (hint.len > 0)
-                std.fmt.allocPrint(gpa, "{s} · {s}", .{ active_provider, hint }) catch gpa.dupe(u8, active_provider) catch ""
-            else
-                gpa.dupe(u8, active_provider) catch "",
-            .provider = gpa.dupe(u8, active_provider) catch "",
-            .ctx_tokens = mi.context_length,
-            .is_free = mi.is_free,
-            .price_prompt = mi.price_prompt,
-            .price_completion = mi.price_completion,
-        };
-        i += 1;
-    }
-
-    // "+ connect" item at the end
-    items[i] = .{
-        .kind = .connect,
-        .group = 2,
-        .label = gpa.dupe(u8, "+ connect") catch return null,
-        .hint = gpa.dupe(u8, "ctrl+a") catch return null,
+/// Model palette items live in `agent/model_palette.zig`.
+const model_palette = @import("agent/model_palette.zig");
+fn paletteCtx() model_palette.Ctx {
+    return .{
+        .io = io_global,
+        .all_providers = allProviders,
+        .active_def = activeProviderDef,
+        .cur_provider = struct { fn f() []const u8 { return cur_provider_id; } }.f,
     };
-
-    return items;
 }
+fn buildModelItems(m: *tui.Model, list: []models_mod.Model) ?[]palette.Item {
+    return model_palette.buildModelItems(m, list, paletteCtx());
+}
+fn fallbackModelItems(m: *tui.Model, list: []models_mod.Model) ?[]palette.Item {
+    return model_palette.fallbackModelItems(m, list, paletteCtx());
+}
+fn providerKeyHint(gpa: std.mem.Allocator, def: *const providers.ProviderDef, active: bool, has_key: bool) ?[]u8 {
+    return model_palette.providerKeyHint(gpa, def, active, has_key, paletteCtx());
+}
+pub const model_groups = model_palette.model_groups;
 
-/// Groups of the model palette (single flat list of models).
-pub const model_groups = [_]palette.Group{
-    .{ .name = "Models" },
-    .{ .name = "" }, // separator for the "Connect an integration" item
-};
-
-/// `/provider`: picker with all the providers and their key state.
 pub fn openProviderPicker(m: *tui.Model) void {
     const gpa = m.allocator;
     var defs_arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -13422,60 +13272,6 @@ fn pipelineWriteGate(
     args_json: []const u8,
 ) ?[]const u8 {
     return pipeline_tester_perm.pipelineWriteGate(m, arena, call_name, args_json, pipelineTesterPermOps());
-}
-
-test "buildModelItems: a free model in the cache does not corrupt the heap [crash]" {
-    // Building the Ctrl+T / `/model` list used to free the LITERAL "free" (a
-    // slice into the binary) as if it were a heap allocation. With the safe
-    // allocator that aborted with "free of invalid memory [addr, len: 4 (0x4)
-    // align: 1]"; in ReleaseSmall it was heap metadata overwritten in silence,
-    // and the app died later somewhere else, which is why a user reported it
-    // as garbage on screen rather than as an error.
-    const saved_io = io_global;
-    defer io_global = saved_io;
-    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
-    defer threaded.deinit();
-    io_global = threaded.io();
-
-    const root = "/tmp/zode-modelcache-test";
-    std.Io.Dir.cwd().deleteTree(io_global, root) catch {};
-    defer std.Io.Dir.cwd().deleteTree(io_global, root) catch {};
-    try std.Io.Dir.cwd().createDirPath(io_global, root ++ "/.config/zode/models");
-
-    var env = std.process.Environ.Map.init(std.testing.allocator);
-    defer env.deinit();
-    try env.put("HOME", root);
-    try env.put("ZODE_OPENROUTER_KEY", "not-a-real-key");
-    try env.put("ZODE_PROVIDER", "openrouter");
-
-    const list = [_]models_mod.Model{
-        .{
-            .id = "stealth/crouton-alpha",
-            .owned_by = "?",
-            .context_length = 1048576,
-            .is_free = true,
-            .price_prompt = 0,
-            .price_completion = 0,
-        },
-    };
-    modelcache.write(io_global, &env, "openrouter", "https://openrouter.ai/api/v1/models", &list);
-
-    var m = tui.Model.init(std.testing.allocator);
-    defer m.deinit();
-    m.environ = &env;
-
-    const items = buildModelItems(&m, &.{}) orelse return error.ExpectedModelItems;
-    defer palette.freeItems(std.testing.allocator, items);
-    var found = false;
-    for (items) |it| {
-        if (std.mem.eql(u8, it.label, "stealth/crouton-alpha")) {
-            found = true;
-            // The hint comes from the provider id plus the literal "free",
-            // and it has to survive the round trip, not merely be produced.
-            try std.testing.expect(std.mem.eql(u8, it.hint, "openrouter · free"));
-        }
-    }
-    try std.testing.expect(found);
 }
 
 test "team: parseTask reads name and team for teammate runs" {
