@@ -71,7 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract review, memory and config tools (agent) [`98b6790b`](https://github.com/jesusalcaladev/zode/commit/98b6790b)
 - extract shell mode and subagent batch policy (agent) [`a84e7949`](https://github.com/jesusalcaladev/zode/commit/a84e7949)
 - extract the subagent runner and completion queue (agent) [`f6801ab8`](https://github.com/jesusalcaladev/zode/commit/f6801ab8)
-- extract session picker, rename, branch and resume (agent) [`c38f3a17`](https://github.com/jesusalcaladev/zode/commit/c38f3a17)
+- extract session picker, rename, branch and resume (agent) [`1c6c3eea`](https://github.com/jesusalcaladev/zode/commit/1c6c3eea)
+- extract turn wire assembly (agent) [`c3a8b56b`](https://github.com/jesusalcaladev/zode/commit/c3a8b56b)
 
 ### Performance
 

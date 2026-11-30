@@ -3105,18 +3105,35 @@ fn appendFinishedAutoCheckNote(m: *tui.Model, gpa: std.mem.Allocator, s: *sessio
     }
 }
 
-const WireSnapshot = struct {
-    msgs: []chat.ChatMessage,
-    mentions_in: MentionCount,
-};
-
+/// Wire assembly lives in `agent/turn_wire.zig`.
+const turn_wire = @import("agent/turn_wire.zig");
+const WireSnapshot = struct { msgs: []chat.ChatMessage, mentions_in: MentionCount };
+fn turnWireOps() turn_wire.Ops {
+    return .{
+        .io = io_global,
+        .answering = curAnswering,
+        .ensure_and_sync_system_prompt = ensureAndSyncSystemPrompt,
+        .append_finished_autocheck_note = appendFinishedAutoCheckNote,
+        .attach_plan = attachPlanContext,
+        .attach_facts = attachFactsContext,
+        .snapshot_msgs = snapshotMsgs,
+        .goal_hard_limit = goalHardLimit,
+        .goal_note = goalNote,
+        .cur_model_ctx = curModelContext,
+        .apply_tier1 = applyTier1Compaction,
+        .apply_tier2 = applyTier2CompactionSummary,
+    };
+}
+fn syncAndAttachTurnContext(m: *tui.Model, gpa: std.mem.Allocator, s: *session_mod.Session) void {
+    turn_wire.syncAndAttachTurnContext(m, gpa, s, turnWireOps());
+}
 fn buildWireSnapshot(m: *tui.Model, arena: std.mem.Allocator) WireSnapshot {
     var mentions_in: MentionCount = .{};
     const msgs1 = withMentions(arena, snapshotMsgs(arena), &mentions_in);
-    return .{
-        .msgs = withPendingImages(m, arena, msgs1),
-        .mentions_in = mentions_in,
-    };
+    return .{ .msgs = withPendingImages(m, arena, msgs1), .mentions_in = mentions_in };
+}
+fn prepareTurnWireMessages(m: *tui.Model, gpa: std.mem.Allocator, arena: std.mem.Allocator, s: *session_mod.Session, iteration: usize, ctx_pct_now: u8) []chat.ChatMessage {
+    return turn_wire.prepareTurnWireMessages(m, gpa, arena, s, iteration, ctx_pct_now, turnWireOps());
 }
 
 fn ensureTurnModelReady(m: *tui.Model, http: *http_client.Http, pick: *Target) bool {
@@ -4568,10 +4585,7 @@ fn applyTier2CompactionSummary(
     }
 }
 
-const Tier1CompactionResult = struct {
-    comp: compaction.Compacted,
-    used_bg: bool,
-};
+const Tier1CompactionResult = turn_wire.Tier1CompactionResult;
 
 fn applyTier1Compaction(
     m: *tui.Model,
@@ -4678,96 +4692,7 @@ fn maybeActivateCheapRouter(m: *tui.Model, pick: *Target) bool {
 }
 
 fn buildDeniedToolNames(gpa: std.mem.Allocator) ![]const []const u8 {
-    var denied_names: std.ArrayList([]const u8) = .empty;
-    for (perm_rules.rules) |r| {
-        if (r.action == .deny) try denied_names.append(gpa, r.tool);
-    }
-    return denied_names.toOwnedSlice(gpa);
-}
-
-fn setIterationGoalNote(m: *tui.Model, ss: *session_mod.Session, arena: std.mem.Allocator, iteration: usize) void {
-    const left = if (m.goal.isOpen()) @max(goalHardLimit() - iteration, 0) else 0;
-    const note = if (m.goal.isSet())
-        (goalNote(arena, &m.goal, left, m.goal_checkpoint, m.plan.openCount()) catch null)
-    else
-        null;
-    ss.setGoalNote(note) catch {};
-}
-
-fn announceMentionsInlined(m: *tui.Model, mentions_in: MentionCount, iteration: usize) void {
-    if (!(mentions_in.files > 0 and iteration == 0)) return;
-    var note_buf: [160]u8 = undefined;
-    const note = if (mentions_in.missing > 0)
-        std.mem.print(&note_buf, "@file: {d} inlined with the prompt, {d} not found", .{
-            mentions_in.files,
-            mentions_in.missing,
-        }) catch "@file: inlined"
-    else
-        std.mem.print(&note_buf, "@file: {d} inlined with the prompt", .{
-            mentions_in.files,
-        }) catch "@file: inlined";
-    m.pushInfo(note);
-}
-
-fn syncAndAttachTurnContext(m: *tui.Model, gpa: std.mem.Allocator, s: *session_mod.Session) void {
-    // System prompt is a stable prefix (once) and synced for current mode/skills.
-    ensureAndSyncSystemPrompt(m, gpa, s);
-
-    // The skill listing is now inside the system message (built by
-    // `syncSystemPrompt` above). It lives at index 0, which compaction never
-    // touches, so skills survive long sessions instead of being elided into a
-    // "[earlier conversation summarized]" note and forgotten. `skills_sent` is
-    // kept for `Session.resetSkillsSent` (screen clear) but no longer gates a
-    // separate user message — that would duplicate the skills on the wire.
-
-    // The plan goes into the CONTEXT of the turn, not only onto the screen.
-    //
-    // Plan mode ends with the checklist and a summary; the developer then
-    // switches to Build and types "do the plan". "The plan" has to resolve: the
-    // `todo` tool result that carried the steps is a tool result, and tier-1
-    // compaction replaces old ones with a marker (a resumed session may not
-    // carry it at all), so the CURRENT list is attached as its own message. It
-    // is attached only when it changed, so the cost is one short message per
-    // edit of the plan and not one per turn.
-    attachPlanContext(m, s);
-
-    // Append finished auto-check verdict (if any) before this request is built.
-    appendFinishedAutoCheckNote(m, gpa, s);
-
-    // The verified facts go in after the check that produced them, so a new
-    // blocker rides the same turn instead of the next.
-    attachFactsContext(m, s);
-}
-fn prepareTurnWireMessages(
-    m: *tui.Model,
-    gpa: std.mem.Allocator,
-    arena: std.mem.Allocator,
-    s: *session_mod.Session,
-    iteration: usize,
-    ctx_pct_now: u8,
-) []chat.ChatMessage {
-    // Build wire-only snapshot: resolve @file mentions and attach pending images.
-    // Stored session content remains unchanged (user prompt text/base64 not persisted here).
-    const wire = buildWireSnapshot(m, arena);
-    const mentions_in = wire.mentions_in;
-    const msgs0 = wire.msgs;
-
-    // `ZODE_COMPACT=off` is a branch HERE, not inside `elideTier`, so it cannot be
-    // half-applied: with it on, nothing is elided and nothing is summarized, and the
-    // wire carries the history whole.
-    // Goal note goes into wire view once per iteration (after messages assembled).
-    setIterationGoalNote(m, s, arena, iteration);
-
-    const cmode = compaction.effectiveMode(m.environ, m.compact_mode);
-    const cur_ctx = curModelContext();
-    const t1 = applyTier1Compaction(m, gpa, arena, msgs0, ctx_pct_now, cmode, cur_ctx);
-    const comp = t1.comp;
-    // Announce @file mentions inlined with this prompt (iteration 0 only).
-    announceMentionsInlined(m, mentions_in, iteration);
-    // Tier 2: byte elision was not enough, so the old stretch is summarized.
-    var msgs_wire: []chat.ChatMessage = comp.msgs;
-    applyTier2CompactionSummary(m, gpa, arena, iteration, comp, &msgs_wire);
-    return msgs_wire;
+    return turn_wire.buildDeniedToolNames(gpa, perm_rules);
 }
 
 const TurnStart = struct {
