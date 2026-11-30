@@ -59,6 +59,7 @@ pub const turn_request = @import("agent/turn_request.zig");
 pub const turn_stream = @import("agent/turn_stream.zig");
 pub const model_palette = @import("agent/model_palette.zig");
 pub const model_apply = @import("agent/model_apply.zig");
+pub const key_store = @import("agent/key_store.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");

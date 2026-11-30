@@ -46,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - paint failed tools with the error rail and keep them visible (tui) [`98d6dfe9`](https://github.com/jesusalcaladev/zode/commit/98d6dfe9)
 - keep explicit file operations on board cards instead of labeling them net (tui) [`a8edce55`](https://github.com/jesusalcaladev/zode/commit/a8edce55)
 - make the permission scene exercise the real modal (tui) [`e2cc417b`](https://github.com/jesusalcaladev/zode/commit/e2cc417b)
-- Escape keeps the autocomplete popup closed (tui) [`24b7b0a3`](https://github.com/jesusalcaladev/zode/commit/24b7b0a3)
+- Escape keeps the autocomplete popup closed (tui) [`df456932`](https://github.com/jesusalcaladev/zode/commit/df456932)
 
 ### Chores
 
@@ -79,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract the streaming retry loop (agent) [`12b97d20`](https://github.com/jesusalcaladev/zode/commit/12b97d20)
 - extract model palette item building (agent) [`8dde7929`](https://github.com/jesusalcaladev/zode/commit/8dde7929)
 - extract provider/model application (agent) [`d5263ec6`](https://github.com/jesusalcaladev/zode/commit/d5263ec6)
+- extract provider key connect/disconnect (agent) [`2c4cea73`](https://github.com/jesusalcaladev/zode/commit/2c4cea73)
 
 ### Performance
 
