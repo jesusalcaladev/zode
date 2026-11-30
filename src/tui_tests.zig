@@ -45,6 +45,7 @@ const segsWidth = tui.segsWidth;
 const sessionInfo = tui.sessionInfo;
 const StatusKind = tui.StatusKind;
 const syncAutocomplete = tui.syncAutocomplete;
+const dismissAutocomplete = tui.dismissAutocomplete;
 const typeErasedEventHandler = @import("app").tui_events.typeErasedEventHandler;
 
 const allText = tui.allText;
@@ -8963,4 +8964,27 @@ test "quiet output: ZODE_VERBOSE_OUTPUT=0 restores the tool transcript" {
     const s = try drawTest(&m, arena_state.allocator(), 100, 30);
     try std.testing.expect(findRow(s, "read(src/tui.zig)") != null);
     try std.testing.expect(findRow(s, "Read 100 lines") != null);
+}
+
+test "autocomplete: Esc keeps the popup closed until the token changes" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("/mo");
+    syncAutocomplete(&m);
+    try std.testing.expect(m.ac.active);
+
+    dismissAutocomplete(&m);
+    try std.testing.expect(!m.ac.active);
+
+    // "/model" is a real match, but the user dismissed this token on purpose.
+    try m.ed.insert("del");
+    syncAutocomplete(&m);
+    try std.testing.expect(!m.ac.active);
+
+    // A different token is a fresh intent: the popup returns.
+    m.ed.clear();
+    try m.ed.insert("/co");
+    syncAutocomplete(&m);
+    try std.testing.expect(m.ac.active);
 }

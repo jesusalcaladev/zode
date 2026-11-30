@@ -2141,6 +2141,9 @@ pub const Model = struct {
     stashed_images: images_mod.Pending = .{},
     /// While a config/report command runs, its `.info` lines are collected here
     /// and shown in one read-only picker instead of N transcript paragraphs.
+    /// Text at the moment Esc dismissed the autocomplete popup. While the
+    /// buffer still equals this, edits must NOT re-open it.
+    ac_suppressed_token: ?[]const u8 = null,
     chrome_capture: bool = false,
     chrome_lines: std.ArrayList([]const u8) = .empty,
     /// Heights as they were before entering focus mode, so leaving it restores
@@ -2886,6 +2889,7 @@ pub const Model = struct {
             self.allocator.free(so.text);
         }
         self.shell_out.deinit(self.allocator);
+        if (self.ac_suppressed_token) |t| self.allocator.free(t);
         for (self.chrome_lines.items) |line| self.allocator.free(line);
         self.chrome_lines.deinit(self.allocator);
         self.normal_heights.deinit(self.allocator);
@@ -10028,7 +10032,21 @@ pub fn syncAutocomplete(self: *Model) void {
     self.ac.sel = 0;
     self.ac.first = 0;
 
-    if (Autocomplete.queryFor(self.ed.text())) |q| {
+    // Esc dismissed the popup for THIS text. Re-opening it on the very next
+    // keystroke made Esc look broken; a different token clears the suppression.
+    const text = self.ed.text();
+    if (self.ac_suppressed_token) |suppressed| {
+        // Appending to the same token is still the same dismissed intent;
+        // deleting back past it (or replacing it) is a fresh one.
+        if (std.mem.startsWith(u8, text, suppressed)) {
+            setAcMode(self, .none, 0);
+            return;
+        }
+        self.allocator.free(suppressed);
+        self.ac_suppressed_token = null;
+    }
+
+    if (Autocomplete.queryFor(text)) |q| {
         setAcMode(self, .command, q.prefix_len);
         recomputeMatches(self);
         return;
@@ -10046,6 +10064,14 @@ pub fn syncAutocomplete(self: *Model) void {
         recomputeMatches(self);
         return;
     }
+    setAcMode(self, .none, 0);
+}
+
+/// Esc on the popup: remember the text so the next keystroke does not
+/// immediately re-open it.
+pub fn dismissAutocomplete(self: *Model) void {
+    if (self.ac_suppressed_token) |old| self.allocator.free(old);
+    self.ac_suppressed_token = self.allocator.dupe(u8, self.ed.text()) catch null;
     setAcMode(self, .none, 0);
 }
 
@@ -10470,6 +10496,10 @@ fn freeFilePool(self: *Model) void {
 /// Reset autocomplete without leaking file_matches / file_pool. The old
 /// `self.ac = .{}` discarded owned strings without freeing them.
 pub fn resetAutocomplete(self: *Model) void {
+    if (self.ac_suppressed_token) |t| {
+        self.allocator.free(t);
+        self.ac_suppressed_token = null;
+    }
     freeFileMatches(self);
     freeFilePool(self);
     self.ac.active = false;

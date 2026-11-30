@@ -414,7 +414,7 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 } else {
                     // Escape closes the popup without deleting what was typed.
                     if (key.matches(vaxis.Key.escape, .{})) {
-                        tui.setAcMode(self, .none, 0);
+                        tui.dismissAutocomplete(self);
                         ctx.redraw = true;
                         return;
                     }
