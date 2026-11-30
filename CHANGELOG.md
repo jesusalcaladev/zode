@@ -65,7 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract ask, skill command and message tools (agent) [`2d9ee812`](https://github.com/jesusalcaladev/zode/commit/2d9ee812)
 - extract worktree tool and command dispatch (agent) [`88034489`](https://github.com/jesusalcaladev/zode/commit/88034489)
 - extract review, memory and config tools (agent) [`98b6790b`](https://github.com/jesusalcaladev/zode/commit/98b6790b)
-- extract shell mode and subagent batch policy (agent) [`a0cc0532`](https://github.com/jesusalcaladev/zode/commit/a0cc0532)
+- extract shell mode and subagent batch policy (agent) [`a84e7949`](https://github.com/jesusalcaladev/zode/commit/a84e7949)
+- extract the subagent runner and completion queue (agent) [`363f4a88`](https://github.com/jesusalcaladev/zode/commit/363f4a88)
 
 ### Performance
 
