@@ -73,7 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract the subagent runner and completion queue (agent) [`f6801ab8`](https://github.com/jesusalcaladev/zode/commit/f6801ab8)
 - extract session picker, rename, branch and resume (agent) [`1c6c3eea`](https://github.com/jesusalcaladev/zode/commit/1c6c3eea)
 - extract turn wire assembly (agent) [`085738e9`](https://github.com/jesusalcaladev/zode/commit/085738e9)
-- extract goal verdict and plan file sync (agent) [`5b46e7b0`](https://github.com/jesusalcaladev/zode/commit/5b46e7b0)
+- extract goal verdict and plan file sync (agent) [`d398a964`](https://github.com/jesusalcaladev/zode/commit/d398a964)
+- extract turn request construction (agent) [`5c9448e3`](https://github.com/jesusalcaladev/zode/commit/5c9448e3)
 
 ### Performance
 

@@ -2105,47 +2105,28 @@ fn handleTurnStreamError(
     });
 }
 
-const TurnRequest = struct {
-    body: []const u8,
-    url: []const u8,
-    bearer: ?[]const u8,
-    extra_headers: []const http_client.Http.ExtraHeader,
-};
-
-fn prepareTurnRequest(
-    m: *tui.Model,
-    pick: Target,
-    msgs_wire: []chat.ChatMessage,
-    denied: []const []const u8,
-    schema_arena: std.mem.Allocator,
-    body_buf: []u8,
-    url_buf: []u8,
-    extra_hdrs_buf: *[2]http_client.Http.ExtraHeader,
-) !TurnRequest {
-    const schema = if (m.deny_all_tools)
-        ""
-    else if (read_only)
-        tools_registry.toolsJsonReadOnly()
-    else
-        try tools_registry.toolsJsonFilteredFor(schema_arena, denied, terse_tools);
-
-    chat.markCachePrefix(msgs_wire, 2);
-    const body = try chat.buildBodyMessagesCapped(
-        body_buf,
-        pick.model,
-        msgs_wire,
-        chat.effectiveEffort(pick.model, current_effort),
-        schema,
-        pick.kind,
-        outputCapFor(pick.def, environ_global),
-    );
-
+/// Request construction lives in `agent/turn_request.zig`.
+const turn_request = @import("agent/turn_request.zig");
+const TurnRequest = turn_request.TurnRequest;
+fn turnRequestOps() turn_request.Ops {
     return .{
-        .body = body,
-        .url = targetUrl(url_buf, pick),
-        .bearer = pick.key,
-        .extra_headers = openRouterExtraHeaders(extra_hdrs_buf, pick.def.id),
+        .env = struct { fn f() ?*const std.process.Environ.Map { return environ_global; } }.f,
+        .read_only = struct { fn f() bool { return read_only; } }.f,
+        .terse_tools = struct { fn f() bool { return terse_tools; } }.f,
+        .current_effort = struct { fn f() chat.Effort { return current_effort; } }.f,
+        .extra_headers = openRouterExtraHeaders,
+        .resolve_model = resolveModel,
+        .pick_target = pickTarget,
+        .update_model_ctx = updateModelContextFromPick,
+        .set_status = setStatusWithZo,
+        .router_warn = routerWarnOnce,
     };
+}
+fn prepareTurnRequest(m: *tui.Model, pick: Target, msgs_wire: []chat.ChatMessage, denied: []const []const u8, schema_arena: std.mem.Allocator, body_buf: []u8, url_buf: []u8, extra_hdrs_buf: *[2]http_client.Http.ExtraHeader) !TurnRequest {
+    return turn_request.prepareTurnRequest(m, pick, msgs_wire, denied, schema_arena, body_buf, url_buf, extra_hdrs_buf, turnRequestOps());
+}
+fn ensureTurnModelReady(m: *tui.Model, http: *http_client.Http, pick: *Target) bool {
+    return turn_request.ensureTurnModelReady(m, http, pick, turnRequestOps());
 }
 
 fn bodyBuf(gpa: std.mem.Allocator) ![]u8 {
@@ -3136,22 +3117,6 @@ fn buildWireSnapshot(m: *tui.Model, arena: std.mem.Allocator) WireSnapshot {
 }
 fn prepareTurnWireMessages(m: *tui.Model, gpa: std.mem.Allocator, arena: std.mem.Allocator, s: *session_mod.Session, iteration: usize, ctx_pct_now: u8) []chat.ChatMessage {
     return turn_wire.prepareTurnWireMessages(m, gpa, arena, s, iteration, ctx_pct_now, turnWireOps());
-}
-
-fn ensureTurnModelReady(m: *tui.Model, http: *http_client.Http, pick: *Target) bool {
-    if (pick.model.len == 0) {
-        _ = resolveModel(m, http);
-        pick.* = pickTarget(m);
-        updateModelContextFromPick(pick.*);
-    }
-    if (pick.model.len == 0) {
-        m.streamEnd();
-        m.pushInfo("no model to talk to: pick one with /model (ctrl+t). Nothing was sent.");
-        setStatusWithZo(m, .warn, "No model");
-        return false;
-    }
-    routerWarnOnce(m, pick.model);
-    return true;
 }
 
 fn runCeilingSummaryTurn(
