@@ -7612,54 +7612,36 @@ fn byGroupThenName(_: void, a: palette.Item, b: palette.Item) bool {
 }
 
 /// Applies a provider chosen in the palette.
-pub fn applyProvider(m: *tui.Model, id: []const u8) !void {
-    const def = config_mod.find(user_config, id) orelse providers.byId(id) orelse {
-        const msg = std.fmt.allocPrint(m.allocator, "unknown provider: {s}", .{id}) catch return;
-        m.pushInfoOwned(msg);
-        return;
+/// Provider/model application lives in `agent/model_apply.zig`.
+const model_apply = @import("agent/model_apply.zig");
+fn modelApplyOps() model_apply.Ops {
+    return .{
+        .config_find = struct {
+            fn f(id: []const u8) ?*const providers.ProviderDef {
+                return config_mod.find(user_config, id);
+            }
+        }.f,
+        .set_provider = setProviderId,
+        .set_model = setModel,
+        .set_model_ctx = setModelCtx,
+        .cur_model = curModel,
+        .clear_router_warning = struct {
+            fn f() void {
+                router_warned = false;
+            }
+        }.f,
+        .router_warn = routerWarnOnce,
+        .reset_cheap = resetCheapRouter,
+        .refresh = refreshContextUsage,
+        .persist = persistLastModel,
     };
-    setProviderId(def.id);
-    // A model from the PREVIOUS provider is no good for the new one (that is what
-    // happened when going from opencode to anthropic: an opencode id in a
-    // Messages API request is a 400). With no compiled `default_model`, the only
-    // honest thing is to leave it empty and let the new provider's catalogue
-    // resolve it.
-    const had_model = cur_model.len > 0;
-    setModel("");
-    // And ONLY if the provider declares one of its own (the user's config.json)
-    // is it used.
-    if (def.default_model.len > 0) setModel(def.default_model);
-    m.pushFeedbackFmt("Provider → {s} · model {s}", .{
-        def.id,
-        if (cur_model.len > 0) cur_model else "(auto: picked from the catalog)",
-    });
-    if (had_model and def.default_model.len == 0) {
-        // The model of the PREVIOUS provider is not valid here, and staying
-        // silent about it means the next turn spends itself on a 400 that says
-        // nothing about the cause. Still transient: this is config feedback.
-        m.pushFeedback("That model was from another provider; /model picks one from this provider's catalog");
-    }
-    refreshContextUsage(m);
-    persistLastModel();
 }
-
-/// Applies a model chosen in the palette (or in `/model`).
-///
-/// `ctx_tokens` is the model's context window, 0 when the provider does not
-/// publish it. It goes through `setModelCtx` so the compaction budget is the
-/// model's instead of a constant, and it is reset on every model change: keeping
-/// the previous model's window after switching to one that does not publish
-/// theirs would budget against a model that is no longer answering.
+pub fn applyProvider(m: *tui.Model, id: []const u8) !void {
+    return model_apply.applyProvider(m, id, modelApplyOps());
+}
 pub fn applyModel(m: *tui.Model, name: []const u8, ctx_tokens: u32) !void {
-    setModelCtx(name, ctx_tokens);
-    router_warned = false; // a new model deserves a new verdict
-    routerWarnOnce(m, name);
-    resetCheapRouter(m);
-    m.pushFeedbackFmt("Model → {s}", .{name});
-    refreshContextUsage(m);
-    persistLastModel();
+    return model_apply.applyModel(m, name, ctx_tokens, modelApplyOps());
 }
-
 
 /// Key material lives in `agent/auth_crypto.zig`; `io` is passed in from here.
 const auth_master_label = auth_crypto.auth_master_label;

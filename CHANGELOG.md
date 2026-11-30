@@ -76,7 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract goal verdict and plan file sync (agent) [`d398a964`](https://github.com/jesusalcaladev/zode/commit/d398a964)
 - extract turn request construction (agent) [`cb4a1555`](https://github.com/jesusalcaladev/zode/commit/cb4a1555)
 - extract the streaming retry loop (agent) [`12b97d20`](https://github.com/jesusalcaladev/zode/commit/12b97d20)
-- extract model palette item building (agent) [`50e415e5`](https://github.com/jesusalcaladev/zode/commit/50e415e5)
+- extract model palette item building (agent) [`8dde7929`](https://github.com/jesusalcaladev/zode/commit/8dde7929)
+- extract provider/model application (agent) [`0b433038`](https://github.com/jesusalcaladev/zode/commit/0b433038)
 
 ### Performance
 
