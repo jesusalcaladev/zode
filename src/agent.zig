@@ -2107,6 +2107,7 @@ fn handleTurnStreamError(
 
 /// Request construction lives in `agent/turn_request.zig`.
 const turn_request = @import("agent/turn_request.zig");
+const turn_stream = @import("agent/turn_stream.zig");
 const TurnRequest = turn_request.TurnRequest;
 fn turnRequestOps() turn_request.Ops {
     return .{
@@ -4506,90 +4507,29 @@ fn runOneTurn(m: *tui.Model, user_text: []const u8, iteration: usize) !bool {
     return executeTurnRequest(m, gpa, s, &tstate, user_text, iteration, turn_t0, msgs_wire);
 }
 
-fn executeTurnRequest(
-    m: *tui.Model,
-    gpa: std.mem.Allocator,
-    s: *session_mod.Session,
-    tstate: *TurnCtx,
-    user_text: []const u8,
-    iteration: usize,
-    turn_t0: i128,
-    msgs_wire: []chat.ChatMessage,
-) !bool {
-    var pick = pickTarget(m);
-
-    var http = http_client.Http.init(gpa, io_global);
-    defer http.deinit();
-
-    if (!ensureTurnModelReady(m, &http, &pick)) return false;
-
-    const active_pick = pick;
-    var used_cheap = false;
-    if (maybeActivateCheapRouter(m, &pick)) used_cheap = true;
-    defer setAnswering("");
-
-    chat.cancel_current.store(false, .seq_cst);
-    if (iteration > 0) {
-        // Show the same wall the loop actually uses. Reporting 12 here while
-        // the loop runs to 60 made the status line lie about the work left.
-        const limit = loopHardLimit(m);
-        const it = std.fmt.allocPrint(
-            gpa,
-            "thinking · iteration {d}/{d}",
-            .{ iteration + 1, limit },
-        ) catch "Thinking";
-        setStatusWithZo(m, .thinking, it);
-    } else {
-        setStatusWithZo(m, .thinking, "Thinking");
-    }
-
-    var attempt: usize = 0;
-    var rotations: u8 = 0;
-    const denied = try buildDeniedToolNames(gpa);
-    while (true) : (attempt += 1) {
-        const body_buf = try bodyBuf(gpa);
-        var sarena = std.heap.ArenaAllocator.init(gpa);
-        defer sarena.deinit();
-        var url_buf: [1024]u8 = undefined;
-        var extra_hdrs_buf: [2]http_client.Http.ExtraHeader = undefined;
-        const req = try prepareTurnRequest(
-            m,
-            pick,
-            msgs_wire,
-            denied,
-            sarena.allocator(),
-            body_buf,
-            &url_buf,
-            &extra_hdrs_buf,
-        );
-
-        chat.streamChat(
-            gpa,
-            &http,
-            req.url,
-            req.bearer,
-            @constCast(req.body),
-            .{
-                .userdata = tstate,
-                .onDelta = onDelta,
-                .onReasoning = onReasoning,
-                .onToolCall = onToolCall,
-                .onFinish = onFinish,
-            },
-            pick.kind,
-            true,
-            req.extra_headers,
-        ) catch |err| {
-            switch (handleTurnStreamError(gpa, m, err, attempt, active_pick, &pick, &used_cheap, &rotations)) {
-                .retry_request => continue,
-                .cancelled => return false,
-                .fail => |e| return e,
-            }
-        };
-        break;
-    }
-
-    return finalizeTurnAfterStream(m, gpa, s, tstate, pick, user_text, iteration, turn_t0);
+/// The retry/streaming loop lives in `agent/turn_stream.zig`.
+fn turnStreamOps() turn_stream.Ops {
+    return .{
+        .io = io_global,
+        .pick_target = pickTarget,
+        .ensure_model_ready = ensureTurnModelReady,
+        .maybe_cheap = maybeActivateCheapRouter,
+        .set_answering = setAnswering,
+        .loop_hard_limit = loopHardLimit,
+        .set_status = setStatusWithZo,
+        .build_denied = buildDeniedToolNames,
+        .body_buf = bodyBuf,
+        .prepare_request = prepareTurnRequest,
+        .on_delta = onDelta,
+        .on_reasoning = onReasoning,
+        .on_tool_call = onToolCall,
+        .on_finish = onFinish,
+        .handle_stream_error = handleTurnStreamError,
+        .finalize = finalizeTurnAfterStream,
+    };
+}
+fn executeTurnRequest(m: *tui.Model, gpa: std.mem.Allocator, s: *session_mod.Session, tstate: *TurnCtx, user_text: []const u8, iteration: usize, turn_t0: i128, msgs_wire: []chat.ChatMessage) !bool {
+    return turn_stream.executeTurnRequest(m, gpa, s, tstate, user_text, iteration, turn_t0, msgs_wire, turnStreamOps());
 }
 
 fn filesWrittenCountForTurn() usize {
