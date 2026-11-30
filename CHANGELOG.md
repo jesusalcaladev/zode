@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - keep explicit file operations on board cards instead of labeling them net (tui) [`a8edce55`](https://github.com/jesusalcaladev/zode/commit/a8edce55)
 - make the permission scene exercise the real modal (tui) [`e2cc417b`](https://github.com/jesusalcaladev/zode/commit/e2cc417b)
 
+### Chores
+
+- remove orphaned session fixtures [`4e1fff77`](https://github.com/jesusalcaladev/zode/commit/4e1fff77)
+
 ### Documentation
 
 - audit every TUI surface and fix the ask scene sample (tui) [`2b77d244`](https://github.com/jesusalcaladev/zode/commit/2b77d244)
@@ -66,7 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract worktree tool and command dispatch (agent) [`88034489`](https://github.com/jesusalcaladev/zode/commit/88034489)
 - extract review, memory and config tools (agent) [`98b6790b`](https://github.com/jesusalcaladev/zode/commit/98b6790b)
 - extract shell mode and subagent batch policy (agent) [`a84e7949`](https://github.com/jesusalcaladev/zode/commit/a84e7949)
-- extract the subagent runner and completion queue (agent) [`363f4a88`](https://github.com/jesusalcaladev/zode/commit/363f4a88)
+- extract the subagent runner and completion queue (agent) [`f6801ab8`](https://github.com/jesusalcaladev/zode/commit/f6801ab8)
+- extract session picker, rename, branch and resume (agent) [`c38f3a17`](https://github.com/jesusalcaladev/zode/commit/c38f3a17)
 
 ### Performance
 

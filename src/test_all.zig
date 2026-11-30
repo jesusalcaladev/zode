@@ -51,6 +51,7 @@ pub const shell = @import("agent/shell.zig");
 pub const subagent_policy = @import("agent/subagent_policy.zig");
 pub const subagent_bg = @import("agent/subagent_bg.zig");
 pub const subagent_runner = @import("agent/subagent_runner.zig");
+pub const session_ops = @import("agent/session_ops.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");
