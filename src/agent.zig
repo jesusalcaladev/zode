@@ -3107,6 +3107,8 @@ fn appendFinishedAutoCheckNote(m: *tui.Model, gpa: std.mem.Allocator, s: *sessio
 
 /// Wire assembly lives in `agent/turn_wire.zig`.
 const turn_wire = @import("agent/turn_wire.zig");
+const goal_apply = @import("agent/goal_apply.zig");
+const plan_file = @import("agent/plan_file.zig");
 const WireSnapshot = struct { msgs: []chat.ChatMessage, mentions_in: MentionCount };
 fn turnWireOps() turn_wire.Ops {
     return .{
@@ -4163,250 +4165,44 @@ fn withMentions(arena: std.mem.Allocator, msgs: []chat.ChatMessage, count: *Ment
 /// several messages back that compaction is allowed to elide. `[Plan]` is the
 /// same trick as `[Skills]`: a user message, after the cacheable prefix, with
 /// the exact thing "the plan" names.
-fn planFilePath(alloc: std.mem.Allocator) []const u8 {
-    const id: []const u8 = if (session) |s| s.id[0..] else "current";
-    return std.fmt.allocPrint(alloc, ".zode/plans/{s}.md", .{id}) catch ".zode/plans/current.md";
-}
-
-// ── plan file sync: .zode/plans/<id>.md is the source of truth ────────────
-// The [Plan] user message is only the view (cacheable after the prefix);
-// the file survives /clear, --resume and manual edits. Load happens on
-// entering Build and at loop checkpoints; write on every attach.
 var plan_file_mtime: i96 = 0;
 var plan_file_mtime_live: bool = false;
 
+/// Plan-file sync lives in `agent/plan_file.zig`.
+fn planCtx() plan_file.Ctx {
+    return .{
+        .io = io_global,
+        .session = &session,
+        .plan_mtime = &plan_file_mtime,
+        .plan_mtime_live = &plan_file_mtime_live,
+    };
+}
+fn planFilePath(alloc: std.mem.Allocator) []const u8 {
+    return plan_file.planFilePath(alloc, planCtx());
+}
 fn planFileStatMtime(m: *tui.Model) i96 {
-    if (!m.io_ready) return 0;
-    var path_buf: [512]u8 = undefined;
-    const path = if (session) |s|
-        std.mem.print(&path_buf, ".zode/plans/{s}.md", .{s.id[0..]}) catch ".zode/plans/current.md"
-    else
-        ".zode/plans/current.md";
-    const st = std.Io.Dir.cwd().statFile(io_global, path, .{}) catch return 0;
-    return st.mtime.nanoseconds;
+    return plan_file.planFileStatMtime(m, planCtx());
 }
-
 fn loadPlanFileIfChanged(m: *tui.Model) void {
-    if (!m.io_ready) return;
-    const mt = planFileStatMtime(m);
-    if (plan_file_mtime_live and mt <= plan_file_mtime) return;
-    if (mt == 0) return;
-    loadPlanFile(m);
-    plan_file_mtime = mt;
-    plan_file_mtime_live = true;
+    plan_file.loadPlanFileIfChanged(m, planCtx());
 }
-
 fn writePlanFile(m: *tui.Model) void {
-    if (!m.io_ready) return;
-    const plan = m.planCopy();
-    if (plan.isEmpty()) return;
-    var path_buf: [512]u8 = undefined;
-    const path = if (session) |s|
-        std.mem.print(&path_buf, ".zode/plans/{s}.md", .{s.id[0..]}) catch ".zode/plans/current.md"
-    else
-        ".zode/plans/current.md";
-    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const dir = std.fs.path.dirname(path) orelse return;
-    std.Io.Dir.cwd().createDirPath(io_global, dir) catch return;
-    var f = std.Io.Dir.cwd().createFile(io_global, path, .{ .truncate = true }) catch return;
-    defer f.close(io_global);
-    var bw: [8192]u8 = undefined;
-    var fw = f.writer(io_global, &bw);
-    const w = &fw.interface;
-    const id = if (session) |s| s.id[0..] else "current";
-    w.print("# Plan {s}\n\n", .{id}) catch return;
-    if (plan.objectiveOf().len > 0) w.print("## Objective\n{s}\n\n", .{plan.objectiveOf()}) catch return;
-    if (plan.approachOf().len > 0) w.print("## Approach\n{s}\n\n", .{plan.approachOf()}) catch return;
-    if (plan.guardrailsOf().len > 0) w.print("## Guardrails\n{s}\n\n", .{plan.guardrailsOf()}) catch return;
-    w.print("## Steps ({d}/{d} done)\n\n", .{ plan.doneCount(), plan.len }) catch return;
-    for (plan.items[0..plan.len]) |it| {
-        const mark = switch (it.status) {
-            .done => "x",
-            .pending => " ",
-            .in_progress => " ",
-        };
-        w.print("- [{s}] {s} ({s})\n", .{ mark, it.textOf(), @tagName(it.status) }) catch return;
-        if (it.howOf().len > 0) w.print("  - how: {s}\n", .{it.howOf()}) catch return;
-        if (it.verifyOf().len > 0) w.print("  - verify: {s}\n", .{it.verifyOf()}) catch return;
-    }
-    fw.interface.flush() catch {};
-    _ = a;
+    plan_file.writePlanFile(m, planCtx());
 }
-
 fn loadPlanFile(m: *tui.Model) void {
-    if (!m.io_ready) return;
-    var path_buf: [512]u8 = undefined;
-    const path = if (session) |s|
-        std.mem.print(&path_buf, ".zode/plans/{s}.md", .{s.id[0..]}) catch ".zode/plans/current.md"
-    else
-        ".zode/plans/current.md";
-    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const data = std.Io.Dir.cwd().readFileAlloc(io_global, path, a, .limited(64 * 1024)) catch return;
-
-    var plan = plan_mod.Plan.init();
-    var section: enum { none, objective, approach, guardrails, steps } = .none;
-    var obj_buf: [plan_mod.objective_max]u8 = undefined;
-    var obj_len: usize = 0;
-    var app_buf: [plan_mod.approach_max]u8 = undefined;
-    var app_len: usize = 0;
-    var grd_buf: [plan_mod.guardrails_max]u8 = undefined;
-    var grd_len: usize = 0;
-    var last_item: ?u8 = null;
-
-    var lines = std.mem.splitScalar(u8, data, '\n');
-    while (lines.next()) |line| {
-        const raw = std.mem.trimEnd(u8, line, "\r");
-        const t = std.mem.trim(u8, raw, " \t");
-        if (std.mem.eql(u8, t, "## Objective")) {
-            section = .objective;
-            continue;
-        }
-        if (std.mem.eql(u8, t, "## Approach")) {
-            section = .approach;
-            continue;
-        }
-        if (std.mem.eql(u8, t, "## Guardrails")) {
-            section = .guardrails;
-            continue;
-        }
-        if (std.mem.startsWith(u8, t, "## Steps")) {
-            section = .steps;
-            continue;
-        }
-        if (std.mem.startsWith(u8, t, "# ")) continue;
-
-        if (std.mem.startsWith(u8, t, "- [")) {
-            if (plan.len >= plan_mod.max_items) {
-                last_item = null;
-                continue;
-            }
-            const close = std.mem.indexOf(u8, t, "] ") orelse continue;
-            const rest = t[close + 2 ..];
-            var text_end = rest.len;
-            var status: plan_mod.Status = .pending;
-            if (std.mem.lastIndexOf(u8, rest, " (")) |p| {
-                const tail = rest[p + 2 ..];
-                if (tail.len > 0 and tail[tail.len - 1] == ')') {
-                    const inside = tail[0 .. tail.len - 1];
-                    status = plan_mod.Status.parse(inside) orelse .pending;
-                }
-                text_end = p;
-            }
-            const text = std.mem.trim(u8, rest[0..text_end], " \t");
-            if (text.len == 0) continue;
-            var it = plan_mod.Item{ .status = status };
-            const cp = @min(text.len, plan_mod.text_max);
-            @memcpy(it.text[0..cp], text[0..cp]);
-            it.len = @intCast(cp);
-            plan.items[plan.len] = it;
-            last_item = plan.len;
-            plan.len += 1;
-            section = .steps;
-            continue;
-        }
-
-        if (section == .steps and last_item != null and std.mem.startsWith(u8, raw, "  - ")) {
-            const sub = raw[4..];
-            if (std.mem.startsWith(u8, sub, "how: ")) {
-                const v = sub["how: ".len..];
-                const cp = @min(v.len, plan_mod.how_max);
-                @memcpy(plan.items[last_item.?].how[0..cp], v[0..cp]);
-                plan.items[last_item.?].how_len = @intCast(cp);
-            } else if (std.mem.startsWith(u8, sub, "verify: ")) {
-                const v = sub["verify: ".len..];
-                const cp = @min(v.len, plan_mod.verify_max);
-                @memcpy(plan.items[last_item.?].verify[0..cp], v[0..cp]);
-                plan.items[last_item.?].verify_len = @intCast(cp);
-            }
-            continue;
-        }
-
-        if (t.len == 0) continue;
-        switch (section) {
-            .objective => appendPlanText(&obj_buf, &obj_len, t),
-            .approach => appendPlanText(&app_buf, &app_len, t),
-            .guardrails => appendPlanText(&grd_buf, &grd_len, t),
-            else => {},
-        }
-    }
-    if (plan.len == 0) return;
-    _ = plan.setBrief(.{
-        .objective = obj_buf[0..obj_len],
-        .approach = app_buf[0..app_len],
-        .guardrails = grd_buf[0..grd_len],
-    });
-    m.replacePlan(plan);
+    plan_file.loadPlanFile(m, planCtx());
 }
-
 fn appendPlanText(buf: []u8, len: *usize, text: []const u8) void {
-    if (len.* >= buf.len) return;
-    if (len.* > 0 and len.* < buf.len) {
-        buf[len.*] = '\n';
-        len.* += 1;
-    }
-    const avail = buf.len - len.*;
-    const cp = @min(text.len, avail);
-    @memcpy(buf[len.*..][0..cp], text[0..cp]);
-    len.* += cp;
+    plan_file.appendPlanText(buf, len, text, planCtx());
 }
-
 fn syncPlanFile(m: *tui.Model) void {
-    writePlanFile(m);
+    plan_file.syncPlanFile(m, planCtx());
 }
-
 fn attachPlanContext(m: *tui.Model, s: *session_mod.Session) void {
-    const plan = m.planCopy();
-    if (plan.isEmpty()) return;
-    writePlanFile(m);
-    // `details` allocates (a Writer over an arena); one arena per turn, because
-    // the text is copied into the session right after.
-    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
-    defer arena_state.deinit();
-    const details = plan.details(arena_state.allocator());
-    const text = std.fmt.allocPrint(
-        s.allocator,
-        "[Plan] The todo list on screen right now. Act on it when the user asks for it, and keep the steps in order.\n{s}",
-        .{details},
-    ) catch return;
-    defer s.allocator.free(text); // `append` COPIES it.
-
-    // Already in context? Compare against the LAST plan message: the same list
-    // twice is tokens for nothing, and a new one only when a step changed.
-    var i = s.messages.items.len;
-    while (i > 0) {
-        i -= 1;
-        const msg = s.messages.items[i];
-        if (msg.role != .user or !std.mem.startsWith(u8, msg.content, "[Plan]")) continue;
-        if (std.mem.eql(u8, msg.content, text)) return;
-        break;
-    }
-    s.append(.user, text) catch {};
+    plan_file.attachPlanContext(m, s, planCtx());
 }
-
-/// Puts the verified facts into the conversation when they changed, for the
-/// same reason `[Plan]` exists: the tool results that proved them are
-/// exactly what tier-1 compaction elides, and a resumed session may not carry
-/// them at all. Attached only when it changed, so the cost is one short
-/// message per new or invalidated fact and not one per turn.
 fn attachFactsContext(m: *tui.Model, s: *session_mod.Session) void {
-    const facts = m.factsCopy();
-    if (facts.isEmpty()) return;
-    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
-    defer arena_state.deinit();
-    const text = facts.render(arena_state.allocator()) orelse return;
-    var i = s.messages.items.len;
-    while (i > 0) {
-        i -= 1;
-        const msg = s.messages.items[i];
-        if (msg.role != .user or !std.mem.startsWith(u8, msg.content, "[Facts]")) continue;
-        if (std.mem.eql(u8, msg.content, text)) return;
-        break;
-    }
-    s.append(.user, text) catch {};
+    plan_file.attachFactsContext(m, s, planCtx());
 }
 
 /// One poll at the start of a turn: did a file the model has in context
@@ -4870,84 +4666,9 @@ fn finalizeTurnAfterStream(
 pub const applyPlanTo = plan_apply.applyPlanTo;
 pub const applyPlanPatchTo = plan_apply.applyPlanPatchTo;
 
-/// Applies a `goal` tool call to the session's goal, and returns the line the model
-/// reads.
-///
-/// ## Why it lives here and not in the tool
-///
-/// The same reason `applyPlanCall` does: the goal lives in the `Model`, which is the
-/// TUI's, and the tool has no `Model`. Intercepted in the agent loop, after the tool
-/// returns, so BOTH runners (the TUI and `--chat`) get it by going through the same
-/// place — the recurring bug of this repo is a second, lesser implementation of the
-/// agent, and this is the piece that would drift first.
-///
-/// ## Why the verdict is a TOOL and not the harness asking
-///
-/// The harness cannot tell whether an objective was reached. Only the model can, and
-/// only by committing: "here is the evidence" is a different claim from "I think it
-/// worked". A harness that guessed would either stop on unfinished work or never stop.
+/// Goal verdict application lives in `agent/goal_apply.zig`.
 pub fn applyGoalCall(m: *tui.Model, args_json: []const u8, arena: std.mem.Allocator) void {
-    // NOT a plain `catch return`: a call that cannot be read has to say so. Silently
-    // dropping it is the same failure as the one this function used to have — the model
-    // gets no answer, cannot tell whether the verdict landed, and the turn runs to the
-    // ceiling. The refusal is what lets it try again.
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch {
-        m.pushInfoFmt("goal: the arguments were not valid JSON — {s}", .{goal_err_text(error.BadArgs)});
-        return;
-    };
-    if (parsed != .object) {
-        m.pushInfoFmt("goal: the arguments were not a JSON object — {s}", .{goal_err_text(error.BadArgs)});
-        return;
-    }
-    const v = goal_mod.parseVerdict(parsed.object, arena) catch |err| {
-        // The model gets the SAME refusal the parser gives a human, in words, because a
-        // bare `error.BadStatus` is not something it can act on. `goal` is the one tool
-        // whose error text decides whether the turn can finish.
-        //
-        // `pushInfoFmt` and NOT `pushInfoOwned(allocPrint(arena, …))`: `arena` here is
-        // the TURN's arena, and `pushInfoOwned` frees with the model's allocator. That
-        // is an "Invalid free" on every single refusal — which is every time the model
-        // gets the verdict wrong, the one path that most needs to work. The symptom was
-        // a test crashing with `signal ABRT` while the refusal under test was a typo.
-        m.pushInfoFmt("goal: {s}", .{goal_err_text(err)});
-        return;
-    };
-
-    var g = m.goal;
-    g.status = v.status;
-    @memcpy(g.summary[0..v.summary.len], v.summary);
-    g.summary_len = v.summary.len;
-    const ub = if (v.unblock.len > 0) v.unblock else "";
-    @memcpy(g.unblock[0..ub.len], ub);
-    g.unblock_len = ub.len;
-    m.goal = g;
-
-    switch (v.status) {
-        .met => {
-            m.pushInfoFmt("goal met: {s}", .{v.summary});
-            setStatusWithZo(m, .done, "Goal met");
-        },
-        .blocked => {
-            // Said the way the user needs it: what is wrong, and what would change it.
-            // A blocker without the second half is a shrug and reads as one.
-            m.pushInfoFmt("goal blocked: {s}", .{v.summary});
-            if (ub.len > 0) m.pushInfoFmt("  would unblock it: {s}", .{ub});
-            setStatusWithZo(m, .warn, "Goal blocked");
-        },
-        .none => {},
-    }
-}
-
-fn goal_err_text(err: anyerror) []const u8 {
-    return switch (err) {
-        error.MissingStatus => "goal needs a `status`: \"met\" if the objective is reached (with the evidence), or \"blocked\" if it cannot be done here (with `what_would_unblock`).",
-        error.BadStatus => "`status` must be `met` or `blocked`. Nothing else ends the turn, so do not invent a third one.",
-        error.MissingSummary => "goal needs a `summary`: what you finished and how you know, or why it cannot be done.",
-        error.SummaryTooShort => "the `summary` is too short to be one. Say what happened and what proves it.",
-        error.MissingUnblock => "`blocked` needs `what_would_unblock`: the one thing that would change the answer. Without it the harness cannot tell a real blocker from giving up.",
-        error.BadArgs => "the arguments could not be read as JSON. Send the two fields as a JSON object.",
-        else => "the goal verdict was not understood; send status plus summary.",
-    };
+    goal_apply.applyGoalCall(m, args_json, arena, .{ .set_status = setStatusWithZo });
 }
 
 /// The TUI's half: same functions, plus the status line and the screen.
@@ -11015,73 +10736,6 @@ test "the YOLO mode note is in the prompt, because the model has to know BEFORE 
     const composed = buildSystemPrompt(a, &out, null, true);
     try std.testing.expect(std.mem.indexOf(u8, composed, "YOLO MODE is on") != null);
     try std.testing.expect(std.mem.indexOf(u8, composed, "MENTION it in your final summary") != null);
-}
-
-test "a `goal` CALL reaches the Model, which the two pure tests could not see" {
-    // The bug this pins, measured: `applyGoalCall` existed, `toolGoal` existed, the
-    // schema was declared, the model called the tool and the tool answered "recorded:
-    // the goal is BLOCKED" — and the harness never applied it, ran to the hard ceiling
-    // and printed `the goal was never decided`.
-    //
-    // `goal.test` checked the PARSING and `tools.dispatch` checked the TEXT. Neither
-    // went from a tool call to the Model, so the seam between them had nothing watching
-    // it. This goes through `applyGoalCall` exactly as `execOneCall` does, which is the
-    // only level at which the bug was visible.
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    var m = tui.Model.init(std.testing.allocator);
-    defer m.deinit();
-
-    // No goal set: the call still has to land, because refusing it would leave the turn
-    // with no way to finish and no message about why.
-    try std.testing.expectEqual(goal_mod.Status.none, m.goal.status);
-
-    const blocked =
-        \\{"status":"blocked","summary":"the upstream service is down","what_would_unblock":"a working key"}
-    ;
-    applyGoalCall(&m, blocked, arena);
-
-    try std.testing.expectEqual(goal_mod.Status.blocked, m.goal.status);
-    try std.testing.expectEqualStrings("the upstream service is down", m.goal.say());
-    try std.testing.expectEqualStrings("a working key", m.goal.whatUnblocks());
-
-    const met =
-        \\{"status":"met","summary":"the build passes"}
-    ;
-    applyGoalCall(&m, met, arena);
-    try std.testing.expectEqual(goal_mod.Status.met, m.goal.status);
-    try std.testing.expectEqualStrings("the build passes", m.goal.say());
-}
-
-test "a malformed goal call leaves the goal OPEN and says why, and never closes it" {
-    // The dangerous direction is silent: if a bad call set the status anyway, the turn
-    // would end as "goal met" or "goal blocked" on a call the model never made.
-    var m = tui.Model.init(std.testing.allocator);
-    defer m.deinit();
-
-    // Four ways of being wrong, including the one that matters most: `blocked`
-    // without `what_would_unblock` must NOT be taken, because a goal that can be
-    // given up without saying what would fix it is a goal that gets given up.
-    //
-    // Multiline literals throughout: a JSON string in a plain Zig literal needs
-    // `\"` everywhere, and a heredoc that writes those doubles them into
-    // `{\\"status...`, which stops compiling three characters later with "expected
-    // ',' after initializer" — pointing at a line with nothing wrong on it.
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    for ([_][]const u8{
-        "{\"status\":\"finishd\",\"summary\":\"typo\"}",
-        "{\"summary\":\"no status\"}",
-        "{\"status\":\"blocked\",\"summary\":\"no unblocker\"}",
-        "not json at all",
-    }) |bad| {
-        applyGoalCall(&m, bad, arena);
-        try std.testing.expectEqual(goal_mod.Status.none, m.goal.status);
-    }
 }
 
 test "polling a background job is not a loop, and the guard stays blind to it" {
