@@ -79,7 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract the streaming retry loop (agent) [`12b97d20`](https://github.com/jesusalcaladev/zode/commit/12b97d20)
 - extract model palette item building (agent) [`8dde7929`](https://github.com/jesusalcaladev/zode/commit/8dde7929)
 - extract provider/model application (agent) [`d5263ec6`](https://github.com/jesusalcaladev/zode/commit/d5263ec6)
-- extract provider key connect/disconnect (agent) [`2c4cea73`](https://github.com/jesusalcaladev/zode/commit/2c4cea73)
+- extract provider key connect/disconnect (agent) [`21264cd9`](https://github.com/jesusalcaladev/zode/commit/21264cd9)
+- extract pipeline gate and finishing (agent) [`738cb31d`](https://github.com/jesusalcaladev/zode/commit/738cb31d)
 
 ### Performance
 

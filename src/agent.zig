@@ -12873,37 +12873,10 @@ fn runPipelineReviewStage(
 /// Phase 32.3: four CHEAP local checks before any expensive pipeline stage
 /// (an explorer subagent, a container, ...). Fail-OPEN: an unreadable signal
 /// proceeds with a note, never a wall. Messages go to the user via `pushInfo`.
+/// The pipeline spend gate lives in `agent/pipeline_gate.zig`.
+const pipeline_gate = @import("agent/pipeline_gate.zig");
 fn pipelineSpendGate(m: *tui.Model, arena: std.mem.Allocator, io: std.Io) bool {
-    var inputs = spendgate_mod.Inputs{};
-
-    // 1. merge-base with main exists.
-    const mb = bg_tool.runForeground(arena, io,
-        "git merge-base HEAD main 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD master 2>/dev/null",
-        5, 512) catch null;
-    if (mb) |r| {
-        inputs.has_merge_base = r.term != null and r.term.?.exited == 0 and std.mem.trim(u8, r.stdout, " \t\r\n").len > 0;
-    } else {
-        // Not a git repo / git missing: fail open, proceed with a note.
-        inputs.quota_readable = false;
-    }
-
-    // 2. non-empty diff (--shortstat) against that base.
-    const diff = bg_tool.runForeground(arena, io, "git diff --shortstat HEAD 2>/dev/null", 5, 1024) catch null;
-    if (diff) |r| {
-        inputs.has_changes = r.term != null and r.term.?.exited == 0 and std.mem.trim(u8, r.stdout, " \t\r\n").len > 0;
-    }
-
-    // 3. repo not too large (count tracked files). Unreadable -> 0 -> fail open.
-    const files = bg_tool.runForeground(arena, io, "git ls-files 2>/dev/null | wc -l", 8, 64) catch null;
-    if (files) |r| {
-        if (r.term != null and r.term.?.exited == 0) {
-            inputs.repo_files = std.fmt.parseInt(usize, std.mem.trim(u8, r.stdout, " \t\r\n"), 10) catch 0;
-        }
-    }
-
-    const v = spendgate_mod.decide(arena, inputs) catch return true;
-    for (v.notes) |note| m.pushInfo(note);
-    return v.kind == .proceed;
+    return pipeline_gate.pipelineSpendGate(m, arena, io);
 }
 
 fn runPipeline(m: *tui.Model, task_text: []const u8) void {
@@ -12992,26 +12965,24 @@ fn runPipeline(m: *tui.Model, task_text: []const u8) void {
     finishPipelineRun(m, verdict, tests_passed, io, run_dir);
 }
 
-fn finishPipelineRun(
-    m: *tui.Model,
-    verdict: pipeline_mod.Verdict,
-    tests_passed: bool,
-    io: std.Io,
-    run_dir: []const u8,
-) void {
-    m.setPipelineStage("done");
-    const verify_label = if (verdict.omit_tests)
-        pipeline_mod.verifyWord(.skipped)
-    else if (tests_passed)
-        pipeline_mod.verifyWord(.passed)
-    else if (testplan_mod.planAt(io, ".")) |_|
-        pipeline_mod.verifyWord(.failed)
-    else
-        pipeline_mod.verifyWord(.not_detectable);
-    m.pushInfoFmt("· pipeline: done — {s} — artifacts in {s}", .{ verify_label, run_dir });
-    m.streamEnd();
-    setStatusWithZo(m, if (tests_passed or verdict.omit_tests) .done else .warn, "Pipeline done");
-    endTurn(m, turn_stats.iterations, false);
+/// Pipeline finishing lives in `agent/pipeline_finish.zig`.
+const pipeline_finish = @import("agent/pipeline_finish.zig");
+fn pipelineFinishOps() pipeline_finish.Ops {
+    return .{
+        .set_status = setStatusWithZo,
+        .end_turn = endTurn,
+        .run_subagent = runPipelineSubagent,
+        .turn_iterations = struct { fn f() usize { return turn_stats.iterations; } }.f,
+    };
+}
+fn finishPipelineRun(m: *tui.Model, verdict: pipeline_mod.Verdict, tests_passed: bool, io: std.Io, run_dir: []const u8) void {
+    pipeline_finish.finishPipelineRun(m, verdict, tests_passed, io, run_dir, pipelineFinishOps());
+}
+fn resolveCodeReviewPrompt(m: *tui.Model, arena: std.mem.Allocator, io: std.Io, trimmed: []const u8) ?[]const u8 {
+    return pipeline_finish.resolveCodeReviewPrompt(m, arena, io, trimmed, pipelineFinishOps());
+}
+fn finishCodeReviewRun(m: *tui.Model, prompt: []const u8, run_dir: []const u8) void {
+    pipeline_finish.finishCodeReviewRun(m, prompt, run_dir, pipelineFinishOps());
 }
 
 /// `/code-review [paths...]` — the review stage alone, on demand.
@@ -13022,36 +12993,6 @@ fn finishPipelineRun(
 /// developer to act on.
 const ReviewPromptBuild = pipeline_support.ReviewPromptBuild;
 
-fn resolveCodeReviewPrompt(m: *tui.Model, arena: std.mem.Allocator, io: std.Io, trimmed: []const u8) ?[]const u8 {
-    if (trimmed.len == 0) {
-        switch (pipeline_support.buildDiffReviewPrompt(arena, io)) {
-            .prompt => |p| return p,
-            .nothing_to_review => {
-                m.pushFeedback("Code-review: nothing to review — the working tree is clean");
-                m.streamEnd();
-                setStatusWithZo(m, .done, "Code-review done");
-                endTurn(m, turn_stats.iterations, false);
-                return null;
-            },
-            .compose_failed => {
-                m.pushError("Code-review: could not compose the review prompt");
-                m.streamEnd();
-                endTurn(m, turn_stats.iterations, false);
-                return null;
-            },
-        }
-    }
-    switch (pipeline_support.buildFilesReviewPrompt(arena, io, trimmed)) {
-        .prompt => |p| return p,
-        .nothing_to_review => unreachable,
-        .compose_failed => {
-            m.pushError("Code-review: could not compose the review prompt");
-            m.streamEnd();
-            endTurn(m, turn_stats.iterations, false);
-            return null;
-        },
-    }
-}
 fn runCodeReview(m: *tui.Model, arg: []const u8) void {
     const gpa = m.allocator;
     const io = io_global;
@@ -13079,20 +13020,6 @@ fn runCodeReview(m: *tui.Model, arg: []const u8) void {
     const prompt = resolveCodeReviewPrompt(m, arena, io, trimmed) orelse return;
 
     finishCodeReviewRun(m, prompt, run_dir);
-}
-
-fn finishCodeReviewRun(m: *tui.Model, prompt: []const u8, run_dir: []const u8) void {
-    var rep: subagent_mod.Report = undefined;
-    const report = runPipelineSubagent(m, &rep, "reviewer", prompt, run_dir, "review.md");
-    const counts = pipeline_mod.parseReviewReport(report);
-    m.streamEnd();
-    setStatusWithZo(m, .done, "Code-review done");
-    m.pushFeedbackFmt("Code-review: {d} high · {d} medium · {d} low", .{ counts.high, counts.medium, counts.low });
-    m.pushFeedbackFmt("Report: {s}/review.md", .{run_dir});
-    if (counts.high > 0) {
-        m.pushFeedback("To fix the high-severity findings, say so — the harness will not touch tests to make them pass");
-    }
-    endTurn(m, turn_stats.iterations, false);
 }
 
 fn pipelineTesterPermOps() pipeline_tester_perm.Ops {
