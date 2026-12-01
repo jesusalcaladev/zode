@@ -5546,174 +5546,49 @@ fn listenCall(m: *tui.Model, args_json: []const u8, arena: std.mem.Allocator) us
     return 1;
 }
 
-fn execOneCall(
-    m: *tui.Model,
-    s: *session_mod.Session,
-    call: TurnCtx.Call,
-    arena: std.mem.Allocator,
-    denied: *usize,
-    budget: *ResultBudget,
-) usize {
-    const Ctx = struct {};
-    var ctx = Ctx{};
-    const H = struct {
-        fn permAns(a: tui.Model.PermAnswer) tool_exec.PermAnswer {
-            return switch (a) {
-                .allow => .allow,
-                .allow_always => .allow_always,
-                .allow_sandbox => .allow_sandbox,
-                .deny => .deny,
-                .none => .none,
-            };
-        }
-        fn toolArgSummaryFn(p: *anyopaque, name: []const u8, args_json: []const u8, a: std.mem.Allocator) []const u8 {
-            _ = p;
-            return toolArgSummary(name, args_json, a);
-        }
-        fn toolTimelineLabelFn(p: *anyopaque, name: []const u8, args_json: []const u8, arg: []const u8, a: std.mem.Allocator) []const u8 {
-            _ = p;
-            return toolTimelineLabel(name, args_json, arg, a);
-        }
-        fn toolResultSummaryFn(p: *anyopaque, name: []const u8, res: []const u8, a: std.mem.Allocator) []const u8 {
-            _ = p;
-            return toolResultSummary(name, res, a);
-        }
-        fn setStatusToolingFn(p: *anyopaque, m_: *tui.Model, text: []const u8) void {
-            _ = p;
-            setStatusWithZo(m_, .tooling, text);
-        }
-        fn pushToolStartFn(p: *anyopaque, m_: *tui.Model, name: []const u8, label: []const u8) void {
-            _ = p;
-            m_.pushToolStart(name, label);
-        }
-        fn pushToolDoneFn(p: *anyopaque, m_: *tui.Model, name: []const u8, summary: []const u8, ms: u64, text: []const u8, ok: ?bool) void {
-            _ = p;
-            m_.pushToolDone(name, summary, ms, text, ok);
-        }
-        fn permAutoAllowedFn(p: *anyopaque, name: []const u8, arg: []const u8, args_json: []const u8, a: std.mem.Allocator) bool {
-            _ = p;
-            return permAutoAllowed(name, arg, args_json, a);
-        }
-        fn permNeedsDialogFn(p: *anyopaque, perm_tools: []const []const u8) bool {
-            _ = p;
-            return permNeedsDialog(perm_tools);
-        }
-        fn rememberAlwaysAllowFn(p: *anyopaque, m_: *tui.Model, name: []const u8, arg: []const u8, args_json: []const u8, perm_tools: []const []const u8, a: std.mem.Allocator) void {
-            _ = p;
-            rememberAlwaysAllow(m_, name, arg, args_json, perm_tools, a);
-        }
-        fn requestPermissionFn(p: *anyopaque, m_: *tui.Model, name: []const u8, detail: []const u8) tool_exec.PermAnswer {
-            _ = p;
-            return permAns(m_.requestPermission(name, detail));
-        }
-        fn requestPermissionOnceFn(p: *anyopaque, m_: *tui.Model, name: []const u8, detail: []const u8) tool_exec.PermAnswer {
-            _ = p;
-            return permAns(m_.requestPermissionOnce(name, detail));
-        }
-        fn setPermSuggestionFn(p: *anyopaque, m_: *tui.Model, s_: []const u8) void {
-            _ = p;
-            m_.setPermSuggestion(s_);
-        }
-        fn setPermRuleFn(p: *anyopaque, m_: *tui.Model, s_: []const u8) void {
-            _ = p;
-            m_.setPermRule(s_);
-        }
-        fn setPermSandboxAvailableFn(p: *anyopaque, m_: *tui.Model, v: bool) void {
-            _ = p;
-            m_.setPermSandboxAvailable(v);
-        }
-        fn permSuggestionFn(p: *anyopaque, name: []const u8, args_json: []const u8, a: std.mem.Allocator) ?[]const u8 {
-            _ = p;
-            return permSuggestion(name, args_json, a);
-        }
-        fn sandboxAvailableFn(p: *anyopaque, cmdv: []const u8, a: std.mem.Allocator) bool {
-            _ = p;
-            if (cmdv.len == 0 or !cmdsafety.isFlagged(cmdv, a)) return false;
-            const path = if (environ_global) |e| e.get("PATH") else null;
-            return sandbox_mod.detect(io_global, std.Io.Dir.cwd(), path) != .none;
-        }
-        fn bashCommandOfFn(p: *anyopaque, args_json: []const u8, a: std.mem.Allocator) []const u8 {
-            _ = p;
-            return bashCommandOf(args_json, a);
-        }
-        fn filePathOfFn(p: *anyopaque, args_json: []const u8, a: std.mem.Allocator) ?[]const u8 {
-            _ = p;
-            return filePathOf(args_json, a);
-        }
-        fn snapshotForUndoFn(p: *anyopaque, m_: *tui.Model, pth: []const u8, a: std.mem.Allocator) void {
-            _ = p;
-            snapshotForUndo(m_, pth, a);
-        }
-        fn prepareImageFn(p: *anyopaque, m_: *tui.Model, args_json: []const u8) ?[]const u8 {
-            _ = p;
-            return prepareImage(m_, args_json);
-        }
-        fn applyPlanCallFn(p: *anyopaque, m_: *tui.Model, args_json: []const u8, a: std.mem.Allocator) void {
-            _ = p;
-            applyPlanCall(m_, args_json, a);
-        }
-        fn applyGoalCallFn(p: *anyopaque, m_: *tui.Model, args_json: []const u8, a: std.mem.Allocator) void {
-            _ = p;
-            applyGoalCall(m_, args_json, a);
-        }
-        fn noteToolFn(p: *anyopaque) void {
-            _ = p;
-            turn_stats.noteTool();
-        }
-        fn noteDeniedFn(p: *anyopaque) void {
-            _ = p;
-            turn_stats.noteDenied();
-        }
-        fn noteReadFn(p: *anyopaque) void {
-            _ = p;
-            turn_stats.noteRead();
-        }
-        fn pushFileDiffAndNoteFn(p: *anyopaque, m_: *tui.Model, old: []const u8, after: []const u8, pth: []const u8) void {
-            _ = p;
-            const dc = m_.pushFileDiff(old, after, pth);
-            turn_stats.noteDiff(pth, dc);
-        }
-    };
-    const ops = tool_exec.ExecOneOps{
-        .ctx = @ptrCast(&ctx),
-        .toolArgSummary = H.toolArgSummaryFn,
-        .toolTimelineLabel = H.toolTimelineLabelFn,
-        .toolResultSummary = H.toolResultSummaryFn,
-        .setStatusTooling = H.setStatusToolingFn,
-        .pushToolStart = H.pushToolStartFn,
-        .pushToolDone = H.pushToolDoneFn,
-        .permAutoAllowed = H.permAutoAllowedFn,
-        .permNeedsDialog = H.permNeedsDialogFn,
-        .rememberAlwaysAllow = H.rememberAlwaysAllowFn,
-        .requestPermission = H.requestPermissionFn,
-        .requestPermissionOnce = H.requestPermissionOnceFn,
-        .setPermSuggestion = H.setPermSuggestionFn,
-        .setPermRule = H.setPermRuleFn,
-        .setPermSandboxAvailable = H.setPermSandboxAvailableFn,
-        .permSuggestion = H.permSuggestionFn,
-        .sandboxAvailable = H.sandboxAvailableFn,
-        .bashCommandOf = H.bashCommandOfFn,
-        .filePathOf = H.filePathOfFn,
-        .snapshotForUndo = H.snapshotForUndoFn,
-        .prepareImage = H.prepareImageFn,
-        .applyPlanCall = H.applyPlanCallFn,
-        .applyGoalCall = H.applyGoalCallFn,
-        .noteTool = H.noteToolFn,
-        .noteDenied = H.noteDeniedFn,
-        .noteRead = H.noteReadFn,
-        .pushFileDiffAndNote = H.pushFileDiffAndNoteFn,
-    };
-    const state = tool_exec.ExecState{
+/// Single tool execution lives in `agent/tool_exec_one.zig`.
+const tool_exec_one = @import("agent/tool_exec_one.zig");
+fn toolExecOneCtx() tool_exec_one.Ctx {
+    return .{
         .io = io_global,
         .yolo = yolo,
         .read_only = read_only,
-        .environ = environ_global,
+        .accept_edits = accept_edits,
+        .env = environ_global,
         .perm_rules = perm_rules,
         .hooks_set = &hooks_set,
-        .accept_edits = accept_edits,
+        .arg_summary = toolArgSummary,
+        .timeline_label = toolTimelineLabel,
+        .result_summary = toolResultSummary,
+        .set_status = setStatusWithZo,
+        .auto_allowed = permAutoAllowed,
+        .needs_dialog = permNeedsDialog,
+        .remember_always = rememberAlwaysAllow,
+        .perm_suggestion = permSuggestion,
+        .sandbox_available = struct {
+            fn f(cmdv: []const u8, a: std.mem.Allocator) bool {
+                if (cmdv.len == 0 or !cmdsafety.isFlagged(cmdv, a)) return false;
+                const path = if (environ_global) |e| e.get("PATH") else null;
+                return sandbox_mod.detect(io_global, std.Io.Dir.cwd(), path) != .none;
+            }
+        }.f,
+        .bash_command_of = bashCommandOf,
+        .file_path_of = filePathOf,
+        .snapshot_undo = snapshotForUndo,
+        .prepare_image = prepareImage,
+        .apply_plan = applyPlanCall,
+        .apply_goal = applyGoalCall,
+        .note_tool = struct { fn f() void { turn_stats.noteTool(); } }.f,
+        .note_denied = struct { fn f() void { turn_stats.noteDenied(); } }.f,
+        .note_read = struct { fn f() void { turn_stats.noteRead(); } }.f,
+        .note_diff = struct {
+            fn f(pth: []const u8, dc: tui.DiffCounts) void { turn_stats.noteDiff(pth, dc); }
+        }.f,
+        .listen = listenCall,
     };
-    if (std.mem.eql(u8, call.name, "listen")) return listenCall(m, call.args_json, arena);
-    return tool_exec.execOneCall(m, s, call, arena, denied, budget, state, ops);
+}
+fn execOneCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, denied: *usize, budget: *ResultBudget) usize {
+    return tool_exec_one.execOneCall(m, s, call, arena, denied, budget, toolExecOneCtx());
 }
 
 fn startedBackground(res: []const u8) bool {
