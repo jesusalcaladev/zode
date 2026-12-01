@@ -80,7 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract model palette item building (agent) [`8dde7929`](https://github.com/jesusalcaladev/zode/commit/8dde7929)
 - extract provider/model application (agent) [`d5263ec6`](https://github.com/jesusalcaladev/zode/commit/d5263ec6)
 - extract provider key connect/disconnect (agent) [`21264cd9`](https://github.com/jesusalcaladev/zode/commit/21264cd9)
-- extract pipeline gate and finishing (agent) [`738cb31d`](https://github.com/jesusalcaladev/zode/commit/738cb31d)
+- extract pipeline gate and finishing (agent) [`7577f5db`](https://github.com/jesusalcaladev/zode/commit/7577f5db)
+- extract pipeline stage orchestration (agent) [`499474b5`](https://github.com/jesusalcaladev/zode/commit/499474b5)
 
 ### Performance
 

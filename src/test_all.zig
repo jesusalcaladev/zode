@@ -62,6 +62,7 @@ pub const model_apply = @import("agent/model_apply.zig");
 pub const key_store = @import("agent/key_store.zig");
 pub const pipeline_gate = @import("agent/pipeline_gate.zig");
 pub const pipeline_finish = @import("agent/pipeline_finish.zig");
+pub const pipeline_stages = @import("agent/pipeline_stages.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");
