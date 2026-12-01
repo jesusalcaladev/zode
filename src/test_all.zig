@@ -65,6 +65,7 @@ pub const pipeline_finish = @import("agent/pipeline_finish.zig");
 pub const pipeline_stages = @import("agent/pipeline_stages.zig");
 pub const error_report = @import("agent/error_report.zig");
 pub const tool_dispatch = @import("agent/tool_dispatch.zig");
+pub const ui_pickers = @import("agent/ui_pickers.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");

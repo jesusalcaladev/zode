@@ -7217,198 +7217,41 @@ fn providerKeyHint(gpa: std.mem.Allocator, def: *const providers.ProviderDef, ac
 }
 pub const model_groups = model_palette.model_groups;
 
+/// Pickers live in `agent/ui_pickers.zig`.
+const ui_pickers = @import("agent/ui_pickers.zig");
+fn pickerCtx() ui_pickers.Ctx {
+    return .{
+        .all_providers = allProviders,
+        .provider_id = struct { fn f() []const u8 { return cur_provider_id; } }.f,
+        .cur_model = curModel,
+        .effective_effort = effectiveEffort,
+        .key_hint = providerKeyHint,
+        .on_provider_pick = onProviderPick,
+        .on_effort_pick = onEffortPick,
+        .refresh_cmds = refreshUserCommandsModel,
+        .user_commands = userCommands,
+        .commands = struct { fn f() []const commands_mod.Cmd { return &commands; } }.f,
+        .cmd_group = commands_mod.cmdGroup,
+        .cmd_group_public = commands_mod.cmdGroupPublic,
+        .free_on = freeAutoOn,
+        .free_label = freeAutoLabel,
+    };
+}
 pub fn openProviderPicker(m: *tui.Model) void {
-    const gpa = m.allocator;
-    var defs_arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer defs_arena_state.deinit();
-    const defs = allProviders(defs_arena_state.allocator());
-    const items = gpa.alloc(tui.PickerItem, defs.len) catch return;
-    for (defs, 0..) |*d, i| {
-        const has_key = providers.hasKey(d, m.environ);
-        const desc = std.fmt.allocPrint(
-            gpa,
-            "{s}{s}",
-            .{ if (has_key) "" else "sin key · ", d.default_model },
-        ) catch "";
-        items[i] = .{
-            .label = gpa.dupe(u8, d.id) catch return,
-            .desc = desc,
-        };
-    }
-    m.openPicker(2, "provider", items, onProviderPick);
+    ui_pickers.openProviderPicker(m, pickerCtx());
 }
-
-/// `/effort` without args: the levels the CURRENT model accepts.
-///
-/// It used to be a fixed `low/medium/high/xhigh`, which offered `xhigh` to a
-/// model whose top rung is `high` and never offered `none`/`minimal` to one
-/// that has them below `low`. Offering a level the model does not take is not a
-/// harmless extra row: picking it means the request 400s, and the picker had no
-/// way to say so. The list is `chat.effortLevels(cur_model)`, so it is exactly
-/// the vocabulary that `effortFor` will send.
 pub fn openEffortPicker(m: *tui.Model) void {
-    const gpa = m.allocator;
-    const levels = chat.effortLevels(cur_model);
-    const items = gpa.alloc(tui.PickerItem, levels.len) catch return;
-    for (levels, 0..) |lv, i| {
-        // The one that is really active is marked with an arrow, so that at a glance
-        // you can see the model decided (or the user moved it).
-        const desc = if (lv == effectiveEffort())
-            std.fmt.allocPrint(gpa, "← {s}", .{effortDesc(lv)}) catch ""
-        else
-            gpa.dupe(u8, effortDesc(lv)) catch "";
-        items[i] = .{
-            .label = gpa.dupe(u8, lv.label()) catch return,
-            .desc = desc,
-        };
-    }
-    // The TITLE says which ladder the model has. It is the "automatic" made
-    // visible: the user does not need to know in advance that this model goes up
-    // to `high` and another one to `xhigh` — the picker shows it.
-    var title_buf: [128]u8 = undefined;
-    const title = if (chat.effortSupport(cur_model) == .none)
-        std.mem.print(&title_buf, "effort · {s} (no effort control)", .{cur_model}) catch "effort"
-    else
-        std.mem.print(&title_buf, "effort · {s} goes up to {s}", .{
-            cur_model,
-            chat.maxEffortFor(cur_model).label(),
-        }) catch "effort";
-
-    m.openPicker(3, title, items, onEffortPick);
+    ui_pickers.openEffortPicker(m, pickerCtx());
 }
-
-/// One line per level, saying what it COSTS, not what it is. "minimal" on its
-/// own tells the user nothing they can act on.
-fn effortDesc(e: chat.Effort) []const u8 {
-    return switch (e) {
-        .none => "no reasoning at all (fastest)",
-        .minimal => "barely thinks",
-        .low => "fast",
-        .medium => "balanced",
-        .high => "slower, more thorough",
-        .xhigh => "maximum",
-        // The same rung as `xhigh`, under the name of the providers that call
-        // it `max`. The picker never offers it while no model takes it, so this
-        // line only ever describes a level that is already in effect.
-        .max => "maximum",
-    };
-}
-
-// ── modal palette (Ctrl+P) ────────────────────────────────────
-
-/// Groups of the command palette, in the order they are painted.
-pub const cmd_groups = [_]palette.Group{
-    .{ .name = "Connect" },
-    .{ .name = "Suggested" },
-    // Its own group, third, and it used to be the last item of "Session" with a
-    // dozen others above it: a command that rotates the model for you and
-    // survives a quota dying is not something you should have to go looking for.
-    .{ .name = "Free models" },
-    .{ .name = "Model" },
-    .{ .name = "Session" },
-    // The user's OWN commands, appended: `cmdGroup`'s numbers are positions in
-    // this array, and renumbering five of them to move Yours up would be five
-    // constants changed to save one scroll — the filter finds them anyway.
-    .{ .name = "Yours" },
-};
-
-/// Wrapper of `cmdGroup` for the tests (see the `key[1..]` note).
-pub fn cmdGroupPublic(key: []const u8) u8 {
-    return commands_mod.cmdGroupPublic(key);
-}
-
-/// Ctrl+P → Connect: the modal to connect providers. A single list with all the
-/// providers and their key state; Enter opens the field to paste the key.
-///
-/// This is the path the user asked for: palette → Connect → provider → key,
-/// without having to go through the left column of the model palette.
 pub fn openConnectPalette(m: *tui.Model) void {
-    const gpa = m.allocator;
-    var defs_arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer defs_arena_state.deinit();
-    const defs = allProviders(defs_arena_state.allocator());
-    const items = gpa.alloc(palette.Item, defs.len) catch return;
-    for (defs, 0..) |*d, i| {
-        const active = std.mem.eql(u8, d.id, cur_provider_id);
-        const has_key = providers.hasKey(d, m.environ);
-        items[i] = .{
-            .kind = .provider,
-            .group = 0,
-            .label = gpa.dupe(u8, d.id) catch return,
-            .hint = providerKeyHint(gpa, d, active, has_key) orelse return,
-        };
-    }
-    if (m.pal.mode == .models) m.invalidateCatalogRequest();
-    m.pal.mode = .connect;
-    m.pal.active = true;
-    m.pal.query_len = 0;
-    m.pal.setItemsOwned(items, &.{});
+    ui_pickers.openConnectPalette(m, pickerCtx());
 }
-
-/// Ctrl+P: the command palette.
-///
-/// The items are copied into the model's allocator (not a frame arena) because
-/// the palette lives between frames: if they pointed at the frame's arena, they
-/// would dangle when the streamer redraws.
 pub fn openCommandPalette(m: *tui.Model) void {
-    const gpa = m.allocator;
-    // A file added a minute ago has to be here: this is where a user looks
-    // for "what can I type".
-    refreshUserCommandsModel(m);
-    const uc = userCommands();
-    // +1 for the header's "Connect" item: it is the shortcut to connect a
-    // provider without leaving the command palette.
-    var visible_count: usize = 0;
-    for (commands) |c| if (c.palette_visible) {
-        visible_count += 1;
-    };
-    const items = gpa.alloc(palette.Item, visible_count + 1 + uc.len) catch return;
-    items[0] = .{
-        .kind = .command,
-        .group = 1,
-        .label = gpa.dupe(u8, "Connect") catch return,
-        .hint = gpa.dupe(u8, "add a provider API key") catch "",
-    };
-    var item_idx: usize = 1;
-    for (commands) |c| {
-        if (!c.palette_visible) continue;
-        // `/free-auto` carries its STATE in the hint: seeing "on · 3/8" next to it
-        // in the palette is what tells you the rotation is running, without
-        // having to go and ask for the status.
-        const hint: []const u8 = if (std.mem.eql(u8, c.key, "/free-auto"))
-            (if (freeAutoOn()) freeAutoLabel(gpa) else "rotate free models of every provider · off")
-        else if (c.key_hint) |h| h else "";
-        items[item_idx] = .{
-            .kind = .command,
-            .group = commands_mod.cmdGroup(c.key),
-            .label = gpa.dupe(u8, c.key) catch return,
-            .hint = gpa.dupe(u8, hint) catch "",
-        };
-        item_idx += 1;
-    }
-    // The user's own commands, in "Yours" (the group AFTER `cmd_groups`'s
-    // builtins, 1-based: index 5 → id 6 = `cmd_groups.len`).
-    for (uc, 0..) |c, i| {
-        items[visible_count + 1 + i] = .{
-            .kind = .command,
-            .group = @intCast(cmd_groups.len),
-            .label = gpa.dupe(u8, c.key) catch return,
-            .hint = gpa.dupe(u8, c.desc) catch "",
-        };
-    }
-    // Stable order by group: otherwise the headers repeat and the list jumps from
-    // "Model" to "Session" and back to "Suggested".
-    std.mem.sort(palette.Item, items, {}, byGroupThenName);
-    if (m.pal.mode == .models) m.invalidateCatalogRequest();
-    m.pal.mode = .commands;
-    m.pal.active = true;
-    m.pal.query_len = 0;
-    m.pal.setItemsOwned(items, &cmd_groups);
+    ui_pickers.openCommandPalette(m, pickerCtx());
 }
-
-fn byGroupThenName(_: void, a: palette.Item, b: palette.Item) bool {
-    if (a.group != b.group) return a.group < b.group;
-    return std.mem.lessThan(u8, a.label, b.label);
+pub const cmd_groups = ui_pickers.cmd_groups;
+pub fn cmdGroupPublic(key: []const u8) u8 {
+    return ui_pickers.cmdGroupPublic(key, pickerCtx());
 }
 
 /// Applies a provider chosen in the palette.
