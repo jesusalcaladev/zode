@@ -5838,111 +5838,37 @@ fn bindTasks(m: *tui.Model, s: *session_mod.Session) void {
 /// the session, because that is the only place the next request reads from —
 /// the old return value was handed to `runOneTurn`, which dropped it, and the
 /// model never saw a word of what happened after its tools ran.
-fn execToolCalls(m: *tui.Model, s: *session_mod.Session, t: *TurnCtx) !void {
-    const SCtx = struct { m: *tui.Model, s: *session_mod.Session };
-    var sctx = SCtx{ .m = m, .s = s };
-    const S = struct {
-        fn askW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, b: *ResultBudget) usize {
-            _ = p;
-            return askCall(m_, s_, call, a, b);
-        }
-        fn skillW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, b: *ResultBudget) usize {
-            _ = p;
-            return skillCall(m_, s_, call, a, b);
-        }
-        fn reviewW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, b: *ResultBudget) usize {
-            _ = p;
-            return reviewCall(m_, s_, call, a, b);
-        }
-        fn advisorW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, b: *ResultBudget) usize {
-            _ = p;
-            return advisorCall(m_, s_, call, a, b);
-        }
-        fn configW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, b: *ResultBudget) usize {
-            _ = p;
-            return configCall(m_, s_, call, a, b);
-        }
-        fn sendUserMessageW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, b: *ResultBudget) usize {
-            _ = p;
-            return sendUserMessageCall(m_, s_, call, a, b);
-        }
-        fn worktreeW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, b: *ResultBudget) usize {
-            _ = p;
-            return worktreeCall(m_, s_, call, a, b);
-        }
-        fn scheduleW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, b: *ResultBudget) usize {
-            _ = p;
-            return scheduleCall(m_, s_, call, a, b);
-        }
-        fn memoryW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, b: *ResultBudget) usize {
-            _ = p;
-            return memoryCall(m_, s_, call, a, b);
-        }
-        fn taskW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, b: *ResultBudget) usize {
-            _ = p;
-            return taskCall(m_, s_, call, a, b);
-        }
-        fn runTaskBatchW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, t_: *TurnCtx, from: usize, to: usize, a: std.mem.Allocator, b: *ResultBudget) tool_exec.ParallelResult {
-            _ = p;
-            const r = runTaskBatch(m_, s_, t_, from, to, a, b);
-            return .{ .ok = r.ok, .denied = r.denied };
-        }
-        fn execOneCallW(p: *anyopaque, m_: *tui.Model, s_: *session_mod.Session, call: TurnCtx.Call, a: std.mem.Allocator, denied: *usize, b: *ResultBudget) usize {
-            _ = p;
-            return execOneCall(m_, s_, call, a, denied, b);
-        }
-        fn toolArgSummaryW(p: *anyopaque, name: []const u8, args_json: []const u8, a: std.mem.Allocator) []const u8 {
-            _ = p;
-            return toolArgSummary(name, args_json, a);
-        }
-        fn toolResultSummaryW(p: *anyopaque, name: []const u8, res: []const u8, a: std.mem.Allocator) []const u8 {
-            _ = p;
-            return toolResultSummary(name, res, a);
-        }
-        fn setStatusToolingW(p: *anyopaque, text: []const u8) void {
-            const c: *SCtx = @ptrCast(@alignCast(p));
-            setStatusWithZo(c.m, .tooling, text);
-        }
-        fn execOneCallSerialW(p: *anyopaque, call: TurnCtx.Call, a: std.mem.Allocator, denied: *usize, b: *ResultBudget) usize {
-            const c: *SCtx = @ptrCast(@alignCast(p));
-            return execOneCall(c.m, c.s, call, a, denied, b);
-        }
-        fn capStoreAppendW(p: *anyopaque, call_id: []const u8, tool_name: []const u8, result: []const u8, a: std.mem.Allocator, b: *ResultBudget) void {
-            const c: *SCtx = @ptrCast(@alignCast(p));
-            capStoreAppendToolResult(c.m, c.s, call_id, tool_name, result, a, b);
-        }
-        fn noteToolW(p: *anyopaque) void {
-            _ = p;
-            turn_stats.noteTool();
-        }
-    };
-    const pops = tool_exec.ParallelOps{
-        .ctx = @ptrCast(&sctx),
-        .toolArgSummary = S.toolArgSummaryW,
-        .toolResultSummary = S.toolResultSummaryW,
-        .setStatusTooling = S.setStatusToolingW,
-        .execOneCallSerial = S.execOneCallSerialW,
-        .capStoreAppendToolResult = S.capStoreAppendW,
-        .noteTool = S.noteToolW,
-    };
-    const tcops = tool_exec.ToolCallsOps{
-        .ctx = @ptrCast(&sctx),
-        .askCall = S.askW,
-        .skillCall = S.skillW,
-        .reviewCall = S.reviewW,
-        .advisorCall = S.advisorW,
-        .configCall = S.configW,
-        .sendUserMessageCall = S.sendUserMessageW,
-        .worktreeCall = S.worktreeW,
-        .scheduleCall = S.scheduleW,
-        .memoryCall = S.memoryW,
-        .taskCall = S.taskW,
-        .runTaskBatch = S.runTaskBatchW,
-        .execOneCall = S.execOneCallW,
-        .parallel = pops,
+/// Tool-call dispatch lives in `agent/tool_dispatch.zig`.
+const tool_dispatch = @import("agent/tool_dispatch.zig");
+fn toolDispatchCtx() tool_dispatch.Ctx {
+    return .{
+        .io = io_global,
         .perm_rules = perm_rules,
+        .ask = askCall,
+        .skill = skillCall,
+        .review = reviewCall,
+        .advisor = advisorCall,
+        .config = configCall,
+        .send_user_message = sendUserMessageCall,
+        .worktree = worktreeCall,
+        .schedule = scheduleCall,
+        .memory = memoryCall,
+        .task = taskCall,
+        .task_batch = taskBatchForDispatch,
+        .exec_one = execOneCall,
+        .arg_summary = toolArgSummary,
+        .result_summary = toolResultSummary,
+        .set_status = setStatusWithZo,
+        .cap_store = capStoreAppendToolResult,
+        .note_tool = struct { fn f() void { turn_stats.noteTool(); } }.f,
     };
-    return tool_exec.execToolCalls(m, s, t, io_global, tcops);
+}
+fn taskBatchForDispatch(m: *tui.Model, s: *session_mod.Session, t: *TurnCtx, from: usize, to: usize, a: std.mem.Allocator, b: *ResultBudget) tool_exec.ParallelResult {
+    const r = runTaskBatch(m, s, t, from, to, a, b);
+    return .{ .ok = r.ok, .denied = r.denied };
+}
+fn execToolCalls(m: *tui.Model, s: *session_mod.Session, t: *TurnCtx) !void {
+    return tool_dispatch.execToolCalls(m, s, t, toolDispatchCtx());
 }
 
 /// The text sent as "user" so the model sees the tool results. It lives in a

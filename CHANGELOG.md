@@ -82,7 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract provider key connect/disconnect (agent) [`21264cd9`](https://github.com/jesusalcaladev/zode/commit/21264cd9)
 - extract pipeline gate and finishing (agent) [`7577f5db`](https://github.com/jesusalcaladev/zode/commit/7577f5db)
 - extract pipeline stage orchestration (agent) [`50bbb237`](https://github.com/jesusalcaladev/zode/commit/50bbb237)
-- extract provider error narration (agent) [`be743e4c`](https://github.com/jesusalcaladev/zode/commit/be743e4c)
+- extract provider error narration (agent) [`b31c0b22`](https://github.com/jesusalcaladev/zode/commit/b31c0b22)
+- extract tool-call dispatcher wiring (agent) [`a9763b88`](https://github.com/jesusalcaladev/zode/commit/a9763b88)
 
 ### Performance
 
