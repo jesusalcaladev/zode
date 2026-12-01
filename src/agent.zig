@@ -5828,109 +5828,27 @@ fn prepareImage(m: *tui.Model, args_json: []const u8) ?[]const u8 {
 /// that one append — not a corrupt file and not the conversation. Losing the last
 /// line of a session the user just cancelled is the right trade against making every
 /// exit cost a second.
-pub fn quitFast(m: *tui.Model, io: std.Io) noreturn {
-    // 1. Children first, so nothing is orphaned even if the rest is cut short.
-    //
-    // The FOREGROUND one is the easy half to forget, and forgetting it orphans a
-    // process: a `bash` that did not get `run_in_background` has its pid in the
-    // foreground slot, not in the job registry, so `killAll` walks past it. ESC kills
-    // that slot (see `bgproc.killForeground`) and quitting did not, which is only
-    // visible when you quit while a foreground command is still running.
-    //
-    // Measured: a `sleep 331` started by a `bash` that the model ran in the
-    // foreground survived ctrl+c with `killAll` alone, 0.05 s after the exit.
-    _ = killForeground();
-    _ = bgproc.requestKillAll(&m.bg);
-    bgproc.killAll(&m.bg, io, 120);
-
-    // Phase 20: acknowledge any remaining teammates so no live team state
-    // outlives the app. Teammates run on the turn thread (no detached threads),
-    // so this is bookkeeping closure rather than a process kill — but it is the
-    // same "sweep on exit" invariant as bgproc.killAll.
-    _ = m.team.sweepOnExit();
-
-    // 2. Workers: ask, then a SHORT wait. 60 ms is not arbitrary either — it is
-    // long enough for a worker that is between operations to notice and leave, and
-    // short enough that the common case (idle, nothing running) costs nothing at all.
-    chat.cancel_current.store(true, .seq_cst);
-    m.waitWorkers(60);
-
-    // 3. The language servers. They are children too, and they are NOT in the
-    // job registry: a `zls` that outlived the app would keep indexing a
-    // project nobody is looking at any more.
-    //
-    // AFTER the workers are asked to stop, and not before: a worker in the
-    // middle of a question holds the client, and the manager does not free a
-    // client somebody is inside (it kills the server instead, which is what
-    // matters at this point).
-    lsp_manager.shutdown();
-
-    // 3b. The MCP servers. They are children too, and they are NOT in the job
-    // registry either: an MCP server that outlived the app would keep running
-    // for nobody.
-    mcp_manager.shutdown();
-
-    // 4. The session. One write, and it is the only reason any of this exists.
-    if (session) |s| s.flush();
-
-    // 5. The terminal. `std.process.exit` runs NO defer, and vaxis leaves the
-    // screen in the alternate buffer (`CSI ? 1049 h`) with the mouse captured
-    // and the cursor hidden. So the defers that would undo it never run, and
-    // ctrl+c left the app ON SCREEN: the last frame still there, the cursor
-    // hidden, the shell prompt nowhere. The user's "it closed but zode is still
-    // visible" is exactly this, and not a leaked process.
-    //
-    // We must write to /dev/tty (the controlling terminal) NOT stdout, because
-    // stdout may be redirected or not connected to the terminal (e.g. in tmux,
-    // script, or when piped). vaxis does the same: it opens /dev/tty and writes
-    // escape sequences there. We also restore the termios to exit raw mode,
-    // which the escape sequences alone cannot do.
-    if (builtin.os.tag != .windows) {
-        // Open the controlling terminal directly
-        const tty_file = std.Io.Dir.openFileAbsolute(io, "/dev/tty", .{ .mode = .read_write }) catch {
-            std.process.exit(0);
-        };
-        defer tty_file.close(io);
-        var tty_buf: [256]u8 = undefined;
-        var fw = tty_file.writerStreaming(io, &tty_buf);
-        termseq.restoreAll(&fw.interface);
-
-        // Also restore termios (exit raw mode). This is what vaxis does in its
-        // deinit via posix.tcsetattr. Without this, the terminal stays in raw
-        // mode and the user can't type after exit.
-        const fd = tty_file.handle;
-        restoreTermios(fd);
-    }
-
-    std.process.exit(0);
-}
-
-fn restoreTermios(fd: posix.fd_t) void {
-    if (builtin.os.tag == .windows) return; // no POSIX termios there
-    const termios = posix.tcgetattr(fd) catch return;
-    var termios_copy = termios;
-    termios_copy.lflag.ECHO = true;
-    termios_copy.lflag.ICANON = true;
-    termios_copy.lflag.ISIG = true;
-    termios_copy.oflag.OPOST = true;
-    termios_copy.iflag.ICRNL = true;
-    termios_copy.iflag.IXON = true;
-    _ = posix.tcsetattr(fd, .FLUSH, termios_copy) catch {};
-}
-
-/// Starts the startup probe: reads `ZODE_DBG_BOOT` and takes t0.
-///
-/// It has to be called BEFORE anything is measured, which in `runTui` is the very
-/// first thing: the first mark sits inside `vxfw.App.init`, before `bootMark` would
-/// otherwise have an `Io` to read a clock from.
 const boot_probe = @import("agent/boot_probe.zig");
-
-/// Boot probe lives in `agent/boot_probe.zig`.
 pub const bootStart = boot_probe.bootStart;
 pub const bootMark = boot_probe.bootMark;
 pub const startTermQueryCap = boot_probe.startTermQueryCap;
 pub const stopTermQueryCap = boot_probe.stopTermQueryCap;
 pub const termQueryCapMs = boot_probe.termQueryCapMs;
+
+/// Process teardown lives in `agent/shutdown.zig`.
+const shutdown_mod = @import("agent/shutdown.zig");
+pub fn quitFast(m: *tui.Model, io: std.Io) noreturn {
+    shutdown_mod.quitFast(m, io, .{
+        .kill_foreground = killForeground,
+        .sweep_team = struct { fn f(m_: *tui.Model) usize { return m_.team.sweepOnExit(); } }.f,
+        .cancel = struct { fn f() void { chat.cancel_current.store(true, .seq_cst); } }.f,
+        .flush_session = struct {
+            fn f() void { if (session) |s| s.flush(); }
+        }.f,
+        .shutdown_lsp = lsp_manager.shutdown,
+        .shutdown_mcp = mcp_manager.shutdown,
+    });
+}
 
 fn countDiagLines(s: []const u8) usize {
     var n: usize = 0;
