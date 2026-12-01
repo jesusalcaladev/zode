@@ -6098,189 +6098,43 @@ fn snapshotForUndo(m: *tui.Model, pth: []const u8, arena: std.mem.Allocator) voi
     }
 }
 
-/// Does this call need the permission dialog?
-///
-/// The permission set is the union of the tools the call is a call to, and a
-/// tool that is already on the allowlist does not ask again.
-fn permNeedsDialog(perm_tools: []const []const u8) bool {
-    for (perm_tools) |t| {
-        if (tools_mod.needsPermission(t) and !isAlwaysAllowed(t)) return true;
-    }
-    return false;
-}
-
-/// The `a` key on the permission dialog, for a call whose permission set is a
-/// UNION.
-///
-/// For a batch it remembers the TOOLS its steps are calls to, and not
-/// "batch": what the user approved, having just read a dialog that named the
-/// files, is the write. Remembering "batch" would make one approval cover
-/// every batch the model writes later, which is not what anybody answered.
-/// Scoped permission-suggestion text. Implementation and tests live in
-/// `agent/perm_suggest.zig`; the facade keeps the public name.
 pub const permSuggestion = perm_suggest.permSuggestion;
 
-/// Learns the rule of an "always allow" answer.
-///
-/// It goes in TWO places: the in-memory set (source `local`, the strongest,
-/// because the user just said it) and the USER file, so it survives the
-/// session. The project file is NOT touched: a rule the user just made is
-/// theirs, not the project's.
-const LearnRuleResult = enum { none, saved, refused_dangerous };
-
+/// Permission management lives in `agent/perm_manage.zig`.
+const perm_manage = @import("agent/perm_manage.zig");
+const LearnRuleResult = perm_manage.LearnRuleResult;
+fn permManageCtx() perm_manage.Ctx {
+    return .{
+        .gpa = gpa_global,
+        .io = io_global,
+        .perm_rules = &perm_rules,
+        .rules_arena = &perm_rules_arena,
+        .file_path = permissionsFilePath,
+        .read_file = readFileTo,
+        .is_always_allowed = isAlwaysAllowed,
+        .set_always = setAlwaysAllowed,
+        .allow_always = allowAlwaysFor,
+        .suggestion = permSuggestion,
+        .push_info = struct { fn f(m_: *tui.Model, text: []const u8) void { m_.pushInfo(text); } }.f,
+        .push_info_owned = struct {
+            fn f(m_: *tui.Model, text: []const u8) void { m_.pushInfoOwned(text); }
+        }.f,
+    };
+}
+fn permNeedsDialog(perm_tools: []const []const u8) bool {
+    return perm_manage.permNeedsDialog(perm_tools, permManageCtx());
+}
 fn learnRuleForCall(m: *tui.Model, call_name: []const u8, args_json: []const u8, arena: std.mem.Allocator) LearnRuleResult {
-    const text = permSuggestion(call_name, args_json, arena) orelse return .none;
-    const rule = permrules.parseRule(text, .local, arena) orelse return .none;
-    // Refuse to persist a dangerously broad rule (e.g. Bash(*), Bash(python *)).
-    // The user should scope "always allow" to a specific command or prefix.
-    if (permrules.isDangerousPattern(rule.tool, rule.pattern)) {
-        m.pushInfoFmt("not saved as a broad rule (too dangerous): {s} — approve specific commands instead", .{text});
-        return .refused_dangerous;
-    }
-
-    // The in-memory set: the strongest source, so the rule the user just
-    // made wins over the ones in the files.
-    if (perm_rules_arena == null) {
-        perm_rules_arena = std.heap.ArenaAllocator.init(gpa_global);
-    }
-    const a = perm_rules_arena.?.allocator();
-    var all: std.ArrayList(permrules.Rule) = .empty;
-    for (perm_rules.rules) |r| all.append(a, r) catch {};
-    all.append(a, rule) catch {};
-    perm_rules = .{ .rules = all.items };
-
-    // And the file, so it is there tomorrow.
-    if (savePermRule(rule)) {
-        const msg = std.fmt.allocPrint(m.allocator, "always allowed: {s}", .{text}) catch return .saved;
-        m.pushInfoOwned(msg);
-    }
-    return .saved;
+    return perm_manage.learnRuleForCall(m, call_name, args_json, arena, permManageCtx());
 }
-
-fn rememberAlwaysAllow(
-    m: *tui.Model,
-    name: []const u8,
-    arg: []const u8,
-    args_json: []const u8,
-    perm_tools: []const []const u8,
-    arena: std.mem.Allocator,
-) void {
-    const learned = learnRuleForCall(m, name, args_json, arena);
-    // A scoped pattern rule was learned and saved (the 34.1 answer: "always
-    // allow Bash(git *)", not a flat tool name). The rule lives in `perm_rules`
-    // as `local` (strongest) and in the user file, so it auto-allows the same
-    // call next time through `permDecision` — without adding the whole tool to
-    // the coarse flat allowlist.
-    if (learned == .saved) return;
-    // Refused as dangerously broad: do not persist legacy broad behavior either.
-    if (learned == .refused_dangerous) return;
-    // No safe rule suggestion (e.g. inline-code interpreter): fall back to the
-    // legacy scoped mechanism (bash exact-command prefix, or the flat allowlist
-    // for tools with no narrower shape).
-    allowAlwaysForCall(m, name, arg, perm_tools);
+fn rememberAlwaysAllow(m: *tui.Model, name: []const u8, arg: []const u8, args_json: []const u8, perm_tools: []const []const u8, arena: std.mem.Allocator) void {
+    perm_manage.rememberAlwaysAllow(m, name, arg, args_json, perm_tools, arena, permManageCtx());
 }
-
-/// Appends a rule to the USER's `permissions.json`.
-///
-/// The file is written WHOLE, and the parts this code does not know about
-/// are kept: it is hand-edited, it carries the allowlist too, and dropping
-/// what the user wrote by hand is the one thing a permission file must never
-/// do.
 pub fn savePermRule(rule: permrules.Rule) bool {
-    var pbuf: [512]u8 = undefined;
-    const path = permissionsFilePath(&pbuf) orelse return false;
-
-    var astate = std.heap.ArenaAllocator.init(gpa_global);
-    defer astate.deinit();
-    const a = astate.allocator();
-
-    // What is in there now: the tools, the bash patterns and the rules.
-    var names: [max_always][]const u8 = undefined;
-    var n: usize = 0;
-    var pats: [max_bash_patterns][]const u8 = undefined;
-    var np: usize = 0;
-    var rules: std.ArrayList([]const u8) = .empty;
-    if (readFileTo(a, path)) |data| {
-        if (std.json.parseFromSliceLeaky(std.json.Value, a, data, .{})) |parsed| {
-            switch (parsed) {
-                .object => |o| {
-                    if (o.get("tools")) |tv| {
-                        if (tv == .array) for (tv.array.items) |v| {
-                            if (v == .string and n < names.len) {
-                                names[n] = v.string;
-                                n += 1;
-                            }
-                        };
-                    }
-                    if (o.get("bash")) |bv| {
-                        if (bv == .array) for (bv.array.items) |v| {
-                            if (v == .string and np < pats.len) {
-                                pats[np] = v.string;
-                                np += 1;
-                            }
-                        };
-                    }
-                    if (o.get("rules")) |rv| {
-                        if (rv == .array) for (rv.array.items) |v| {
-                            if (v == .string) rules.append(a, v.string) catch {};
-                        };
-                    }
-                },
-                .array => |arr| {
-                    // The old shape: a bare array is the tool allowlist.
-                    for (arr.items) |v| {
-                        if (v == .string and n < names.len) {
-                            names[n] = v.string;
-                            n += 1;
-                        }
-                    }
-                },
-                else => {},
-            }
-        } else |_| {}
-    }
-
-    // The new rule, as the STRING the grammar is written in: it is the shape
-    // a human reads, and the parser accepts it.
-    rules.append(a, rule.text) catch return false;
-
-    var buf: [8192]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buf);
-    w.print("{{\"tools\":", .{}) catch return false;
-    config_mod.writeStringArray(&w, gpa_global, names[0..n]) catch return false;
-    w.print(",\"bash\":", .{}) catch return false;
-    config_mod.writeStringArray(&w, gpa_global, pats[0..np]) catch return false;
-    w.print(",\"rules\":[", .{}) catch return false;
-    for (rules.items, 0..) |r, i| {
-        if (i > 0) w.print(",", .{}) catch return false;
-        config_mod.writeJsonString(&w, gpa_global, r) catch return false;
-    }
-    w.print("]}}", .{}) catch return false;
-    std.Io.Dir.cwd().writeFile(io_global, .{ .sub_path = path, .data = w.buffered() }) catch return false;
-    return true;
+    return perm_manage.savePermRule(rule, permManageCtx());
 }
-
 fn allowAlwaysForCall(m: *tui.Model, name: []const u8, arg: []const u8, perm_tools: []const []const u8) void {
-    // An MCP call remembers the QUALIFIED name of the tool it is about
-    // (`github.create_issue`), and not the tool `mcp`: what the user approved,
-    // having just read a dialog that named the tool, is that one tool.
-    // Remembering `mcp` would make one approval cover every server the user
-    // ever configures, which is not what anybody answered.
-    if (std.mem.eql(u8, name, "mcp")) {
-        for (perm_tools) |t| {
-            if (!tools_mod.needsPermission(t)) continue;
-            setAlwaysAllowed(m, t);
-        }
-        return;
-    }
-    if (!std.mem.eql(u8, name, "batch")) {
-        allowAlwaysFor(m, name, arg);
-        return;
-    }
-    for (perm_tools) |t| {
-        if (!tools_mod.needsPermission(t)) continue;
-        setAlwaysAllowed(m, t);
-    }
+    perm_manage.allowAlwaysForCall(m, name, arg, perm_tools, permManageCtx());
 }
 
 /// Tools blocked in read-only mode.
