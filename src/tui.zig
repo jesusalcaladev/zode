@@ -796,39 +796,6 @@ fn appendLangChipLine(
     try lines.append(pa, .{ .cells = cells.items, .w = box_w });
 }
 
-const LinkSpan = struct {
-    start: usize,
-    end: usize,
-    uri: []const u8,
-};
-
-fn isLinkChar(c: u8) bool {
-    return std.ascii.isAlphanumeric(c) or switch (c) {
-        '-', '_', '.', '~', '/', ':', '?', '#', '[', ']', '@', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '%', '=', '\\' => true,
-        else => false,
-    };
-}
-
-fn trimLinkEnd(text: []const u8, start: usize, end: usize) usize {
-    var e = end;
-    while (e > start) {
-        const c = text[e - 1];
-        if (c == '.' or c == ',' or c == ';' or c == ':' or c == '!' or c == '?' or c == ')' or c == ']' or c == '\'' or c == '"' or c == '>') {
-            e -= 1;
-            continue;
-        }
-        break;
-    }
-    return e;
-}
-
-fn isPathTokenChar(c: u8) bool {
-    return std.ascii.isAlphanumeric(c) or switch (c) {
-        '/', '.', '_', '-', '~', ':', '@', '+', '%' => true,
-        else => false,
-    };
-}
-
 /// Decimal digits into a caller-owned buffer, in place. No temporary slice
 /// ever escapes, which keeps the goto field clear of memaudit's stack-buffer
 /// rule without giving up formatting.
@@ -852,58 +819,12 @@ fn appendDecimal(buf: []u8, at: *usize, value: usize) void {
     }
 }
 
-pub fn detectLinks(pa: std.mem.Allocator, text: []const u8) []const LinkSpan {
-    var out: std.ArrayList(LinkSpan) = .empty;
-    var i: usize = 0;
-    while (i < text.len) {
-        const at_token_start = i == 0 or std.ascii.isWhitespace(text[i - 1]) or switch (text[i - 1]) {
-            '(', '[', '{', '"', '\'', '`', '<', '=', ',', ';' => true,
-            else => false,
-        };
-        const rest = text[i..];
-        if (at_token_start and (std.mem.startsWith(u8, rest, "https://") or std.mem.startsWith(u8, rest, "http://"))) {
-            var e = i;
-            while (e < text.len and isLinkChar(text[e]) and text[e] != '<' and text[e] != '>' and text[e] != '"') : (e += 1) {}
-            e = trimLinkEnd(text, i, e);
-            if (e > i + 8) {
-                const uri = pa.dupe(u8, text[i..e]) catch text[i..e];
-                out.append(pa, .{ .start = i, .end = e, .uri = uri }) catch {};
-                i = e;
-                continue;
-            }
-        }
-        if (at_token_start and isPathTokenChar(text[i])) {
-            var e = i;
-            var has_slash = false;
-            var dots_only = true;
-            while (e < text.len and isPathTokenChar(text[e])) : (e += 1) {
-                if (text[e] == '/') has_slash = true;
-                if (text[e] != '.' and text[e] != '/') dots_only = false;
-            }
-            e = trimLinkEnd(text, i, e);
-            const token = text[i..e];
-            const path_like = has_slash and !dots_only and token.len > 1;
-            if (path_like) {
-                const uri = if (std.mem.startsWith(u8, token, "/"))
-                    (std.fmt.allocPrint(pa, "file://{s}", .{token}) catch token)
-                else
-                    (std.fmt.allocPrint(pa, "file:{s}", .{token}) catch token);
-                out.append(pa, .{ .start = i, .end = e, .uri = uri }) catch {};
-                i = e;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    return out.items;
-}
 
-fn linkForOffset(spans: []const LinkSpan, off: usize) ?[]const u8 {
-    for (spans) |s| {
-        if (off >= s.start and off < s.end) return s.uri;
-    }
-    return null;
-}
+/// Link detection lives in `tui_links.zig`.
+const tui_links = @import("tui_links.zig");
+pub const LinkSpan = tui_links.LinkSpan;
+pub const detectLinks = tui_links.detectLinks;
+const linkForOffset = tui_links.linkForOffset;
 
 /// Builds the lines of a code block with a full rounded border.
 ///
