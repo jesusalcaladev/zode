@@ -3564,74 +3564,21 @@ fn nowNs() i128 {
 /// and nothing else: no files, no tools, no tokens, no duration. And since the
 /// activity strip turns off when it finishes, the only thing left visible from
 /// the turn is the status, which gets replaced on the next turn.
-fn pushTurnSummary(m: *tui.Model) void {
-    const s = &turn_stats;
-    const now_ns = std.Io.Timestamp.now(io_global, .real).nanoseconds;
-    const ms = s.elapsedMs(now_ns);
-
-    // CAREFUL: `pushInfo` (which COPIES) and not `pushInfoOwned`.
-    // `pushInfoOwned` TAKES OWNERSHIP of the text and frees it in
-    // `Model.deinit`, so handing it a pointer to a STACK buffer leaves the
-    // pending queue with a pointer to a frame that dies when this function
-    // returns: the next draw paints freed memory (SIGSEGV in
-    // `ensureParaHeights`) and the exit would be an "Invalid free".
-    // A finished checklist has done its job: it goes off the row above the
-    // input, and the history keeps the full list. Without this the block stayed
-    // for the rest of the session — "the plan is always there" — and it is the
-    // one row of chrome that survives a completed task on its own.
-    const plan_now = m.planCopy();
-    if (plan_now.allDone()) m.clearPlan();
-
-    // Execution stats are footer chrome, not transcript. In quiet output an
-    // ordinary answer ends with NO `⏺ Done · 0 tools · …` line: that line was
-    // the thing that made zode look like a tool log instead of an answer.
-    // `ZODE_QUIET_OUTPUT=0` restores the old, verbose paragraph.
-    if (m.quiet_output) {
-        if (s.files.items.len == 0 and s.yolo_open.items.len == 0 and s.denied == 0) return;
-        var quiet_buf: [192]u8 = undefined;
-        const board_hint: []const u8 = if (s.files.items.len > 0) " · /file board" else "";
-        var dur_buf: [24]u8 = undefined;
-        const dur = duration.format(&dur_buf, ms);
-        const compact = std.mem.print(&quiet_buf, "Turn: {d} file{s} changed · {s}{s}", .{
-            s.files.items.len,
-            if (s.files.items.len == 1) "" else "s",
-            dur,
-            board_hint,
-        }) catch return;
-        m.pushFeedback(compact);
-        var detail_buf: [512]u8 = undefined;
-        const detail = s.detailLine(&detail_buf) catch return;
-        if (detail.len > 0) m.pushFeedback(detail);
-    } else {
-        var line_buf: [256]u8 = undefined;
-        const line = s.summaryLine(&line_buf, ms, ctx_used, cacheHitPct()) catch return;
-        m.pushInfo(line);
-        if (s.files.items.len == 0 and s.yolo_open.items.len == 0) return;
-        var detail_buf: [512]u8 = undefined;
-        const detail = s.detailLine(&detail_buf) catch return;
-        if (detail.len > 0) m.pushInfo(detail);
-    }
-
-    // The questions nobody answered, in the summary.
-    //
-    // The model is TOLD to mention them in its own answer, and it usually
-    // does. But "usually" is not a guarantee, and the one thing the user has
-    // to act on is exactly the thing the model might forget: a question that
-    // nobody was asked and nobody mentions is a question that is lost.
-    if (s.yolo_open.items.len > 0) {
-        var ybuf: [256]u8 = undefined;
-        const y = s.yoloOpenLine(&ybuf) catch return;
-        if (y.len > 0) {
-            if (m.quiet_output) m.pushFeedback(y) else m.pushInfo(y);
-        }
-    }
+/// Turn summary lives in `agent/turn_summary.zig`.
+const turn_summary = @import("agent/turn_summary.zig");
+fn turnSummaryCtx() turn_summary.Ctx {
+    return .{
+        .io = io_global,
+        .stats = &turn_stats,
+        .ctx_used = struct { fn f() i64 { return ctx_used; } }.f,
+        .cache_hit = cacheHitPct,
+    };
 }
-
-/// Cache hit-rate of the session, rounded (0 = no data).
+fn pushTurnSummary(m: *tui.Model) void {
+    turn_summary.pushTurnSummary(m, turnSummaryCtx());
+}
 pub fn cacheHitPct() u8 {
-    const r = cache_stats.session.hitRatePct();
-    if (r <= 0) return 0;
-    return @intFromFloat(std.math.clamp(r, 0, 100));
+    return turn_summary.cacheHitPct(cache_stats.session);
 }
 
 /// The session's cache stats, for the usage column of the status bar.

@@ -85,7 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract provider error narration (agent) [`b31c0b22`](https://github.com/jesusalcaladev/zode/commit/b31c0b22)
 - extract tool-call dispatcher wiring (agent) [`87aebbe3`](https://github.com/jesusalcaladev/zode/commit/87aebbe3)
 - extract provider, effort and command pickers (agent) [`f6ec383c`](https://github.com/jesusalcaladev/zode/commit/f6ec383c)
-- extract single tool execution (agent) [`c10e927f`](https://github.com/jesusalcaladev/zode/commit/c10e927f)
+- extract single tool execution (agent) [`23944bb5`](https://github.com/jesusalcaladev/zode/commit/23944bb5)
+- extract turn summary line (agent) [`1989db22`](https://github.com/jesusalcaladev/zode/commit/1989db22)
 
 ### Performance
 
