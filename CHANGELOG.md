@@ -88,7 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract single tool execution (agent) [`23944bb5`](https://github.com/jesusalcaladev/zode/commit/23944bb5)
 - extract turn summary line (agent) [`c276f676`](https://github.com/jesusalcaladev/zode/commit/c276f676)
 - extract permission management (agent) [`a92c8b64`](https://github.com/jesusalcaladev/zode/commit/a92c8b64)
-- extract auto-check reporting (agent) [`42428ac3`](https://github.com/jesusalcaladev/zode/commit/42428ac3)
+- extract auto-check reporting (agent) [`49f18725`](https://github.com/jesusalcaladev/zode/commit/49f18725)
+- extract boot probe and terminal query cap (agent) [`e0461e75`](https://github.com/jesusalcaladev/zode/commit/e0461e75)
 
 ### Performance
 
