@@ -3300,104 +3300,38 @@ pub fn finishAutoCheck(m: *tui.Model) void {
 /// can ask for more. Values below 32 print a warning.
 pub var iter_limit_override: usize = 0;
 
-/// Returns the effective iteration target for this session:
-///   iter_limit_override   (the user's explicit /iter, if any)
-///   ZODE_MAX_ITER env     (the environment default)
-///   default_max_iterations (12, the compiled-in floor)
-/// short because the user forgot to raise the limit. The user's /iter always
-/// wins when it is higher than both — the developer is in charge.
+/// Iteration policy lives in `agent/iteration_policy.zig`.
+const iteration_policy = @import("agent/iteration_policy.zig");
+fn iterationCtx() iteration_policy.Ctx {
+    return .{
+        .env = environ_global,
+        .override = &iter_limit_override,
+        .default_limit = default_max_iterations,
+        .env_get = envGet,
+    };
+}
 pub fn iterationLimit() usize {
-    var best: usize = default_max_iterations;
-    const raw = envGet(environ_global, "ZODE_MAX_ITER") orelse "";
-    if (raw.len > 0) {
-        const n = std.fmt.parseInt(usize, raw, 10) catch default_max_iterations;
-        if (n > best) best = n;
-    }
-    if (iter_limit_override > best) best = iter_limit_override;
-    if (best < 8) best = 8;
-    if (best > 200) best = 200;
-    return best;
+    return iteration_policy.iterationLimit(iterationCtx());
 }
-
-
-/// The CEILING, which only a `/goal` ever reaches.
-///
-/// ## Why there are two numbers
-///
-/// The soft limit (12) exists to stop a runaway loop. It was also, by accident, the
-/// only limit: a task that needed 14 got cut at 12 and the user typed "continue", which
-/// is the failure this whole feature exists to remove.
-///
-/// Two numbers separates the two jobs. The soft one is what `/bench` measures against
-/// — it is a REPORTED target, not a wall. The hard one is the wall, and it is generous
-/// on purpose: the cases that hit it are tasks that cannot be finished here, and those
-/// should end by saying `blocked`, not by being silently truncated.
-///
-/// `ZODE_GOAL_MAX` overrides it. It is not clamped to anything sensible beyond a
-/// ceiling, because a user who sets it wants exactly that.
-pub const default_goal_hard: usize = 60;
-
-/// The ceiling that applies to the turn in progress, and the one the status bar has to
-/// print. Extracted because the number in the UI and the number the loop uses were two
-/// reads of the same idea, and only the loop's was right.
 pub fn statusIterationLimit(m: *const tui.Model) usize {
-    return if (m.goal.isOpen()) goalHardLimit() else iterationLimit();
+    return iteration_policy.statusIterationLimit(m, iterationCtx());
 }
-
 pub fn goalHardLimit() usize {
-    const raw = envGet(environ_global, "ZODE_GOAL_MAX") orelse return @max(iterationLimit() * 3, default_goal_hard);
-    const n = std.fmt.parseInt(usize, raw, 10) catch return @max(iterationLimit() * 3, default_goal_hard);
-    return @max(n, iterationLimit());
+    return iteration_policy.goalHardLimit(iterationCtx());
 }
-
-/// Whether the task-scoped loop (budget ladder + completion contract) is on.
-/// Default `1` (PR3): `ZODE_LOOP_V2=0` restores byte-identical old behaviour.
 pub fn loopV2() bool {
-    const raw = envGet(environ_global, "ZODE_LOOP_V2") orelse return true;
-    if (std.mem.eql(u8, raw, "0") or std.ascii.eqlIgnoreCase(raw, "off") or std.ascii.eqlIgnoreCase(raw, "false")) return false;
-    return true;
+    return iteration_policy.loopV2(iterationCtx());
 }
-
-/// Read a usize env var with a fallback.
-fn loopEnvUsize(name: []const u8, fallback: usize) usize {
-    const raw = envGet(environ_global, name) orelse return fallback;
-    return std.fmt.parseInt(usize, raw, 10) catch fallback;
-}
-
-/// The wall for an ordinary turn: `ZODE_LOOP_MAX`, or `max(3*soft, 60)`,
-/// clamped to `soft..400`. A `/goal` turn keeps `ZODE_GOAL_MAX`.
 pub fn loopHardLimit(m: *const tui.Model) usize {
-    if (m.goal.isOpen()) return goalHardLimit();
-    if (!loopV2()) return iterationLimit();
-    const fallback = @max(iterationLimit() * 3, default_goal_hard);
-    const raw = loopEnvUsize("ZODE_LOOP_MAX", fallback);
-    return @max(@min(raw, 400), iterationLimit());
+    return iteration_policy.loopHardLimit(m, iterationCtx());
 }
-
-/// The budget for a turn: soft target, hard wall, grant per extension.
 pub fn loopBudget(m: *const tui.Model) taskloop.Budget {
-    const soft = iterationLimit();
-    var b = taskloop.Budget.init(soft, loopHardLimit(m));
-    b.grant = loopEnvUsize("ZODE_LOOP_GRANT", soft);
-    b.max_extensions = @intCast(@min(loopEnvUsize("ZODE_LOOP_EXTENSIONS", 3), 16));
-    return b;
+    return iteration_policy.loopBudget(m, iterationCtx());
 }
-
-/// The budget for a headless turn: same ladder, no Model. `env` is used only
-/// to read `ZODE_LOOP_MAX`, `ZODE_LOOP_GRANT` and `ZODE_LOOP_EXTENSIONS`.
 pub fn loopBudgetFor(env: ?*const std.process.Environ.Map) taskloop.Budget {
-    const soft = iterationLimit();
-    const fallback = @max(soft * 3, default_goal_hard);
-    var b = taskloop.Budget.init(soft, fallback);
-    if (env) |e| {
-        const raw = e.get("ZODE_LOOP_MAX") orelse "";
-        const hard = std.fmt.parseInt(usize, raw, 10) catch fallback;
-        b.hard = @max(@min(hard, 400), soft);
-        b.grant = std.fmt.parseInt(usize, e.get("ZODE_LOOP_GRANT") orelse "", 10) catch soft;
-        b.max_extensions = @intCast(@min(std.fmt.parseInt(usize, e.get("ZODE_LOOP_EXTENSIONS") orelse "", 10) catch 3, 16));
-    }
-    return b;
+    return iteration_policy.loopBudgetFor(env, iterationCtx());
 }
+pub const default_goal_hard = iteration_policy.default_goal_hard;
 
 /// Loop progress/evidence helpers (extracted for reuse/headless/TUI parity).
 pub const LoopMark = loop_evidence.LoopMark;

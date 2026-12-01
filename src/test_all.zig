@@ -72,6 +72,7 @@ pub const perm_manage = @import("agent/perm_manage.zig");
 pub const auto_check_report = @import("agent/auto_check_report.zig");
 pub const boot_probe = @import("agent/boot_probe.zig");
 pub const shutdown = @import("agent/shutdown.zig");
+pub const iteration_policy = @import("agent/iteration_policy.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");
