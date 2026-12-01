@@ -69,6 +69,7 @@ pub const ui_pickers = @import("agent/ui_pickers.zig");
 pub const tool_exec_one = @import("agent/tool_exec_one.zig");
 pub const turn_summary = @import("agent/turn_summary.zig");
 pub const perm_manage = @import("agent/perm_manage.zig");
+pub const auto_check_report = @import("agent/auto_check_report.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");
