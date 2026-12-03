@@ -101,7 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract pure text helpers (tui) [`30f7860d`](https://github.com/jesusalcaladev/zode/commit/30f7860d)
 - extract keybinding helpers (tui) [`e0618917`](https://github.com/jesusalcaladev/zode/commit/e0618917)
 - extract pure formatting helpers (commands) [`bb2e0e59`](https://github.com/jesusalcaladev/zode/commit/bb2e0e59)
-- extract provider and effort policy (chat) [`b61a60cd`](https://github.com/jesusalcaladev/zode/commit/b61a60cd)
+- extract provider and effort policy (chat) [`d6df15ee`](https://github.com/jesusalcaladev/zode/commit/d6df15ee)
+- extract error buffers and debug dump (chat) [`c4882a7e`](https://github.com/jesusalcaladev/zode/commit/c4882a7e)
 
 ### Performance
 

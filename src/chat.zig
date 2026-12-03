@@ -197,159 +197,27 @@ pub const Callbacks = struct {
 /// are about to return an error: parsing it here could only fail again. If the
 /// JSON carries no `message` (or is not JSON), the caller falls back to
 /// "HTTP nnn".
-/// The server's own explanation of a failure, kept per REQUEST.
-///
-/// It used to be two module globals (`last_error_buf`, `last_error_len`). That is
-/// fine for one request at a time and wrong the moment two run at once, which is
-/// what a parallel subagent is: two failures interleaving into one buffer means
-/// each request reports the OTHER one's error.
-pub const ErrBuf = struct {
-    buf: [512]u8 = undefined,
-    len: usize = 0,
-
-    pub fn slice(self: *const ErrBuf) []const u8 {
-        return self.buf[0..self.len];
-    }
-};
-
-fn setServerMessageInto(out: *ErrBuf, body: []const u8) void {
-    out.len = 0;
-    setServerMessageRaw(out, body);
-}
-
-/// Stores an already-extracted message. Not the same as `setServerMessageInto`,
-/// which PARSES the `"message"` key out of a JSON body.
-fn storeErrText(out: *ErrBuf, msg: []const u8) void {
-    out.len = 0;
-    const n = @min(msg.len, out.buf.len);
-    @memcpy(out.buf[0..n], msg[0..n]);
-    out.len = n;
-    scrubErrBuf(out);
-}
-
-fn setServerMessage(body: []const u8) void {
-    setServerMessageRaw(&main_err, body);
-}
-
-/// The main turn's error buffer: what `lastErrorBody()` reads.
+/// Error handling lives in `chat_error.zig`.
+const chat_error = @import("chat_error.zig");
+pub const ErrBuf = chat_error.ErrBuf;
 pub var main_err: ErrBuf = .{};
-
-fn scrubErrBuf(out: *ErrBuf) void {
-    if (out.len == 0) return;
-    var keys: std.ArrayList([]const u8) = .empty;
-    defer keys.deinit(std.heap.page_allocator);
-    providers.appendSavedRedactionKeys(&keys, std.heap.page_allocator);
-    providers.appendEnvRedactionKeys(&keys, std.heap.page_allocator, session_mod.redactionEnv());
-    if (session_mod.redactionExtraKey().len >= 8) keys.append(std.heap.page_allocator, session_mod.redactionExtraKey()) catch {};
-    for (session_mod.redactionExtraKeys()) |k| if (k.len >= 8) keys.append(std.heap.page_allocator, k) catch {};
-    const msg = out.buf[0..out.len];
-    const scrubbed = redact_mod.redact(std.heap.page_allocator, msg, keys.items) catch return;
-    defer if (scrubbed.ptr != msg.ptr) std.heap.page_allocator.free(scrubbed);
-    // redact returns the SAME slice when nothing was hidden. msg aliases
-    // out.buf, so memcpy'ing it back onto itself panics with "arguments
-    // alias" — leave the buffer as-is in that case.
-    if (scrubbed.ptr != msg.ptr) {
-        out.len = @min(scrubbed.len, out.buf.len);
-        @memcpy(out.buf[0..out.len], scrubbed[0..out.len]);
-    }
-}
-
-fn setServerMessageRaw(out: *ErrBuf, body: []const u8) void {
-    out.len = 0;
-    // Try "message" first (OpenAI, Anthropic, OpenRouter, etc.)
-    const key = "\"message\"";
-    var at = std.mem.indexOf(u8, body, key);
-    if (at) |pos| {
-        var i = pos + key.len;
-        while (i < body.len and (body[i] == ' ' or body[i] == ':')) i += 1;
-        if (i < body.len and body[i] == '"') {
-            i += 1;
-            var n: usize = 0;
-            while (i < body.len and body[i] != '"') : (i += 1) {
-                if (body[i] == '\\' and i + 1 < body.len) i += 1;
-                if (n + 1 >= out.buf.len) break;
-                out.buf[n] = body[i];
-                n += 1;
-            }
-            if (n > 0) {
-                out.len = n;
-                scrubErrBuf(out);
-                return;
-            }
-        }
-    }
-    // Fallback: "detail" (NVIDIA NIM uses problem+json with "detail" field)
-    const detail_key = "\"detail\"";
-    at = std.mem.indexOf(u8, body, detail_key);
-    if (at) |pos| {
-        var i = pos + detail_key.len;
-        while (i < body.len and (body[i] == ' ' or body[i] == ':')) i += 1;
-        if (i < body.len and body[i] == '"') {
-            i += 1;
-            var n: usize = 0;
-            while (i < body.len and body[i] != '"') : (i += 1) {
-                if (body[i] == '\\' and i + 1 < body.len) i += 1;
-                if (n + 1 >= out.buf.len) break;
-                out.buf[n] = body[i];
-                n += 1;
-            }
-            if (n > 0) {
-                out.len = n;
-                scrubErrBuf(out);
-                return;
-            }
-        }
-    }
-}
-
-/// How many bytes of the last error message are valid.
-pub fn lastErrorLen() usize {
-    return main_err.len;
-}
-
-/// The capacity of the error buffer, for the tests that check it does not overrun.
-pub fn lastErrorCap() usize {
-    return main_err.buf.len;
-}
-
-// ── ZODE_DBG_ERR: dump the server response ────────────────────
-//
-// `ZODE_DBG_ERR=1` prints to stderr the status and the first bytes of EVERY
-// response (good or bad). It exists for one concrete reason: the error message
-// shown in the TUI comes from `"message":"..."` in the body, and when the body
-// has no such field (or arrives chunked) all that is displayed is "HTTP 403"
-// with nothing to pull on. With this you read what the server actually said.
-//
-// It is read ONCE at startup (`dbgInitEnv`): the `Io` does not expose the
-// environment, and reading it per response would be a lookup per request.
 pub var dbg_err_flag: bool = false;
-
-pub fn dbgInitEnv(env: ?*const std.process.Environ.Map) void {
-    const v = if (env) |e| e.get("ZODE_DBG_ERR") else null;
-    dbg_err_flag = if (v) |x| x.len > 0 and x[0] != '0' else false;
+fn errorCtx() chat_error.Ctx {
+    return .{ .main_err = &main_err, .dbg_flag = &dbg_err_flag };
 }
-
-fn dbg_err() bool {
-    return dbg_err_flag;
-}
-
-fn dbgPrint(comptime fmt: []const u8, args: anytype) void {
-    var raw: [1024]u8 = undefined;
-    var keys: std.ArrayList([]const u8) = .empty;
-    defer keys.deinit(std.heap.page_allocator);
-    providers.appendSavedRedactionKeys(&keys, std.heap.page_allocator);
-    providers.appendEnvRedactionKeys(&keys, std.heap.page_allocator, session_mod.redactionEnv());
-    if (session_mod.redactionExtraKey().len >= 8) keys.append(std.heap.page_allocator, session_mod.redactionExtraKey()) catch {};
-    for (session_mod.redactionExtraKeys()) |k| if (k.len >= 8) keys.append(std.heap.page_allocator, k) catch {};
-    const msg = std.mem.print(&raw, fmt, args) catch return;
-    const scrubbed = redact_mod.redact(std.heap.page_allocator, msg, keys.items) catch msg;
-    defer if (scrubbed.ptr != msg.ptr) std.heap.page_allocator.free(scrubbed);
-    std.debug.print("{s}", .{scrubbed});
-}
-
-pub fn lastErrorBody() []const u8 {
-    return main_err.slice();
-}
+const setServerMessageInto = chat_error.setServerMessageInto;
+const setServerMessage = struct {
+    fn f(body: []const u8) void { chat_error.setServerMessage(body, errorCtx()); }
+}.f;
+const storeErrText = chat_error.storeErrText;
+const scrubErrBuf = chat_error.scrubErrBuf;
+const setServerMessageRaw = chat_error.setServerMessageRaw;
+pub fn lastErrorLen() usize { return chat_error.lastErrorLen(errorCtx()); }
+pub fn lastErrorCap() usize { return chat_error.lastErrorCap(errorCtx()); }
+pub fn dbgInitEnv(env: ?*const std.process.Environ.Map) void { chat_error.dbgInitEnv(env, errorCtx()); }
+const dbg_err = struct { fn f() bool { return chat_error.dbg_err(errorCtx()); } }.f;
+const dbgPrint = chat_error.dbgPrint;
+pub fn lastErrorBody() []const u8 { return main_err.slice(); }
 
 /// Set to true by the UI (ESC) to abort the stream in flight. Atomic: the TUI
 /// thread writes it and the request worker reads it.
