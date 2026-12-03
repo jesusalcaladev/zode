@@ -1523,45 +1523,10 @@ fn buildBodyAnthropicCapped(
 }
 /// Serializes std.json.Value to compact JSON (own subset, without depending on
 /// std's stringify API).
-fn writeJsonValue(w: *std.Io.Writer, v: std.json.Value) !void {
-    switch (v) {
-        .null => try w.writeAll("null"),
-        .bool => |b| try w.writeAll(if (b) "true" else "false"),
-        .integer => |n| try w.print("{d}", .{n}),
-        .float => |f| try w.print("{d}", .{f}),
-        .number_string, .string => |s| {
-            try w.writeByte('"');
-            try jsonEscape(w, s);
-            try w.writeByte('"');
-        },
-        .array => |a| {
-            try w.writeAll("[");
-            for (a.items, 0..) |item, ai| {
-                if (ai > 0) try w.writeAll(",");
-                try writeJsonValue(w, item);
-            }
-            try w.writeAll("]");
-        },
-        .object => |o| {
-            try w.writeAll("{");
-            var it = o.iterator();
-            var first = true;
-            while (it.next()) |e| {
-                if (!first) try w.writeAll(",");
-                first = false;
-                try w.writeByte('"');
-                try jsonEscape(w, e.key_ptr.*);
-                try w.writeAll("\":");
-                try writeJsonValue(w, e.value_ptr.*);
-            }
-            try w.writeAll("}");
-        },
-    }
-}
-
-fn jsonEscape(w: *std.Io.Writer, s: []const u8) !void {
-    try json_escape.escape(w, s);
-}
+/// JSON helpers live in `chat_json.zig`.
+const chat_json = @import("chat_json.zig");
+const writeJsonValue = chat_json.writeJsonValue;
+const jsonEscape = chat_json.jsonEscape;
 
 // ── hermetic tests ───────────────────────────────────────────
 test "scanSse joins deltas and ends on [DONE]" {
