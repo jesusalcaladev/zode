@@ -85,6 +85,7 @@ pub const cmd_format = @import("cmd_format.zig");
 pub const chat_effort = @import("chat_effort.zig");
 pub const chat_error = @import("chat_error.zig");
 pub const chat_json = @import("chat_json.zig");
+pub const model_state = @import("agent/model_state.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");

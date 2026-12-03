@@ -859,97 +859,41 @@ pub var cur_provider_buf: [128]u8 = undefined;
 /// Copies the provider id into `cur_provider_buf` and points
 /// `cur_provider_id` at it, so the global never points at memory a
 /// caller can free.
-pub fn setProviderId(id: []const u8) void {
-    cur_provider_id = runtime_buffers.copyToBuf(&cur_provider_buf, id);
-}
 pub const keyStateString = agent_perms.keyStateString;
-
 pub var cur_model: []const u8 = "";
-
-/// Active session (`null` until the first message). The worker creates it, not
-/// startup: opening a session file just because the program started would
-/// create junk files if the user never chats.
 pub var session: ?*session_mod.Session = null;
-
-/// Reopen the last session at startup? Set by `ZODE_RESUME=1` or `--resume`.
 pub var resume_on_start: bool = false;
-
-/// Copies the model name into a static buffer (avoids dangling slices from
-/// ephemeral input strings).
 pub var cur_model_buf: [128]u8 = undefined;
-
-/// Context window of the active model, 0 when the provider does not publish it.
-///
-/// It is a plain integer and NOT a slice into the catalogue for the reason the
-/// `ctx_tokens` field in `palette.Item` says: the palette owns copies and the
-/// worker's arena dies with the request.
 pub var cur_model_ctx: u32 = 0;
-
-pub fn curModel() []const u8 {
-    return cur_model;
-}
-pub fn setModel(name: []const u8) void {
-    setModelCtx(name, 0);
-}
-
-/// `setModel` plus the model's context window, in tokens.
-///
-/// **It RESETS to 0 when called without one**, on purpose. That is not a
-/// default: a `setModel("")` (switching provider, `setModel(name)` from a picker)
-/// must NOT keep the previous model's window, or a 200k model followed by a
-/// provider whose catalogue does not publish one would keep budgeting 200k and
-/// never compact. Zero means "the provider does not say", and `contextLimit`
-/// falls through to the environment and then to 128k — which is exactly what it
-/// did before any of this.
-pub fn setModelCtx(name: []const u8, ctx_tokens: u32) void {
-    cur_model = runtime_buffers.copyToBuf(&cur_model_buf, name);
-    cur_model_ctx = ctx_tokens;
-    current_effort = chat.clampEffort(cur_model, current_effort);
-}
-
-/// The model that is answering RIGHT NOW, which is not always `curModel()`.
-///
-/// The status bar reads this instead of `curModel()`, and it is the only thing
-/// that makes `/free-auto` and the cheap router diagnosable: a mode you cannot
-/// see is a mode where "the model ignored my edit" cannot be told apart from
-/// "the model was never asked".
-///
-/// The cheap router flips this for the duration of the turn; `/free-auto` sets
-/// the same field for its own. Empty means "the active model", so the common
-/// case costs nothing.
 pub var cur_answering: [128]u8 = undefined;
 var cur_answering_len: usize = 0;
 
-pub fn setAnswering(model: []const u8) void {
-    cur_answering_len = runtime_buffers.setAnsweringBuf(&cur_answering, model);
+/// Active provider/model state lives in `agent/model_state.zig`.
+const model_state = @import("agent/model_state.zig");
+fn modelStateCtx() model_state.Ctx {
+    return .{
+        .provider_buf = &cur_provider_buf,
+        .provider_id = &cur_provider_id,
+        .model_buf = &cur_model_buf,
+        .model = &cur_model,
+        .model_ctx = &cur_model_ctx,
+        .effort = &current_effort,
+        .answering_buf = &cur_answering,
+        .answering_len = &cur_answering_len,
+        .turn_rules = &turn_bash_allow_rules,
+    };
 }
-
-pub fn curAnswering() []const u8 {
-    if (cur_answering_len == 0) return cur_model;
-    return cur_answering[0..cur_answering_len];
-}
-
-/// The active model's context window, 0 when nothing knows it.
-///
-/// OpenRouter publishes `context_length` in the catalogue, `roster.zig` already
-/// carries it for the free pool, and until this existed the compaction budget
-/// ignored all of it and used a fixed 128k. On a 1M model that is a budget of
-/// 102k for a window that would take 800k — the compaction starts, and the tier-2
-/// summary, and the LLM call that costs money, thousands of tokens early.
-pub fn curModelContext() u32 {
-    return cur_model_ctx;
-}
-
-/// The effort level that actually goes in the request.
-///
-/// Everybody uses this instead of `current_effort`, because `current_effort` is
-/// the user's PREFERENCE and this is the reality after going through the model's
-/// ladder: a model with no knob returns its default, and one that does not have
-/// the requested level degrades. The preference is stored apart so that changing
-/// models does not lose what the user had picked.
-pub fn effectiveEffort() chat.Effort {
-    return runtime_state.effectiveEffortFor(cur_model, current_effort);
-}
+pub fn setProviderId(id: []const u8) void { model_state.setProviderId(id, modelStateCtx()); }
+pub fn curModel() []const u8 { return model_state.curModel(modelStateCtx()); }
+pub fn setModel(name: []const u8) void { model_state.setModel(name, modelStateCtx()); }
+pub fn setModelCtx(name: []const u8, ctx_tokens: u32) void { model_state.setModelCtx(name, ctx_tokens, modelStateCtx()); }
+pub fn setAnswering(model: []const u8) void { model_state.setAnswering(model, modelStateCtx()); }
+pub fn curAnswering() []const u8 { return model_state.curAnswering(modelStateCtx()); }
+pub fn curModelContext() u32 { return model_state.curModelContext(modelStateCtx()); }
+pub fn effectiveEffort() chat.Effort { return model_state.effectiveEffort(modelStateCtx()); }
+pub fn bashAllowedByTurnRules(command: []const u8) bool { return model_state.bashAllowedByTurnRules(command, modelStateCtx()); }
+pub fn installTurnBashAllowRules(rules: []const []const u8) []const []const u8 { return model_state.installTurnBashAllowRules(rules, modelStateCtx()); }
+pub fn restoreTurnBashAllowRules(prev: []const []const u8) void { model_state.restoreTurnBashAllowRules(prev, modelStateCtx()); }
 
 // ── permissions: "always allow" per tool (session) ───────────
 pub const max_always = 8;
@@ -969,23 +913,6 @@ pub var bash_pattern_lens: [max_bash_patterns]usize = @splat(0);
 /// turn (/commit, /pr). Static slices from `lib/gitcmds.zig`; cleared when the
 /// worker ends the turn. Only one turn executes at a time.
 pub var turn_bash_allow_rules: []const []const u8 = &.{};
-
-pub fn bashAllowedByTurnRules(command: []const u8) bool {
-    if (turn_bash_allow_rules.len == 0) return false;
-    return cmdsubst.matchesAllowRules(command, turn_bash_allow_rules);
-}
-
-/// Installs turn-scoped bash allow rules for the current turn; returns the
-/// previous value to restore (LIFO). Used to keep global turn state scoped.
-pub fn installTurnBashAllowRules(rules: []const []const u8) []const []const u8 {
-    const prev = turn_bash_allow_rules;
-    turn_bash_allow_rules = rules;
-    return prev;
-}
-
-pub fn restoreTurnBashAllowRules(prev: []const []const u8) void {
-    turn_bash_allow_rules = prev;
-}
 
 fn isBashPattern(pat: []const u8) bool {
     return permissions_store.isBashPattern(&bash_pattern_bufs, &bash_pattern_lens, pat);
