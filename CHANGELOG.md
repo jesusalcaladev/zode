@@ -93,7 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract process teardown (agent) [`2dd8d7f1`](https://github.com/jesusalcaladev/zode/commit/2dd8d7f1)
 - extract iteration policy (agent) [`c59b6928`](https://github.com/jesusalcaladev/zode/commit/c59b6928)
 - extract search and match highlighting (tui) [`8350ea74`](https://github.com/jesusalcaladev/zode/commit/8350ea74)
-- extract link detection (tui) [`d72f66d6`](https://github.com/jesusalcaladev/zode/commit/d72f66d6)
+- extract link detection (tui) [`e30049ac`](https://github.com/jesusalcaladev/zode/commit/e30049ac)
+- extract the startup wordmark (tui) [`820f0444`](https://github.com/jesusalcaladev/zode/commit/820f0444)
 
 ### Performance
 
