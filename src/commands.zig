@@ -135,21 +135,18 @@ pub fn cmdMemory(m: *tui.Model, arg: ?[]const u8) void {
     transferred = true;
 }
 
-/// Commands whose whole output is a report about the harness, not a model
-/// result. Their `.info` lines are collected and shown in one read-only picker
-/// so they never become transcript paragraphs. Tool results (/diff, /cost)
-/// and model summaries are deliberately NOT in this list.
-pub fn chromeCaptureTitle(cmd: []const u8) ?[]const u8 {
-    const names = [_][]const u8{
-        "status", "doctor", "diag", "usage", "agents", "mcp", "sandbox",
-        "skills", "plugin", "keybinds", "release-notes", "cache",
-        "permissions", "hooks",
-    };
-    for (names) |name| {
-        if (std.mem.eql(u8, cmd, name)) return name;
-    }
-    return null;
-}
+/// Pure command formatting lives in `cmd_format.zig`.
+const cmd_format = @import("cmd_format.zig");
+pub const chromeCaptureTitle = cmd_format.chromeCaptureTitle;
+const formatTokenCount = cmd_format.formatTokenCount;
+const renderProgressBar = cmd_format.renderProgressBar;
+const formatBytes = cmd_format.formatBytes;
+const parseBytes = cmd_format.parseBytes;
+const usageBar = cmd_format.usageBar;
+pub const extractReleaseSection = cmd_format.extractReleaseSection;
+const updateErrorPhrase = cmd_format.updateErrorPhrase;
+pub const cmdGroup = cmd_format.cmdGroup;
+pub const cmdGroupPublic = cmd_format.cmdGroupPublic;
 
 pub fn cmdHelp(m: *tui.Model) void {
     const gpa = m.allocator;
@@ -863,13 +860,6 @@ pub fn cmdCache(m: *tui.Model) void {
     }
 }
 
-fn formatTokenCount(buf: []u8, value: i64) []const u8 {
-    // The grouping lives in `lib/cost.zig` now that `/cost` writes the same
-    // numbers: two renderings of a token count in two commands is how one of them
-    // ends up with a format the other does not have.
-    return cost_mod.groupDigits(buf, value);
-}
-
 /// `/cost`: what this session has spent, per model, in dollars.
 ///
 /// ## Why per model and not one total
@@ -1212,25 +1202,6 @@ pub fn cmdCompact(m: *tui.Model, arg: []const u8) void {
 ///
 /// With text it sets the objective and sends nothing: the next thing you type is the
 /// task, and it is worked with the objective attached. That ordering is deliberate.
-/// Draws a horizontal progress bar: 20 cells wide, █ = filled, ░ = empty.
-/// `pct` is 0..100. Returns the rendered bytes (no trailing newline).
-fn renderProgressBar(pct: u8, out: []u8) []const u8 {
-    const filled: usize = @min(@as(usize, 20), @as(usize, @intFromFloat(@as(f64, @floatFromInt(pct)) / 5.0)));
-    var gi: usize = 0;
-    var i: usize = 0;
-    while (i < filled) : (i += 1) {
-        if (gi + 3 > out.len) break;
-        @memcpy(out[gi .. gi + 3], "█");
-        gi += 3;
-    }
-    while (i < 20) : (i += 1) {
-        if (gi + 3 > out.len) break;
-        @memcpy(out[gi .. gi + 3], "░");
-        gi += 3;
-    }
-    return out[0..gi];
-}
-
 /// `/status`: model, effort, style, permissions, key, and compaction with a
 /// visual context gauge. The command you run to see "where am I right now".
 pub fn cmdStatus(m: *tui.Model) void {
@@ -1366,22 +1337,6 @@ fn activeAgentValue(m: *tui.Model) []const u8 {
         return m.allocator.dupe(u8, name) catch "none";
     }
     return m.allocator.dupe(u8, "none") catch "none";
-}
-
-fn formatBytes(n: usize) []const u8 {
-    // Static strings only: the screen paints this and frees nothing.
-    if (n >= 10 * 1024 * 1024) return "10M";
-    if (n >= 4 * 1024 * 1024) return "4M";
-    if (n >= 1024 * 1024) return "1M";
-    if (n >= 256 * 1024) return "256K";
-    return "64K";
-}
-
-fn parseBytes(s: []const u8) usize {
-    const mult: usize = if (std.mem.endsWith(u8, s, "M")) 1024 * 1024 else if (std.mem.endsWith(u8, s, "K")) 1024 else 1;
-    const digits = if (mult == 1) s else s[0 .. s.len - 1];
-    const n = std.fmt.parseInt(usize, digits, 10) catch return 1024 * 1024;
-    return n * mult;
 }
 
 fn cacheStatsLine(m: *tui.Model) []const u8 {
@@ -1588,13 +1543,6 @@ pub fn cmdUsage(m: *tui.Model) void {
     m.pushInfoOwned(std.fmt.allocPrint(gpa, "  elided:    {d} tool results", .{agent.session_elided}) catch return);
     m.pushInfoOwned(gpa.dupe(u8, "  next:      /cost per-model  ·  /cache verdict") catch return);
     m.pushInfoOwned("");
-}
-
-fn usageBar(pct: f64) []const u8 {
-    if (pct >= 80) return "▓▓▓▓▓";
-    if (pct >= 40) return "▓▓▓░░";
-    if (pct > 0) return "▓░░░░";
-    return "░░░░░";
 }
 
 /// `/goal` on its own would have to invent a task, and a prompt like "make the package
@@ -3417,34 +3365,6 @@ pub fn cmdReleaseNotes(m: *tui.Model) void {
     }
 }
 
-pub fn extractReleaseSection(gpa: std.mem.Allocator, changelog: []const u8, version: []const u8) !?[]u8 {
-    var needle_buf: [128]u8 = undefined;
-    const is_dev = std.mem.eql(u8, version, "dev") or selfupdate.Version.parse(version) == null;
-    const needle = if (is_dev)
-        "## [Unreleased]"
-    else blk: {
-        const v = if (version.len > 0 and (version[0] == 'v' or version[0] == 'V')) version[1..] else version;
-        break :blk std.mem.print(&needle_buf, "## [{s}]", .{v}) catch return null;
-    };
-
-    const start = std.mem.indexOf(u8, changelog, needle) orelse return null;
-    var body_start = start;
-    if (std.mem.indexOfScalarPos(u8, changelog, start, '\n')) |nl| {
-        body_start = nl + 1;
-    } else {
-        return try gpa.dupe(u8, "");
-    }
-
-    var end = changelog.len;
-    if (std.mem.indexOfPos(u8, changelog, body_start, "\n## [")) |next| {
-        end = next;
-    }
-
-    const raw = std.mem.trim(u8, changelog[body_start..end], " \t\r\n");
-    if (raw.len == 0) return try gpa.dupe(u8, "(no entries)");
-    return try gpa.dupe(u8, raw);
-}
-
 pub fn cmdTaskParallel(m: *tui.Model, arg: ?[]const u8) void {
     if (arg) |raw| {
         const value = std.mem.trim(u8, raw, " \t\r\n");
@@ -4514,37 +4434,6 @@ fn installUpdateNow(m: *tui.Model, ctx: selfupdate.Context) void {
     var nbuf: [160]u8 = undefined;
     const note = std.mem.print(&nbuf, "Updated to {s} · restart zode", .{tag}) catch "Updated · restart zode";
     m.pushNotification(note);
-}
-
-fn updateErrorPhrase(err: selfupdate.InstallError) []const u8 {
-    return switch (err) {
-        error.AlreadyNewest => "already the newest release",
-        error.NoAssetForPlatform => "this platform has no release binary",
-        error.DownloadFailed => "could not download it (network, GitHub, or no release yet)",
-        error.BinaryDoesNotRun => "the downloaded binary does not run here; nothing was replaced",
-        error.BadChecksum => "SHA256 mismatch: the downloaded asset was not what the release published; nothing was replaced",
-        error.NotWritable => "could not replace the running binary (permissions?)",
-        error.UnsupportedPlatform => "no releases for this OS/arch",
-    };
-}
-
-/// Group (+1 index over command groups) of each command key.
-pub fn cmdGroup(key: []const u8) u8 {
-    if (std.mem.eql(u8, key, "connect")) return 1;
-    const k = if (key.len > 0 and key[0] == '/') key[1..] else key;
-    if (std.mem.eql(u8, k, "help") or std.mem.eql(u8, k, "new") or
-        std.mem.eql(u8, k, "resume") or std.mem.eql(u8, k, "yolo")) return 2;
-    if (std.mem.eql(u8, k, "free-auto") or std.mem.eql(u8, k, "free")) return 3;
-    if (std.mem.eql(u8, k, "model") or
-        std.mem.eql(u8, k, "provider") or std.mem.eql(u8, k, "providers") or
-        std.mem.eql(u8, k, "effort") or
-        std.mem.eql(u8, k, "submodel") or std.mem.eql(u8, k, "task-parallel")) return 4;
-    return 5;
-}
-
-/// Public wrapper for tests/external callers.
-pub fn cmdGroupPublic(key: []const u8) u8 {
-    return cmdGroup(key);
 }
 
 /// `/submodel [off | <model> | <provider> <model>]`; no args: report.

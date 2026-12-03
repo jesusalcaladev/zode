@@ -81,6 +81,7 @@ pub const tui_painter = @import("tui_painter.zig");
 pub const tui_blocks = @import("tui_blocks.zig");
 pub const tui_text = @import("tui_text.zig");
 pub const tui_keybind = @import("tui_keybind.zig");
+pub const cmd_format = @import("cmd_format.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");
