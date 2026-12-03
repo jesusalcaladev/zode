@@ -97,7 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract the startup wordmark (tui) [`3681ad7c`](https://github.com/jesusalcaladev/zode/commit/3681ad7c)
 - extract cell wrapping (tui) [`316a76a0`](https://github.com/jesusalcaladev/zode/commit/316a76a0)
 - extract the frame painter (tui) [`6b6278f6`](https://github.com/jesusalcaladev/zode/commit/6b6278f6)
-- extract paragraph block layout (tui) [`122433f3`](https://github.com/jesusalcaladev/zode/commit/122433f3)
+- extract paragraph block layout (tui) [`3255f5dc`](https://github.com/jesusalcaladev/zode/commit/3255f5dc)
+- extract pure text helpers (tui) [`27c8985d`](https://github.com/jesusalcaladev/zode/commit/27c8985d)
 
 ### Performance
 

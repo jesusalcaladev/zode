@@ -79,6 +79,7 @@ pub const tui_banner = @import("tui_banner.zig");
 pub const tui_wrap = @import("tui_wrap.zig");
 pub const tui_painter = @import("tui_painter.zig");
 pub const tui_blocks = @import("tui_blocks.zig");
+pub const tui_text = @import("tui_text.zig");
 pub const summary_breaker = @import("lib/summary_breaker.zig");
 pub const plan_gate = @import("agent/plan_gate.zig");
 pub const agent_perms = @import("agent/perms.zig");
