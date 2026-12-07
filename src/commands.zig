@@ -2720,6 +2720,18 @@ pub fn cmdGit(m: *tui.Model, arg: ?[]const u8) void {
 }
 
 /// `/listening`: the tasks the agent explicitly decided to wait for.
+/// `/queue [clear]`: the scriptable door to the queue editor (Ctrl+Q).
+pub fn cmdQueue(m: *tui.Model, arg: ?[]const u8) void {
+    const a = std.mem.trim(u8, arg orelse "", " \t\r\n");
+    if (std.mem.eql(u8, a, "clear")) {
+        const n = m.queuedCount();
+        m.clearQueue();
+        m.pushInfoFmt("queue: cleared {d} prompt(s)", .{n});
+        return;
+    }
+    if (!m.openQueueView()) m.pushInfo("queue: nothing is waiting");
+}
+
 pub fn cmdListening(m: *tui.Model, arg: ?[]const u8) void {
     const a = std.mem.trim(u8, arg orelse "", " \t\r\n");
     if (std.mem.eql(u8, a, "view") or std.mem.eql(u8, a, "modal")) {
@@ -2887,6 +2899,7 @@ pub const shortcuts = [_]struct { key: []const u8, desc: []const u8 }{
     .{ .key = "alt+↑ / alt+↓", .desc = "move the current input line up / down" },
     .{ .key = "dd / yy / p", .desc = "vim normal mode: delete / yank / paste a line" },
     .{ .key = "ctrl+v", .desc = "attach the clipboard image to your next message" },
+    .{ .key = "alt+e", .desc = "expand a pasted pill at the caret (Ctrl+Z puts it back)" },
     .{ .key = "ctrl+s", .desc = "stash the draft (text + images); press again on an empty input to restore" },
     .{ .key = "ctrl+c", .desc = "clear the draft; press again on empty input to quit (Esc interrupts the turn)" },
     .{ .key = "ctrl+u / ctrl+d", .desc = "delete to start / end of line while typing; scroll half a page on empty input" },
@@ -2977,6 +2990,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/diff", .desc = "uncommitted changes, timeline diff nav, or modal viewer for changed files (/diff view)" },
     .{ .key = "/output", .desc = "transcript output: compact | clean | verbose (no arg: report the current mode)" },
     .{ .key = "/listening", .desc = "show watched tasks; /listening view | clear (drop stale watches)" },
+    .{ .key = "/queue", .desc = "queued prompts: /queue opens the editor (Ctrl+Q) | /queue clear" },
     .{ .key = "/git", .desc = "read-only Git overview (branch, status, recent commits)", .palette_visible = true },
     .{ .key = "/github", .desc = "GitHub integration status: repo/auth context and native `github` tool ops", .palette_visible = true },
     .{ .key = "/hunk", .desc = "navigate hunks in the last diff: /hunk next|prev (also alt+] / alt+[)", .key_hint = "next|prev" },

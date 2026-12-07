@@ -177,6 +177,8 @@ pub fn submit(m: *tui.Model, input: []const u8, ctx: Ctx) !void {
         commands_mod.cmdOutput(m, arg);
     } else if (std.mem.eql(u8, cmd, "listening")) {
         commands_mod.cmdListening(m, arg);
+    } else if (std.mem.eql(u8, cmd, "queue")) {
+        commands_mod.cmdQueue(m, arg);
     } else if (std.mem.eql(u8, cmd, "git")) {
         commands_mod.cmdGit(m, arg);
     } else if (std.mem.eql(u8, cmd, "github")) {

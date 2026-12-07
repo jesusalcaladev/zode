@@ -9202,3 +9202,41 @@ test "input: Ctrl+F searches the draft while there is text, the transcript when 
     try std.testing.expect(m.transcriptSearchActive());
     m.closeTranscriptSearch();
 }
+
+test "paste: the pill is painted in the accent and Alt+E expands it at the caret" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    var big: [3000]u8 = undefined;
+    for (&big, 0..) |*c, i| c.* = if (i % 60 == 59) '\n' else 'b';
+    tui.insertIntoInput(&m, &big);
+
+    const s = try drawTest(&m, arena_state.allocator(), 60, 14);
+    const row = findRow(s, "[Pasted #1").?;
+    var buf: [256]u8 = undefined;
+    const line = rowText(s, row, &buf);
+    const at: u16 = @intCast(std.mem.indexOf(u8, line, "[Pasted #1").?);
+    // The token has its own colour: it is not ordinary prompt text.
+    try std.testing.expectEqual(theme.accent.fg, s.readCell(at, row).style.fg);
+    try std.testing.expect(!theme.accent.fg.eql(theme.input_text.fg));
+
+    // The caret is inside the pill; expanding is one undo step.
+    m.ed.setCursor(m.ed.text().len);
+    try std.testing.expectEqual(tui.PillExpand.expanded, tui.expandPillAtCursor(&m));
+    try std.testing.expectEqualSlices(u8, &big, m.ed.text());
+    try std.testing.expect(m.ed.undo());
+    try std.testing.expect(std.mem.startsWith(u8, m.ed.text(), "[Pasted #1"));
+}
+
+test "/queue opens the queue editor and /queue clear empties it" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "waiting prompt") });
+    try agent.submit(&m, "/queue");
+    try std.testing.expect(m.queue_view_active);
+    m.closeQueueView();
+    try agent.submit(&m, "/queue clear");
+    try std.testing.expectEqual(@as(usize, 0), m.queuedCount());
+}
