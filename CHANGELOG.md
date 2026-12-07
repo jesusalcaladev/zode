@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - level up the composer (tui) [`fcff8ab3`](https://github.com/jesusalcaladev/zode/commit/fcff8ab3)
 - make paste pills first-class and add /queue (tui) [`5eb7a193`](https://github.com/jesusalcaladev/zode/commit/5eb7a193)
 - find highlighting and composer affordances (tui) [`0241e049`](https://github.com/jesusalcaladev/zode/commit/0241e049)
-- page through long drafts and jump the whole buffer (tui) [`583049f0`](https://github.com/jesusalcaladev/zode/commit/583049f0)
+- page through long drafts and jump the whole buffer (tui) [`0b386f0e`](https://github.com/jesusalcaladev/zode/commit/0b386f0e)
 
 ### Bug Fixes
 
@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - keep explicit file operations on board cards instead of labeling them net (tui) [`a8edce55`](https://github.com/jesusalcaladev/zode/commit/a8edce55)
 - make the permission scene exercise the real modal (tui) [`e2cc417b`](https://github.com/jesusalcaladev/zode/commit/e2cc417b)
 - Escape keeps the autocomplete popup closed (tui) [`df456932`](https://github.com/jesusalcaladev/zode/commit/df456932)
+- point the ASCII banner guard at tui_banner.zig (tools) [`0de0a693`](https://github.com/jesusalcaladev/zode/commit/0de0a693)
 
 ### Chores
 

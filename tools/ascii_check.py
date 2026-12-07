@@ -13,11 +13,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src" / "tui.zig"
+# The banner lives in its own module since the TUI split (42.9); tui.zig still
+# re-exports the constants. Read both so a future move cannot silently turn the
+# guard into a check of a file that no longer holds the drawing.
+SOURCES = [ROOT / "src" / "tui_banner.zig", ROOT / "src" / "tui.zig"]
 
 
 def main() -> int:
-    text = SRC.read_text()
+    text = "\n".join(p.read_text() for p in SOURCES if p.exists())
     bad = []
     for name in ("glyph_z", "glyph_o", "glyph_d", "glyph_e"):
         m = re.search(rf"(?:pub )?const {name} = \[_\]\[\]const u8\{{(.*?)\n\}};", text, re.S)
