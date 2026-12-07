@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · pillcopy · select · dragsel · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -95,6 +95,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "pill", .fill = scenePill },
         .{ .name = "pillview", .fill = scenePillView },
         .{ .name = "pillcopy", .fill = scenePillCopy },
+        .{ .name = "pillfind", .fill = scenePillFind },
         .{ .name = "select", .fill = sceneSelect },
         .{ .name = "dragsel", .fill = sceneDragSel },
         .{ .name = "errors", .fill = sceneErrors },
@@ -470,6 +471,16 @@ fn scenePillCopy(m: *tui.Model) void {
     tui.insertIntoInput(m, &log);
     _ = m.openPillView(0);
     m.pill_view_copied = true;
+}
+
+/// Finding inside a pill body: the hint carries the query and the match count,
+/// matching lines carry the search background.
+fn scenePillFind(m: *tui.Model) void {
+    var log: [2600]u8 = undefined;
+    for (&log, 0..) |*c, i| c.* = if (i % 65 == 64) '\n' else 'x';
+    tui.insertIntoInput(m, &log);
+    _ = m.openPillView(0);
+    _ = m.pillViewSearchSet("xxx");
 }
 
 /// A range selected in the composer: the next key replaces it.

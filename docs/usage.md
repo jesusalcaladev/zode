@@ -172,7 +172,7 @@ Project-level `zig build test` is the primary gate (the full test suite); `tools
 | `Ctrl+A` | Connect a provider |
 | `Ctrl+V` | Attach a clipboard image |
 | Mouse drag in history | Select text; holding at the top/bottom edge scrolls while the selection grows, and the release copies cleaned text (CRLF normalized, trailing spaces trimmed, indentation kept) |
-| Mouse drag in the input | Select a range of the draft; the release copies it (OSC 52) and keeps it selected |
+| Mouse drag in the input | Select a range of the draft; the release copies it (OSC 52) and keeps it selected. Double click selects a word, triple click a line (the same works in the transcript) |
 | Prompt rail (right margin) | One dot per recent prompt (up to 6), filled for the turn you are reading; click one to jump. It appears from the second prompt on; `/dots off` hides it |
 | `Ctrl+,` | Settings screen |
 | `?` | Shortcut list |
@@ -193,7 +193,7 @@ Project-level `zig build test` is the primary gate (the full test suite); `tools
 | `Ctrl+/` | Inline reverse search of past prompts: type to filter, `Ctrl+/` again cycles older, `Enter` keeps it, `Esc` restores the draft (`/history` opens the full picker) |
 | `Ctrl+F` | With text in the input: find inside the draft (`Enter` next, `Shift+Enter` previous). Empty input: search the transcript |
 | `Ctrl+Q` | Queue editor: `↑↓` select, `Enter` edit, `d` drop, `J/K` reorder (`/queue` opens it too) |
-| `Alt+E` | Expand the pasted pill at the caret (`Ctrl+Z` puts it back). When it cannot expand, a read-only viewer opens: `y` copies the body, `e` expands it if it fits |
+| `Alt+E` | Expand the pasted pill at the caret (`Ctrl+Z` puts it back). When it cannot expand, a read-only viewer opens: `/` finds inside it, `y` copies the body, `e` expands it if it fits |
 | `Ctrl+S` | Stash the draft (text, images, queued-turn context); press again on an empty input to restore |
 | `Ctrl+O` | Transcript / history |
 | `↑` / `↓` | Navigate picker rows |

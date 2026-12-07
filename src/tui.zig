@@ -711,6 +711,11 @@ pub const Model = struct {
     /// The last `y` succeeded. OSC 52 is invisible, so the header says it
     /// until the next key: a copy with no feedback is a copy you repeat.
     pill_view_copied: bool = false,
+    /// `/` inside the viewer: the query and how many body lines hold it.
+    pill_view_search: bool = false,
+    pill_view_query_buf: [128]u8 = undefined,
+    pill_view_query_len: usize = 0,
+    pill_view_matches: usize = 0,
 
     /// Raw paragraphs (owned). The parse into blocks is on-demand in draw,
     /// with an arena: the memory lives for one frame, we don't accumulate
@@ -1016,6 +1021,12 @@ pub const Model = struct {
     /// A mouse drag that started inside the composer is in progress: the
     /// press anchored the caret and the drag extends the painted selection.
     input_selecting: bool = false,
+    /// Last left press, for double/triple click: the same cell within 400 ms
+    /// counts up (word, then line), any other cell starts over.
+    click_count: u8 = 0,
+    click_ms: u64 = 0,
+    click_row: i32 = -1,
+    click_col: i32 = -1,
     input_row_starts: [8]usize = undefined,
     input_row_ends: [8]usize = undefined,
     input_text_start: usize = 0,
@@ -6282,6 +6293,9 @@ pub const Model = struct {
         self.pill_view_idx = idx;
         self.pill_view_top = 0;
         self.pill_view_copied = false;
+        self.pill_view_search = false;
+        self.pill_view_query_len = 0;
+        self.pill_view_matches = 0;
         self.pill_view_lines = hardLineCount(self.paste_blocks.items[idx].text);
         self.requestRedraw();
         return true;
@@ -6300,6 +6314,84 @@ pub const Model = struct {
         self.pill_view_top = @min(self.pill_view_top, self.pill_view_lines -| 1);
     }
 
+    fn pillLineAt(self: *const Model, idx: usize) ?[]const u8 {
+        const body = self.paste_blocks.items[self.pill_view_idx].text;
+        var it = std.mem.splitScalar(u8, body, '\n');
+        var i: usize = 0;
+        while (it.next()) |ln| : (i += 1) {
+            if (i == idx) return ln;
+        }
+        return null;
+    }
+
+    fn pillQuery(self: *const Model) []const u8 {
+        return self.pill_view_query_buf[0..self.pill_view_query_len];
+    }
+
+    fn pillViewLineMatches(self: *const Model, line: []const u8) bool {
+        if (self.pill_view_query_len == 0) return false;
+        return containsIgnoreCase(line, self.pillQuery());
+    }
+
+    fn pillViewRecount(self: *Model) void {
+        var n: usize = 0;
+        var i: usize = 0;
+        while (i < self.pill_view_lines) : (i += 1) {
+            if (self.pillViewLineMatches(self.pillLineAt(i) orelse "")) n += 1;
+        }
+        self.pill_view_matches = n;
+    }
+
+    /// Moves the window to the next matching line, wrapping around. The
+    /// direction is a parameter so `n` and `N` share one walk.
+    fn pillViewJump(self: *Model, from: usize, forward: bool) void {
+        const n = self.pill_view_lines;
+        if (n == 0 or self.pill_view_query_len == 0) return;
+        var k: usize = 0;
+        while (k < n) : (k += 1) {
+            const idx = if (forward) (from + k) % n else (from + n - (k % n)) % n;
+            if (self.pillViewLineMatches(self.pillLineAt(idx) orelse "")) {
+                self.pill_view_top = idx;
+                return;
+            }
+        }
+    }
+
+    /// Sets the find query from scratch: the `/` flow after a reset, and the
+    /// design scene. Returns how many lines match.
+    pub fn pillViewSearchSet(self: *Model, query: []const u8) usize {
+        self.pill_view_search = true;
+        self.pill_view_query_len = 0;
+        self.pillSearchPush(query);
+        return self.pill_view_matches;
+    }
+
+    /// Previous match: the walk starts one line BEFORE the current one, so
+    /// pressing it on a match moves instead of staying.
+    fn pillViewPrev(self: *Model) void {
+        const n = self.pill_view_lines;
+        if (n == 0) return;
+        self.pillViewJump(if (self.pill_view_top == 0) n - 1 else self.pill_view_top - 1, false);
+    }
+
+    fn pillSearchPush(self: *Model, s: []const u8) void {
+        if (self.pill_view_query_len + s.len > self.pill_view_query_buf.len) return;
+        @memcpy(self.pill_view_query_buf[self.pill_view_query_len..][0..s.len], s);
+        self.pill_view_query_len += s.len;
+        self.pillViewRecount();
+        self.pillViewJump(self.pill_view_top, true);
+    }
+
+    fn pillSearchBackspace(self: *Model) void {
+        if (self.pill_view_query_len == 0) return;
+        var end = self.pill_view_query_len - 1;
+        // Never leave half a UTF-8 sequence in the query.
+        while (end > 0 and (self.pill_view_query_buf[end] & 0xC0) == 0x80) end -= 1;
+        self.pill_view_query_len = end;
+        self.pillViewRecount();
+        self.pillViewJump(self.pill_view_top, true);
+    }
+
     /// Keys while the viewer is open. Modal: every key is consumed.
     ///
     /// It is READ-ONLY by default but not a dead end: `y` copies the body and
@@ -6308,6 +6400,42 @@ pub const Model = struct {
     /// key.
     pub fn pillViewHandleKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) bool {
         if (!self.pill_view_active) return false;
+
+        // Search owns the keys while it is open: every printable byte is
+        // part of the query (including `q`, `y` and `e`).
+        if (self.pill_view_search) {
+            if (key.matches(vaxis.Key.escape, .{})) {
+                self.pill_view_search = false;
+                self.pill_view_query_len = 0;
+                self.pill_view_matches = 0;
+                return true;
+            }
+            if (key.matches(vaxis.Key.backspace, .{})) {
+                self.pillSearchBackspace();
+                return true;
+            }
+            if (key.codepoint == vaxis.Key.enter) {
+                if (key.mods.shift) self.pillViewPrev() else self.pillViewJump(self.pill_view_top + 1, true);
+                return true;
+            }
+            if (key.matches('N', .{}) or key.matches('n', .{ .shift = true })) {
+                self.pillViewPrev();
+                return true;
+            }
+            if (key.text) |txt| {
+                if (txt.len > 0 and !key.mods.ctrl and !key.mods.alt and palette.isPrintableText(txt)) {
+                    self.pillSearchPush(txt);
+                    return true;
+                }
+            }
+            return true;
+        }
+        if (key.matches('/', .{}) or key.matches('f', .{ .ctrl = true })) {
+            self.pill_view_search = true;
+            self.pill_view_query_len = 0;
+            self.pill_view_matches = 0;
+            return true;
+        }
         if (key.matches(vaxis.Key.escape, .{}) or key.matches('q', .{})) {
             self.closePillView();
             return true;
@@ -8529,6 +8657,96 @@ pub const Model = struct {
         var at = pos;
         while (at > 0 and at < bytes.len and (bytes[at] & 0xC0) == 0x80) at -= 1;
         return at;
+    }
+
+    /// Any open surface that owns the keyboard also owns the mouse: while one
+    /// is up, a wheel or a click must not move or select the transcript behind
+    /// it. The palette is handled before this (it has its own mouse support).
+    pub fn mouseModalActive(self: *Model) bool {
+        return self.pickerActive() or self.transcript_view_active or self.diff_viewer_active or
+            self.settings_active or self.file_ed_active or self.file_board_active or
+            self.listening_active or self.queue_view_active or self.pill_view_active or
+            self.askActive() or self.permActive();
+    }
+
+    /// Wheel inside an open modal. Lists scroll their selection, the pill
+    /// viewer pages its body, and every other surface simply consumes it: the
+    /// one thing it must never do is move the hidden transcript.
+    pub fn modalWheel(self: *Model, m: vaxis.Mouse) void {
+        if (m.type != .press) return;
+        const up = m.button == .wheel_up;
+        const down = m.button == .wheel_down;
+        if (!up and !down) return;
+        if (self.pill_view_active) {
+            if (up) {
+                self.pill_view_top -|= 3;
+            } else {
+                self.pill_view_top +|= 3;
+                self.pillViewClamp();
+            }
+            self.pill_view_copied = false;
+            self.requestRedraw();
+            return;
+        }
+        if (self.queue_view_active) {
+            if (up) {
+                if (self.queue_view_sel > 0) self.queue_view_sel -= 1;
+            } else if (self.queue_view_sel + 1 < self.queue_view_items.items.len) {
+                self.queue_view_sel += 1;
+            }
+            self.requestRedraw();
+            return;
+        }
+        if (self.file_board_active) {
+            self.fileBoardMove(if (up) -1 else 1);
+            return;
+        }
+    }
+
+    /// Counts a left press: 1 = click, 2 = double, 3 = triple. The window is
+    /// 400 ms and the CELL must be the same, so a fast click elsewhere is a
+    /// new click and not a double.
+    pub fn advanceClickCount(self: *Model, now_ms: u64, row: i32, col: i32) u8 {
+        const same = self.click_count > 0 and now_ms -| self.click_ms <= 400 and
+            self.click_row == row and self.click_col == col;
+        self.click_count = if (same) @min(self.click_count + 1, 3) else 1;
+        self.click_ms = now_ms;
+        self.click_row = row;
+        self.click_col = col;
+        return self.click_count;
+    }
+
+    /// Word class of the transcript cell at (row, col), read from the
+    /// selectable snapshot: word bytes are alphanumerics, `_` and anything
+    /// non-ASCII (multibyte graphemes are letters far more often than not).
+    fn selectableWordClass(self: *const Model, row: u16, col: u16) bool {
+        const stride = @as(usize, self.selectable_width) + 1;
+        const idx = @as(usize, row) * stride + @as(usize, col);
+        if (idx >= self.selectable_map.items.len) return false;
+        const ti = self.selectable_map.items[idx];
+        if (ti >= self.selectable_text.items.len) return false;
+        const c = self.selectable_text.items[ti];
+        return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
+    }
+
+    /// Double click in the transcript: the word under the pointer becomes the
+    /// selection (the release then copies it, like a drag).
+    pub fn selectWordAtPoint(self: *Model, point: SelectionPoint) void {
+        if (self.selectable_width == 0 or point.row >= self.selectable_rows) return;
+        const cls = self.selectableWordClass(point.row, point.col);
+        var start = point.col;
+        while (start > 0 and self.selectableWordClass(point.row, start - 1) == cls) start -= 1;
+        var end = point.col;
+        while (end + 1 < self.selectable_width and self.selectableWordClass(point.row, end + 1) == cls) end += 1;
+        self.selection_start = .{ .row = point.row, .col = start };
+        self.selection_end = .{ .row = point.row, .col = end };
+    }
+
+    /// Triple click: the whole row.
+    pub fn selectLineAtPoint(self: *Model, point: SelectionPoint) void {
+        if (self.selectable_width == 0 or point.row >= self.selectable_rows) return;
+        self.selection_start = .{ .row = point.row, .col = 0 };
+        self.selection_end = .{ .row = point.row, .col = self.selectable_width - 1 };
     }
 
     pub fn cancelMouseGestures(self: *Model) void {
@@ -12951,7 +13169,17 @@ pub fn drawPillView(p: *Painter, width: u16, height: u16, self: *const Model) vo
             _ = p.putClipped(width -| (@as(u16, @intCast(pos.len)) + 1), 0, pos, width, theme.ink2);
         }
     }
-    _ = p.putClipped(1, 1, "\u{2191}\u{2193}/jk \u{00b7} PgUp/PgDn \u{00b7} g/G \u{00b7} y copy \u{00b7} e expand \u{00b7} q/Esc close", width -| 2, theme.key_hint);
+    if (self.pill_view_search) {
+        var qb: [192]u8 = undefined;
+        const hint = std.mem.print(&qb, "(find) '{s}' \u{00b7} {d} matches \u{00b7} Enter/N next \u{00b7} Esc close", .{ self.pillQuery(), self.pill_view_matches }) catch "";
+        _ = p.putClipped(1, 1, hint, width -| 2, theme.key_hint);
+    } else {
+        // The full list does not fit in a narrow terminal; the short one keeps
+        // the two keys that change the pill (copy, expand) and the way out.
+        const full = "\u{2191}\u{2193}/jk \u{00b7} PgUp/PgDn \u{00b7} g/G \u{00b7} / find \u{00b7} y copy \u{00b7} e expand \u{00b7} q/Esc close";
+        const short = "\u{2191}\u{2193} \u{00b7} / find \u{00b7} y copy \u{00b7} e expand \u{00b7} q/Esc close";
+        _ = p.putClipped(1, 1, if (width >= 70) full else short, width -| 2, theme.key_hint);
+    }
 
     const rows: u16 = height - 2;
     // The page size for PgUp/PgDn is decided by the frame that just painted.
@@ -12962,7 +13190,11 @@ pub fn drawPillView(p: *Painter, width: u16, height: u16, self: *const Model) vo
     while (it.next()) |ln| : (line += 1) {
         if (line < self.pill_view_top) continue;
         if (painted >= rows) break;
-        _ = p.putClipped(1, 2 + painted, ln, width -| 2, theme.ink);
+        const style: vaxis.Style = if (self.pillViewLineMatches(ln))
+            (if (line == self.pill_view_top) theme.search_match_current else theme.search_match)
+        else
+            theme.ink;
+        _ = p.putClipped(1, 2 + painted, ln, width -| 2, style);
         painted += 1;
     }
 }

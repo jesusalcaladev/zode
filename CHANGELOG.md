@@ -44,7 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - selection editing in the composer (tui) [`a6346ab3`](https://github.com/jesusalcaladev/zode/commit/a6346ab3)
 - mouse drag selection in the composer (tui) [`89b8967b`](https://github.com/jesusalcaladev/zode/commit/89b8967b)
 - the pill viewer can copy and expand (tui) [`a37c5458`](https://github.com/jesusalcaladev/zode/commit/a37c5458)
-- the prompt rail is on by default (tui) [`7f33a71f`](https://github.com/jesusalcaladev/zode/commit/7f33a71f)
+- the prompt rail is on by default (tui) [`dafe0b43`](https://github.com/jesusalcaladev/zode/commit/dafe0b43)
+- mouse ownership, pill find, and double-click selection (tui) [`81a49c1e`](https://github.com/jesusalcaladev/zode/commit/81a49c1e)
 
 ### Bug Fixes
 

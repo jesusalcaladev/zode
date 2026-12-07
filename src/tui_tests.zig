@@ -4524,7 +4524,9 @@ fn testEditorMeasurer() ed.Measurer {
 /// the `Io`, this blows up in the test instead of leaving an `undefined` in
 /// production.
 fn testCtx() vxfw.EventContext {
-    return .{ .io = undefined, .alloc = std.testing.allocator, .cmds = .empty };
+    // A REAL clock: click counting (double/triple click) reads it, and an
+    // undefined Io is a jump through a garbage vtable, not a "no clock".
+    return .{ .io = std.testing.io, .alloc = std.testing.allocator, .cmds = .empty };
 }
 
 test "picking a command in the palette EXECUTES it (not puts it in the input)" {
@@ -9666,4 +9668,163 @@ test "input: a click at the right edge of the last row lands at the end of the t
         .type = .press,
     } });
     try std.testing.expectEqual(@as(usize, 3), m.ed.cursor);
+}
+
+test "mouse: an open modal owns the wheel and the transcript stays put" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    for (0..40) |i| {
+        var b: [24]u8 = undefined;
+        m.pushKind(.assistant, try std.mem.print(&b, "line {d}", .{i}));
+    }
+    _ = try drawTest(&m, arena_state.allocator(), 80, 24);
+    try std.testing.expect(m.max_offset > 0);
+    const before = m.anchor;
+
+    var body: [2600]u8 = undefined;
+    for (&body, 0..) |*c, i| c.* = if (i % 65 == 64) '\n' else 'w';
+    tui.insertIntoInput(&m, &body);
+    try std.testing.expect(m.openPillView(0));
+
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+    try typeErasedEventHandler(&m, &ctx, .{ .mouse = .{
+        .col = 5,
+        .row = 5,
+        .button = .wheel_down,
+        .mods = .{},
+        .type = .press,
+    } });
+    // The wheel went to the viewer, not to the history behind it.
+    try std.testing.expectEqual(before, m.anchor);
+    try std.testing.expect(m.pill_view_top > 0);
+}
+
+test "mouse: the queue panel scrolls its selection, not the transcript" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    for (0..40) |i| {
+        var b: [24]u8 = undefined;
+        m.pushKind(.assistant, try std.mem.print(&b, "line {d}", .{i}));
+    }
+    _ = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const before = m.anchor;
+
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "first") });
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "second") });
+    try std.testing.expect(m.openQueueView());
+
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+    try typeErasedEventHandler(&m, &ctx, .{ .mouse = .{
+        .col = 5,
+        .row = 5,
+        .button = .wheel_down,
+        .mods = .{},
+        .type = .press,
+    } });
+    try std.testing.expectEqual(@as(usize, 1), m.queue_view_sel);
+    try std.testing.expectEqual(before, m.anchor);
+}
+
+test "paste: the viewer finds lines in the body and n/N cycle them" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    // 100 lines of 30 bytes, "needle" on lines 10, 40 and 90.
+    var body: [3000]u8 = undefined;
+    @memset(&body, 'a');
+    var line: usize = 0;
+    while (line < 100) : (line += 1) {
+        body[line * 30 + 29] = '\n';
+        if (line == 10 or line == 40 or line == 90) @memcpy(body[line * 30 ..][0..6], "needle");
+    }
+    body[body.len - 1] = 'z'; // 100 lines, no trailing empty one
+    tui.insertIntoInput(&m, &body);
+    try std.testing.expect(m.openPillView(0));
+
+    try std.testing.expectEqual(@as(usize, 3), m.pillViewSearchSet("needle"));
+    try std.testing.expectEqual(@as(usize, 10), m.pill_view_top);
+
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+    try std.testing.expect(m.pillViewHandleKey(&ctx, .{ .codepoint = vaxis.Key.enter }));
+    try std.testing.expectEqual(@as(usize, 40), m.pill_view_top);
+    try std.testing.expect(m.pillViewHandleKey(&ctx, .{ .codepoint = vaxis.Key.enter }));
+    try std.testing.expectEqual(@as(usize, 90), m.pill_view_top);
+    try std.testing.expect(m.pillViewHandleKey(&ctx, .{ .codepoint = vaxis.Key.enter }));
+    try std.testing.expectEqual(@as(usize, 10), m.pill_view_top); // wraps
+    try std.testing.expect(m.pillViewHandleKey(&ctx, .{ .codepoint = 'N', .text = "N" }));
+    try std.testing.expectEqual(@as(usize, 90), m.pill_view_top); // backward wraps
+
+    // The line at the top is the current match and is painted as such.
+    const s = try drawTest(&m, arena_state.allocator(), 60, 12);
+    try std.testing.expectEqual(theme.search_match_current.bg, s.readCell(1, 2).style.bg);
+}
+
+test "input: double and triple click select the word and the line" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    try m.ed.insert("first line\nsecond line");
+    const s = try drawTest(&m, arena, 80, 24);
+    const row = findRow(s, "second line") orelse return error.TestExpectedEqual;
+
+    const press = struct {
+        fn f(model: *Model, c: *vxfw.EventContext, r: u16) !void {
+            try typeErasedEventHandler(model, c, .{ .mouse = .{
+                .col = 6,
+                .row = @intCast(r),
+                .button = .left,
+                .mods = .{},
+                .type = .press,
+            } });
+        }
+    }.f;
+
+    try press(&m, &ctx, row);
+    try press(&m, &ctx, row); // double: the word
+    try std.testing.expectEqualStrings("second", m.ed.selectedText());
+    try press(&m, &ctx, row); // triple: the line
+    try std.testing.expectEqualStrings("second line", m.ed.selectedText());
+}
+
+test "transcript: double click selects the word under the pointer" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.pushKind(.assistant, "hello world");
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const row = findRow(s, "hello world") orelse return error.TestExpectedEqual;
+    var buf: [128]u8 = undefined;
+    const col: u16 = @intCast(std.mem.indexOf(u8, rowText(s, row, &buf), "hello").?);
+    const point = m.selectionPoint(.{
+        .col = @intCast(col + 1),
+        .row = @intCast(row),
+        .button = .left,
+        .mods = .{},
+        .type = .press,
+    }).?;
+
+    m.selectWordAtPoint(point);
+    try std.testing.expectEqual(col, m.selection_start.?.col);
+    try std.testing.expectEqual(col + 4, m.selection_end.?.col);
+
+    m.selectLineAtPoint(point);
+    try std.testing.expectEqual(@as(u16, 0), m.selection_start.?.col);
+    try std.testing.expectEqual(m.selectable_width - 1, m.selection_end.?.col);
 }

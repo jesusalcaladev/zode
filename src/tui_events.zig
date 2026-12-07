@@ -13,6 +13,14 @@ const chat = @import("chat.zig");
 const diag_mod = @import("lib/diag.zig");
 const palette = @import("app").palette;
 
+/// Wall clock in milliseconds for the click counter. `ctx.io` is the same
+/// clock the app uses everywhere else and is present in tests too.
+fn clickNowMs(ctx: *vxfw.EventContext) u64 {
+    const ns = std.Io.Timestamp.now(ctx.io, .real).nanoseconds;
+    if (ns <= 0) return 0;
+    return @intCast(@divTrunc(ns, std.time.ns_per_ms));
+}
+
 pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
     const self: *tui.Model = @ptrCast(@alignCast(ud));
     // `/copy`: a text waiting for the clipboard leaves through the RENDER.
@@ -887,6 +895,17 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 if (std.meta.activeTag(r.action) != .none) try self.applyPaletteAction(ctx, r.action);
                 return;
             }
+            // Every other open surface owns the mouse too. Without this gate
+            // the wheel kept scrolling the transcript the modal was covering,
+            // and a click in the hidden area started a text selection there.
+            if (self.mouseModalActive()) {
+                if (m.type == .motion and self.prompt_dot_hover != null) {
+                    self.prompt_dot_hover = null;
+                    ctx.redraw = true;
+                }
+                self.modalWheel(m);
+                return;
+            }
             // The prompt rail's hover. It is read on motion only (not on drag:
             // a drag belongs to the gesture in progress) and it fills the dot
             // under the pointer, which is the only thing saying it is clickable.
@@ -1013,7 +1032,14 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 // Tag rows (staged images) map to cursor 0.
                 if (m.col >= 3 and m.row >= 0) {
                     if (self.inputPosAt(m, false)) |pos| {
-                        self.ed.setCursor(pos);
+                        // Second press on the same cell selects the word, a
+                        // third selects the line; a drag after either extends
+                        // from that range's anchor.
+                        switch (self.advanceClickCount(clickNowMs(ctx), m.row, m.col)) {
+                            2 => self.ed.selectWordAt(pos),
+                            3 => self.ed.selectLineAt(pos),
+                            else => self.ed.setCursor(pos),
+                        }
                         self.input_selecting = true;
                         ctx.redraw = true;
                         return;
@@ -1032,8 +1058,16 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     }
                 }
                 if (self.selectionPoint(m)) |point| {
-                    self.selection_start = point;
-                    self.selection_end = point;
+                    // Double click selects the word, triple the row; the
+                    // release then copies it through the same path as a drag.
+                    switch (self.advanceClickCount(clickNowMs(ctx), m.row, m.col)) {
+                        2 => self.selectWordAtPoint(point),
+                        3 => self.selectLineAtPoint(point),
+                        else => {
+                            self.selection_start = point;
+                            self.selection_end = point;
+                        },
+                    }
                     self.selection_edge_dir = 0;
                     self.selecting_text = true;
                     ctx.redraw = true;

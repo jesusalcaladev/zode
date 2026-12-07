@@ -530,6 +530,36 @@ pub const Editor = struct {
         return self.buf.items[r.start..r.end];
     }
 
+    /// Double click: selects the word around `pos` (or the run of separators
+    /// around it, so a double click on spaces is predictable). The anchor is
+    /// the start, the caret the end.
+    pub fn selectWordAt(self: *Editor, pos: usize) void {
+        const len = self.buf.items.len;
+        if (len == 0) return;
+        var at = @min(pos, len);
+        if (at == len) at = prevGraphemeStartIn(self.buf.items, at);
+        const cls = isWordByte(self.buf.items[at]);
+        var start = at;
+        while (start > 0) {
+            const prev = prevGraphemeStartIn(self.buf.items, start);
+            if (isWordByte(self.buf.items[prev]) != cls) break;
+            start = prev;
+        }
+        var end = nextGraphemeEndIn(self.buf.items, at);
+        while (end < len and isWordByte(self.buf.items[end]) == cls) {
+            end = nextGraphemeEndIn(self.buf.items, end);
+        }
+        self.sel_anchor = start;
+        self.cursor = end;
+    }
+
+    /// Triple click: selects the logical line under `pos`.
+    pub fn selectLineAt(self: *Editor, pos: usize) void {
+        const at = @min(pos, self.buf.items.len);
+        self.sel_anchor = lineStart(self.buf.items, at);
+        self.cursor = lineEnd(self.buf.items, at);
+    }
+
     fn wordLeftTarget(self: *const Editor) usize {
         var i = self.cursor;
         // Skip spaces backwards, then the word.
@@ -1079,6 +1109,12 @@ pub const RowIter = struct {
 
 fn isSpace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r';
+}
+
+/// A byte that belongs to a word for double-click selection: letters, digits,
+/// `_` and any non-ASCII byte (a multibyte grapheme's leader).
+fn isWordByte(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
 }
 
 /// End of the grapheme starting at `from` (UTF-8 leader).
@@ -1877,4 +1913,23 @@ test "selection: word extension and extend-to-ends" {
     e.moveToEndExtend();
     try std.testing.expectEqual(@as(usize, 0), e.selectionRange().?.start);
     try std.testing.expectEqual(@as(usize, 10), e.selectionRange().?.end);
+}
+
+test "selection: double click selects a word, triple click a line" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("hello world\nsecond");
+    e.selectWordAt(7); // inside "world"
+    try std.testing.expectEqualStrings("world", e.selectedText());
+    e.selectWordAt(5); // on the space: the separator run
+    try std.testing.expectEqualStrings(" ", e.selectedText());
+    e.selectLineAt(3);
+    try std.testing.expectEqualStrings("hello world", e.selectedText());
+    e.selectLineAt(e.text().len);
+    try std.testing.expectEqualStrings("second", e.selectedText());
+
+    // A multibyte word is never split.
+    try e.load("a\u{00f1}b cd");
+    e.selectWordAt(1);
+    try std.testing.expectEqualStrings("a\u{00f1}b", e.selectedText());
 }
