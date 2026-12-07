@@ -42,7 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - finish the rough edges of the compact surfaces (tui) [`1ea1e1bc`](https://github.com/jesusalcaladev/zode/commit/1ea1e1bc)
 - a read-only viewer for pasted pills (tui) [`3cb019cd`](https://github.com/jesusalcaladev/zode/commit/3cb019cd)
 - selection editing in the composer (tui) [`a6346ab3`](https://github.com/jesusalcaladev/zode/commit/a6346ab3)
-- mouse drag selection in the composer (tui) [`5537dedc`](https://github.com/jesusalcaladev/zode/commit/5537dedc)
+- mouse drag selection in the composer (tui) [`89b8967b`](https://github.com/jesusalcaladev/zode/commit/89b8967b)
+- the pill viewer can copy and expand (tui) [`ab497eda`](https://github.com/jesusalcaladev/zode/commit/ab497eda)
 
 ### Bug Fixes
 

@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · select · dragsel · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · pillcopy · select · dragsel · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -94,6 +94,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "queue", .fill = sceneQueue },
         .{ .name = "pill", .fill = scenePill },
         .{ .name = "pillview", .fill = scenePillView },
+        .{ .name = "pillcopy", .fill = scenePillCopy },
         .{ .name = "select", .fill = sceneSelect },
         .{ .name = "dragsel", .fill = sceneDragSel },
         .{ .name = "errors", .fill = sceneErrors },
@@ -459,6 +460,16 @@ fn scenePillView(m: *tui.Model) void {
     for (&log, 0..) |*c, i| c.* = if (i % 65 == 64) '\n' else 'x';
     tui.insertIntoInput(m, &log);
     _ = m.openPillView(0);
+}
+
+/// The pill viewer right after `y`: the header confirms the copy, which is
+/// otherwise invisible (OSC 52).
+fn scenePillCopy(m: *tui.Model) void {
+    var log: [2600]u8 = undefined;
+    for (&log, 0..) |*c, i| c.* = if (i % 65 == 64) '\n' else 'x';
+    tui.insertIntoInput(m, &log);
+    _ = m.openPillView(0);
+    m.pill_view_copied = true;
 }
 
 /// A range selected in the composer: the next key replaces it.

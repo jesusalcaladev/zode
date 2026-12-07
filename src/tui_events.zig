@@ -129,7 +129,7 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 }
             }
             if (self.pill_view_active) {
-                if (self.pillViewHandleKey(key)) {
+                if (self.pillViewHandleKey(ctx, key)) {
                     ctx.redraw = true;
                     try self.armTick(ctx);
                     return;

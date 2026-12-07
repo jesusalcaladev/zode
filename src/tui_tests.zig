@@ -9461,12 +9461,47 @@ test "paste: a pill that cannot expand opens the read-only viewer" {
     try std.testing.expect(findRow(s, "q/Esc close") != null);
 
     // Paging moves the window, g returns to the top, Esc closes.
-    try std.testing.expect(m.pillViewHandleKey(.{ .codepoint = vaxis.Key.page_down }));
+    try std.testing.expect(m.pillViewHandleKey(&ctx, .{ .codepoint = vaxis.Key.page_down }));
     try std.testing.expect(m.pill_view_top > 0);
-    try std.testing.expect(m.pillViewHandleKey(.{ .codepoint = 'g', .text = "g" }));
+    try std.testing.expect(m.pillViewHandleKey(&ctx, .{ .codepoint = 'g', .text = "g" }));
     try std.testing.expectEqual(@as(usize, 0), m.pill_view_top);
-    try std.testing.expect(m.pillViewHandleKey(.{ .codepoint = vaxis.Key.escape }));
+    try std.testing.expect(m.pillViewHandleKey(&ctx, .{ .codepoint = vaxis.Key.escape }));
     try std.testing.expect(!m.pill_view_active);
+}
+
+test "paste: the viewer copies the body and expands the pill when it fits" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    // 60 lines of 50 bytes, ending on text (not a newline) so the clipboard
+    // cleanup has nothing to trim.
+    var body: [3000]u8 = undefined;
+    for (&body, 0..) |*c, i| c.* = if (i % 50 == 49 and i + 1 < body.len) '\n' else 'v';
+    tui.insertIntoInput(&m, &body);
+    try std.testing.expect(m.openPillView(0));
+
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+    // y copies the WHOLE body and says so.
+    try std.testing.expect(m.pillViewHandleKey(&ctx, .{ .codepoint = 'y', .text = "y" }));
+    try std.testing.expect(m.pill_view_copied);
+    var copied: ?[]const u8 = null;
+    for (ctx.cmds.items) |cmd| {
+        if (cmd == .copy_to_clipboard) copied = cmd.copy_to_clipboard;
+    }
+    try std.testing.expect(copied != null);
+    try std.testing.expectEqualSlices(u8, &body, copied.?);
+    for (ctx.cmds.items) |cmd| {
+        if (cmd == .copy_to_clipboard) ctx.alloc.free(cmd.copy_to_clipboard);
+    }
+    ctx.cmds.clearRetainingCapacity();
+
+    // e expands it into the composer (it fits) and closes the viewer.
+    try std.testing.expect(m.pillViewHandleKey(&ctx, .{ .codepoint = 'e', .text = "e" }));
+    try std.testing.expect(!m.pill_view_active);
+    try std.testing.expectEqualSlices(u8, &body, m.ed.text());
 }
 
 test "input: Shift+Right extends a painted selection and Ctrl+C copies it" {

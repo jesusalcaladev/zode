@@ -708,6 +708,9 @@ pub const Model = struct {
     pill_view_lines: usize = 0,
     /// Body rows painted in the last frame: the page size for PgUp/PgDn.
     pill_view_rows: u16 = 0,
+    /// The last `y` succeeded. OSC 52 is invisible, so the header says it
+    /// until the next key: a copy with no feedback is a copy you repeat.
+    pill_view_copied: bool = false,
 
     /// Raw paragraphs (owned). The parse into blocks is on-demand in draw,
     /// with an arena: the memory lives for one frame, we don't accumulate
@@ -6276,6 +6279,7 @@ pub const Model = struct {
         self.pill_view_active = true;
         self.pill_view_idx = idx;
         self.pill_view_top = 0;
+        self.pill_view_copied = false;
         self.pill_view_lines = hardLineCount(self.paste_blocks.items[idx].text);
         self.requestRedraw();
         return true;
@@ -6295,12 +6299,29 @@ pub const Model = struct {
     }
 
     /// Keys while the viewer is open. Modal: every key is consumed.
-    pub fn pillViewHandleKey(self: *Model, key: vaxis.Key) bool {
+    ///
+    /// It is READ-ONLY by default but not a dead end: `y` copies the body and
+    /// `e` expands the pill into the composer when it fits. When it does not
+    /// fit, `e` leaves the viewer open: reading is the fallback, never a lost
+    /// key.
+    pub fn pillViewHandleKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) bool {
         if (!self.pill_view_active) return false;
         if (key.matches(vaxis.Key.escape, .{}) or key.matches('q', .{})) {
             self.closePillView();
             return true;
         }
+        if (key.matches('y', .{})) {
+            const body = self.paste_blocks.items[self.pill_view_idx].text;
+            self.setCopyPending(body);
+            self.flushCopyPending(ctx);
+            self.pill_view_copied = true;
+            return true;
+        }
+        if (key.matches('e', .{})) {
+            if (expandPillAtCursor(self) == .expanded) self.closePillView();
+            return true;
+        }
+        self.pill_view_copied = false;
         const page = self.pillViewPage();
         if (key.matches(vaxis.Key.up, .{}) or key.matches('k', .{})) {
             self.pill_view_top -|= 1;
@@ -12917,12 +12938,18 @@ pub fn drawPillView(p: *Painter, width: u16, height: u16, self: *const Model) vo
     var hb: [96]u8 = undefined;
     const title = std.mem.print(&hb, "PASTED #{d} \u{00b7} {d} lines \u{00b7} {d} bytes", .{ b.id, b.lines, b.text.len }) catch "PASTED";
     _ = p.putText(1, 0, title, theme.brand_hi);
-    var pb: [40]u8 = undefined;
-    const pos = std.mem.print(&pb, "{d}/{d}", .{ self.pill_view_top + 1, self.pill_view_lines }) catch "";
-    if (pos.len + 2 < width) {
-        _ = p.putClipped(width -| (@as(u16, @intCast(pos.len)) + 1), 0, pos, width, theme.ink2);
+    if (self.pill_view_copied) {
+        // OSC 52 is invisible: say it happened until the next key.
+        const done = "copied";
+        _ = p.putClipped(width -| (@as(u16, @intCast(done.len)) + 1), 0, done, width, theme.ok);
+    } else {
+        var pb: [40]u8 = undefined;
+        const pos = std.mem.print(&pb, "{d}/{d}", .{ self.pill_view_top + 1, self.pill_view_lines }) catch "";
+        if (pos.len + 2 < width) {
+            _ = p.putClipped(width -| (@as(u16, @intCast(pos.len)) + 1), 0, pos, width, theme.ink2);
+        }
     }
-    _ = p.putClipped(1, 1, "\u{2191}\u{2193}/jk scroll \u{00b7} PgUp/PgDn page \u{00b7} g/G ends \u{00b7} q/Esc close \u{00b7} read-only", width -| 2, theme.key_hint);
+    _ = p.putClipped(1, 1, "\u{2191}\u{2193}/jk \u{00b7} PgUp/PgDn \u{00b7} g/G \u{00b7} y copy \u{00b7} e expand \u{00b7} q/Esc close", width -| 2, theme.key_hint);
 
     const rows: u16 = height - 2;
     // The page size for PgUp/PgDn is decided by the frame that just painted.
