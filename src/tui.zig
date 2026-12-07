@@ -732,6 +732,10 @@ pub const Model = struct {
     /// The same context while the edited prompt is stashed (Ctrl+S): stash and
     /// restore round-trip the WHOLE draft, semantics included.
     stashed_queue_ctx: ?QueuedEditCtx = null,
+    /// Pill bodies that belong to the STASHED draft. They travel with it: a
+    /// submit in between clears `paste_blocks` (they were the live draft's),
+    /// and the stashed pill would otherwise come back with no body behind it.
+    stashed_paste_blocks: std.ArrayList(PasteBlock) = .empty,
 
     /// The visible plan (the `todo` tool). The worker writes it from another
     /// thread and the draw reads it every frame, so it lives under the SAME lock
@@ -1829,6 +1833,14 @@ pub const Model = struct {
         // without it would run an edited `/pipeline` prompt as a plain turn.
         self.stashed_queue_ctx = self.queue_edit_ctx;
         self.queue_edit_ctx = null;
+        // The pill bodies go WITH the text. The live list is cleared by the
+        // next submit, and a stashed pill without its body expands to nothing.
+        for (self.stashed_paste_blocks.items) |b| self.allocator.free(b.text);
+        // deinit, not clear: the assignment below overwrites the list and its
+        // buffer would be unreachable.
+        self.stashed_paste_blocks.deinit(self.allocator);
+        self.stashed_paste_blocks = self.paste_blocks;
+        self.paste_blocks = .empty;
         self.ed.clear();
         resetAutocomplete(self);
         self.pushNotification("Draft stashed · Ctrl+S to restore");
@@ -1848,6 +1860,10 @@ pub const Model = struct {
         self.stashed_images = .{};
         self.queue_edit_ctx = self.stashed_queue_ctx;
         self.stashed_queue_ctx = null;
+        for (self.paste_blocks.items) |b| self.allocator.free(b.text);
+        self.paste_blocks.deinit(self.allocator);
+        self.paste_blocks = self.stashed_paste_blocks;
+        self.stashed_paste_blocks = .empty;
         resetAutocomplete(self);
         self.pushNotification("Draft restored");
         return true;
@@ -1927,6 +1943,8 @@ pub const Model = struct {
         self.paste_buf.deinit(self.allocator);
         clearPasteBlocks(self);
         self.paste_blocks.deinit(self.allocator);
+        for (self.stashed_paste_blocks.items) |b| self.allocator.free(b.text);
+        self.stashed_paste_blocks.deinit(self.allocator);
         for (self.shell_out.items) |so| {
             self.allocator.free(so.cmd);
             self.allocator.free(so.text);
@@ -4796,7 +4814,15 @@ pub const Model = struct {
     fn computeVisible(self: *Model, live_lines: usize, history_h: usize) Visible {
         self.ensureParaHeights();
         const t = self.totalsFor(live_lines, history_h);
+        // The welcome hero is a drawing read from its TOP: bottom-anchoring it
+        // on a short terminal cut the first row of the wordmark. It only applies
+        // while nothing has been scrolled (`follow_bottom`), so the reader can
+        // still scroll down to the shortcut grid, and the first real message
+        // turns `onlyHero` off and restores the normal bottom anchor.
+        const hero_top = onlyHero(self) and self.follow_bottom and t.max_offset > 0;
+        if (hero_top) self.setAnchorLine(0);
         var first = if (self.follow_bottom) t.max_offset else self.anchorLine();
+        if (hero_top) first = 0;
         if (first >= t.max_offset) {
             // Being at the very bottom re-arms the follow, and only there is the
             // anchor re-derived. Re-deriving it anywhere else is the bug: a
@@ -4812,7 +4838,9 @@ pub const Model = struct {
             self.unseen_base_para = self.paras.items.len;
             self.setAnchorLine(first);
         } else {
-            self.follow_bottom = false;
+            // The hero-top exception keeps the follow armed: the first message
+            // must still jump into view.
+            if (!hero_top) self.follow_bottom = false;
             // A paragraph can shrink (e.g. collapsing an expanded tool result).
             // Keep the anchor offset within the paragraph's current height so the
             // viewport does not jump past it.
@@ -8235,6 +8263,13 @@ pub const Model = struct {
                 found[n] = i;
                 n += 1;
             }
+        }
+
+        // One dot is not a rail: with a single prompt there is nowhere to
+        // navigate, and the dot is just a speck on the margin.
+        if (n < 2) {
+            self.prompt_dot_hover = null;
+            return;
         }
 
         const track: usize = history_h;
@@ -11705,6 +11740,48 @@ fn suggestion_label(suggestion: []const u8, buf: []u8) []const u8 {
 /// Two rows, 24 columns, and it is painted at the BOTTOM of the screen, over
 /// the history: the bottom is where the eye is, and the bottom is where the
 /// input box is, so the question and the thing that is blocked are together.
+/// Packs option labels into rows of at most `width` columns, never splitting
+/// one label. A copy of this walks the same sequence twice (once to know how
+/// many rows are needed, once to paint), so the layout decision and the paint
+/// cannot disagree.
+const OptionPacker = struct {
+    items: []const []const u8,
+    width: u16,
+    idx: usize = 0,
+
+    /// The labels of the next row, or null when every label was placed.
+    fn next(self: *OptionPacker) ?[]const []const u8 {
+        if (self.idx >= self.items.len) return null;
+        const start = self.idx;
+        var col: usize = 0;
+        while (self.idx < self.items.len) {
+            const it = self.items[self.idx];
+            const sep: usize = if (col == 0) 0 else 3; // " · "
+            // A single label wider than the row still gets its own row: it is
+            // clipped when painted, never dropped.
+            if (col > 0 and col + sep + it.len > self.width) break;
+            col += sep + it.len;
+            self.idx += 1;
+        }
+        return self.items[start..self.idx];
+    }
+};
+
+fn paintOptionRow(p: *Painter, row: u16, width: u16, items: []const []const u8, style: vaxis.Style) void {
+    var buf: [192]u8 = undefined;
+    var n: usize = 0;
+    for (items, 0..) |it, i| {
+        if (i > 0) {
+            // " · " is three COLUMNS but four BYTES (`·` is 2 bytes).
+            @memcpy(buf[n..][0..4], " · ");
+            n += 4;
+        }
+        @memcpy(buf[n..][0..it.len], it);
+        n += it.len;
+    }
+    _ = p.putClipped(1, row, buf[0..n], width -| 2, style);
+}
+
 fn drawPermissionModalCompact(
     p: *Painter,
     width: u16,
@@ -11716,9 +11793,40 @@ fn drawPermissionModalCompact(
     allow_sandbox: bool,
 ) void {
     if (height == 0 or width == 0) return;
-    // Show critical context when space allows, but never hide the options row.
-    const has_ctx = allow_sandbox or rule != null or detail.len > 0;
-    const rows: u16 = if (height >= 3 and has_ctx) 3 else if (height >= 2) 2 else 1;
+    const has_s = allow_sandbox and std.ascii.eqlIgnoreCase(tool, "bash");
+    // Show only the actions the runtime actually accepts; the normal modal
+    // already filters "Always allow", and the compact fallback must not
+    // advertise a key that will be ignored.
+    var items_buf: [5][]const u8 = undefined;
+    var in: usize = 0;
+    items_buf[in] = "Y Allow";
+    in += 1;
+    if (has_s) {
+        items_buf[in] = "S Sandbox";
+        in += 1;
+    }
+    if (allow_always) {
+        items_buf[in] = "A Always";
+        in += 1;
+    }
+    items_buf[in] = "N Deny";
+    in += 1;
+    items_buf[in] = "ESC Cancel";
+    in += 1;
+    const items = items_buf[0..in];
+
+    // The OPTIONS are the one thing that can never be hidden, so they get the
+    // rows first, one label at a time: at 12 columns the old single row showed
+    // "Y Allow ·" and the user could not see that N and ESC were answers. The
+    // context (why the dialog appeared) explains itself only with what is left.
+    const inner_w: u16 = width -| 2;
+    var counter = OptionPacker{ .items = items, .width = inner_w };
+    var need: u16 = 0;
+    while (counter.next() != null) need += 1;
+    const opt_h: u16 = @min(need, height);
+    const head_h: u16 = if (height > opt_h) 1 else 0;
+    const ctx_h: u16 = if (height > opt_h + head_h) 1 else 0;
+    const rows: u16 = opt_h + head_h + ctx_h;
     const y: u16 = height - rows;
 
     // The whole row is cleared first: the history would show through the
@@ -11729,41 +11837,39 @@ fn drawPermissionModalCompact(
         p.fillRange(0, width, y + r, " ", .{});
     }
 
-    var nb: [96]u8 = undefined;
-    const head = std.mem.print(&nb, "⚠ Permission: {s}", .{tool}) catch "⚠ Permission";
-    _ = p.putClipped(1, y, head, width -| 2, theme.warn_bold);
-
-    const opts_y: u16 = y + rows - 1;
-    if (rows >= 3) {
-        // Critical context (clipped). Full modal explains why/effects; compact
-        // preserves the most important cue when there is room.
-        if (allow_sandbox and std.ascii.eqlIgnoreCase(tool, "bash")) {
-            _ = p.putClipped(1, y + 1, "Sandbox available (S): OS restrictions if kernel allows", width -| 2, theme.hint);
+    var row: u16 = y;
+    if (head_h > 0) {
+        var nb: [96]u8 = undefined;
+        const head = if (width >= 24)
+            (std.mem.print(&nb, "⚠ Permission: {s}", .{tool}) catch "⚠ Permission")
+        else if (width >= 14)
+            "⚠ Permission"
+        else
+            "⚠ Perm";
+        _ = p.putClipped(1, row, head, inner_w, theme.warn_bold);
+        row += 1;
+    }
+    if (ctx_h > 0) {
+        // Critical context (clipped). The full modal explains why/effects; the
+        // compact form preserves the most important cue when there is room.
+        if (has_s) {
+            _ = p.putClipped(1, row, "Sandbox available (S)", inner_w, theme.hint);
         } else if (rule) |rname| {
             var rb: [160]u8 = undefined;
             const why = std.mem.print(&rb, "Asked by rule: {s}", .{rname}) catch "Asked by permission rule";
-            _ = p.putClipped(1, y + 1, why, width -| 2, theme.hint);
+            _ = p.putClipped(1, row, why, inner_w, theme.hint);
         } else {
-            // Detail summary (first line/chunk), clipped.
             const d = std.mem.trim(u8, detail, " \t\r\n");
-            if (d.len > 0) _ = p.putClipped(1, y + 1, d, width -| 2, theme.ink3);
+            if (d.len > 0) _ = p.putClipped(1, row, d, inner_w, theme.ink3);
         }
+        row += 1;
     }
-
-    if (rows >= 2) {
-        // Show only the actions the runtime actually accepts; the normal modal
-        // already filters "Always allow", and the compact fallback must not
-        // advertise a key that will be ignored.
-        const opts = if (allow_sandbox and std.ascii.eqlIgnoreCase(tool, "bash"))
-            (if (allow_always)
-                "Y Allow · S Sandbox · A Always · N Deny · ESC Cancel"
-            else
-                "Y Allow · S Sandbox · N Deny · ESC Cancel")
-        else if (allow_always)
-            "Y Allow · A Always · N Deny · ESC Cancel"
-        else
-            "Y Allow · N Deny · ESC Cancel";
-        _ = p.putClipped(1, opts_y, opts, width -| 2, theme.brand_soft);
+    var painter = OptionPacker{ .items = items, .width = inner_w };
+    var oi: u16 = 0;
+    while (oi < opt_h) : (oi += 1) {
+        const row_items = painter.next() orelse break;
+        paintOptionRow(p, row, width, row_items, theme.brand_soft);
+        row += 1;
     }
 }
 
@@ -12467,12 +12573,25 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
 /// Full-surface view of the tasks the agent decided to wait for. This is a
 /// reading surface, not a control panel: presenting a watch must never cancel
 /// it or claim knowledge the background registry does not have.
+/// The one-line "this surface needs more room" notice. It shortens itself to
+/// fit: "queue needs 30x8" clipped to twelve columns used to read
+/// "queue needs ", a sentence with no numbers in it.
+fn paintNeedsSize(p: *Painter, width: u16, name: []const u8, w: u16, h: u16) void {
+    if (width == 0) return;
+    var buf: [48]u8 = undefined;
+    const msg = if (@as(usize, width) >= name.len + 10)
+        std.mem.print(&buf, "{s} needs {d}x{d}", .{ name, w, h }) catch name
+    else
+        std.mem.print(&buf, "min {d}x{d}", .{ w, h }) catch "";
+    _ = p.putClipped(0, 0, msg, width, theme.hint);
+}
+
 pub fn drawListening(p: *Painter, width: u16, height: u16, self: *const Model) void {
     if (!self.listening_active) return;
     var r: u16 = 0;
     while (r < height) : (r += 1) p.fillRange(0, width, r, " ", theme.code_bg);
     if (width < 30 or height < 8) {
-        if (width > 0 and height > 0) _ = p.putClipped(0, 0, "listening needs 30x8", width, theme.hint);
+        paintNeedsSize(p, width, "listening", 30, 8);
         return;
     }
 
@@ -12516,7 +12635,7 @@ pub fn drawQueueView(p: *Painter, width: u16, height: u16, self: *const Model) v
     var r: u16 = 0;
     while (r < height) : (r += 1) p.fillRange(0, width, r, " ", theme.code_bg);
     if (width < 30 or height < 8) {
-        if (width > 0 and height > 0) _ = p.putClipped(0, 0, "queue needs 30x8", width, theme.hint);
+        paintNeedsSize(p, width, "queue", 30, 8);
         return;
     }
 
@@ -12562,11 +12681,10 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
     if (!self.file_ed_active) return;
     if (width < 30 or height < 10) {
         // Never make an interactive surface vanish silently. A full-surface
-        // review view needs room for a gutter, a code row and two bars.
-        if (width > 0 and height > 0) {
-            p.fillRange(0, width, 0, " ", theme.code_bg);
-            _ = p.putClipped(0, 0, "editor needs 20x6", width, theme.hint);
-        }
+        // review view needs room for a gutter, a code row and two bars, and
+        // the notice names the size the guard actually requires.
+        p.fillRange(0, width, 0, " ", theme.code_bg);
+        paintNeedsSize(p, width, "editor", 30, 10);
         return;
     }
 

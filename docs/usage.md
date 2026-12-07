@@ -181,6 +181,16 @@ Project-level `zig build test` is the primary gate (the full test suite); `tools
 | `Ctrl+K` | Listening panel (background tasks / subagents being waited on) |
 | `Ctrl+D` / `Ctrl+Shift+D` | Delete / duplicate the current input line |
 | `Alt+↑` / `Alt+↓` | Move the current input line up / down |
+| `Shift+Enter` / `Alt+Enter` | New line in the input |
+| `\` + `Enter` | Continue on a new line (for terminals that cannot send `Shift+Enter`) |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo in the input |
+| `Ctrl+Home` / `Ctrl+End` | Start / end of the whole draft |
+| `PgUp` / `PgDn` | In a multiline draft: move the caret a page (and the view with it). Otherwise: scroll the transcript |
+| `Ctrl+/` | Inline reverse search of past prompts: type to filter, `Ctrl+/` again cycles older, `Enter` keeps it, `Esc` restores the draft (`/history` opens the full picker) |
+| `Ctrl+F` | With text in the input: find inside the draft (`Enter` next, `Shift+Enter` previous). Empty input: search the transcript |
+| `Ctrl+Q` | Queue editor: `↑↓` select, `Enter` edit, `d` drop, `J/K` reorder (`/queue` opens it too) |
+| `Alt+E` | Expand the pasted pill at the caret (`Ctrl+Z` puts it back) |
+| `Ctrl+S` | Stash the draft (text, images, queued-turn context); press again on an empty input to restore |
 | `Ctrl+O` | Transcript / history |
 | `↑` / `↓` | Navigate picker rows |
 | `Enter` | Select / submit |

@@ -356,8 +356,8 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
 
     tui.drawHistoryScrollbar(&p, width, history_h, first_visible, vis.max_offset);
     // ── prompt rail (dots) ── computed every frame so the mouse handler has
-    // current data, but only painted when show_prompt_dots is enabled (off by
-    // default: not polished enough yet).
+    // current data. Opt-in (`/dots on`): the rail is quiet but not free, and
+    // it only appears with at least two prompts to navigate between.
     self.refreshPromptDots(width, history_h);
     // The sticky header and the pill go OVER the transcript, and that is the
     // editor's own convention (a sticky line covers the content under it).

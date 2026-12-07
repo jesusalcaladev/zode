@@ -2029,7 +2029,9 @@ test "in-TUI file editor: a tiny terminal gets an honest one-line fallback" {
     var found = false;
     var r: u16 = 0;
     while (r < s.size.height) : (r += 1) {
-        if (std.mem.indexOf(u8, rowText(s, r, &buf), "editor needs 20x6") != null) found = true;
+        // The guard needs 30x10 and the notice says exactly that (it used to
+        // claim 20x6, a size the editor cannot actually draw in).
+        if (std.mem.indexOf(u8, rowText(s, r, &buf), "editor needs 30x10") != null) found = true;
     }
     try std.testing.expect(found);
 }
@@ -9324,4 +9326,103 @@ test "input: PgUp/PgDn page a multiline draft and Ctrl+Home/End jump the buffer"
     try std.testing.expectEqual(@as(usize, 0), m.ed.cursor);
     try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.end, .mods = .{ .ctrl = true } } });
     try std.testing.expectEqual(m.ed.text().len, m.ed.cursor);
+}
+
+test "permissions: the compact dialog shows every answer even at 12 columns" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.streamStart();
+    @memcpy(m.perm_tool[0..4], "bash");
+    m.perm_tool_len = 4;
+    m.perm_active = true;
+
+    // 12x6 is the smallest terminal the app draws in: the options wrap
+    // instead of being clipped, so N and ESC stay visible.
+    const s = try drawTest(&m, arena_state.allocator(), 12, 6);
+    const text = allText(s);
+    try std.testing.expect(std.mem.indexOf(u8, text, "Y Allow") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "N Deny") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "ESC Cancel") != null);
+    m.perm_active = false;
+}
+
+test "tiny terminal: the full-surface size notices keep their numbers" {
+    // "queue needs 30x8" clipped to twelve columns read "queue needs ", a
+    // sentence with no numbers in it. The short form must fit.
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.queue_view_active = true;
+    var a1 = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer a1.deinit();
+    try std.testing.expect(findRow(try drawTest(&m, a1.allocator(), 12, 6), "min 30x8") != null);
+    m.queue_view_active = false;
+
+    m.listening_active = true;
+    var a2 = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer a2.deinit();
+    try std.testing.expect(findRow(try drawTest(&m, a2.allocator(), 12, 6), "min 30x8") != null);
+    m.listening_active = false;
+
+    // The editor guard is 30x10 and the notice used to claim 20x6.
+    m.file_ed_active = true;
+    var a3 = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer a3.deinit();
+    try std.testing.expect(findRow(try drawTest(&m, a3.allocator(), 12, 6), "min 30x10") != null);
+    m.file_ed_active = false;
+}
+
+test "the prompt rail stays hidden with a single prompt" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.pushKind(.user, "only one");
+    m.pushKind(.assistant, "answer");
+    m.show_prompt_dots = true;
+    _ = try drawTest(&m, arena_state.allocator(), 80, 24);
+    try std.testing.expectEqual(@as(usize, 0), m.prompt_dot_len);
+}
+
+test "welcome: a short terminal shows the hero from its top, not its bottom" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.pushHeader(.idle);
+    _ = try drawTest(&m, arena_state.allocator(), 40, 12);
+    // The hero does not fit…
+    try std.testing.expect(m.max_offset > 0);
+    // …and it is painted from row 0, so the wordmark's first row survives.
+    try std.testing.expectEqual(@as(usize, 0), m.first_visible);
+    // Still following: the first message must jump into view.
+    try std.testing.expect(m.follow_bottom);
+}
+
+test "paste: a stashed pill keeps its body across a submit" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    var big: [3000]u8 = undefined;
+    for (&big, 0..) |*c, i| c.* = if (i % 60 == 59) '\n' else 's';
+    tui.insertIntoInput(&m, &big);
+    try std.testing.expect(m.stashDraft());
+    try std.testing.expect(m.ed.isEmpty());
+
+    // A second paste and the submit-time cleanup that follows it: the stashed
+    // body must not be part of that clear.
+    var other: [2600]u8 = undefined;
+    for (&other, 0..) |*c, i| c.* = if (i % 50 == 49) '\n' else 'o';
+    tui.insertIntoInput(&m, &other);
+    tui.clearPasteBlocks(&m);
+
+    try std.testing.expect(m.restoreDraft());
+    const out = (try tui.expandPastePills(&m, std.testing.allocator, m.ed.text())).?;
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualSlices(u8, &big, out);
 }
