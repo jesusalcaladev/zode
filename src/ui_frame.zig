@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · select · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · select · dragsel · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -95,6 +95,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "pill", .fill = scenePill },
         .{ .name = "pillview", .fill = scenePillView },
         .{ .name = "select", .fill = sceneSelect },
+        .{ .name = "dragsel", .fill = sceneDragSel },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -465,6 +466,14 @@ fn sceneSelect(m: *tui.Model) void {
     m.ed.insert("the quick brown fox") catch {};
     m.ed.moveToStart();
     for (0..9) |_| m.ed.moveRightExtend();
+}
+
+/// The same painted range a mouse drag produces: the handler extends with
+/// `moveTo(pos, true)` from the press anchor, which is all this sets up.
+fn sceneDragSel(m: *tui.Model) void {
+    m.ed.insert("drag from here to there") catch {};
+    m.ed.setCursor(10);
+    m.ed.moveTo(16, true);
 }
 
 /// Errors must be the most visible thing in the transcript: a failed tool and

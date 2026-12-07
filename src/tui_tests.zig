@@ -9552,3 +9552,83 @@ test "input: Ctrl+X cuts the selection and leaves it on the clipboard" {
     try std.testing.expect(m.copy_pending != null);
     try std.testing.expectEqualStrings("cd", m.copy_pending.?);
 }
+
+test "input: a mouse drag in the composer selects and copies on release" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("first line\nsecond line");
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const row = findRow(s, "second line") orelse return error.TestExpectedEqual;
+
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+
+    // Press three graphemes into "second line" (offset 11 + 3).
+    try typeErasedEventHandler(&m, &ctx, .{ .mouse = .{
+        .col = 6,
+        .row = @intCast(row),
+        .button = .left,
+        .mods = .{},
+        .type = .press,
+    } });
+    try std.testing.expect(m.input_selecting);
+    try std.testing.expectEqual(@as(usize, 14), m.ed.cursor);
+
+    // Drag three more: the range is painted from the anchor.
+    try typeErasedEventHandler(&m, &ctx, .{ .mouse = .{
+        .col = 9,
+        .row = @intCast(row),
+        .button = .left,
+        .mods = .{},
+        .type = .drag,
+    } });
+    try std.testing.expectEqualStrings("ond", m.ed.selectedText());
+
+    // Release copies it (OSC 52) and keeps the selection.
+    try typeErasedEventHandler(&m, &ctx, .{ .mouse = .{
+        .col = 9,
+        .row = @intCast(row),
+        .button = .none,
+        .mods = .{},
+        .type = .release,
+    } });
+    try std.testing.expect(!m.input_selecting);
+    try std.testing.expectEqualStrings("ond", m.ed.selectedText());
+    var copied: ?[]const u8 = null;
+    for (ctx.cmds.items) |cmd| {
+        if (cmd == .copy_to_clipboard) copied = cmd.copy_to_clipboard;
+    }
+    try std.testing.expect(copied != null);
+    try std.testing.expectEqualStrings("ond", copied.?);
+    for (ctx.cmds.items) |cmd| {
+        if (cmd == .copy_to_clipboard) ctx.alloc.free(cmd.copy_to_clipboard);
+    }
+}
+
+test "input: a click at the right edge of the last row lands at the end of the text" {
+    // The mapping read `bytes[pos]` with pos == len, which is out of bounds:
+    // a click past the last character panicked in Debug. The end of the text
+    // is a valid caret position.
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("abc");
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const row = findRow(s, "abc") orelse return error.TestExpectedEqual;
+
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+    try typeErasedEventHandler(&m, &ctx, .{ .mouse = .{
+        .col = 79,
+        .row = @intCast(row),
+        .button = .left,
+        .mods = .{},
+        .type = .press,
+    } });
+    try std.testing.expectEqual(@as(usize, 3), m.ed.cursor);
+}

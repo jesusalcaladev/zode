@@ -172,6 +172,7 @@ Project-level `zig build test` is the primary gate (the full test suite); `tools
 | `Ctrl+A` | Connect a provider |
 | `Ctrl+V` | Attach a clipboard image |
 | Mouse drag in history | Select text; holding at the top/bottom edge scrolls while the selection grows, and the release copies cleaned text (CRLF normalized, trailing spaces trimmed, indentation kept) |
+| Mouse drag in the input | Select a range of the draft; the release copies it (OSC 52) and keeps it selected |
 | `Ctrl+,` | Settings screen |
 | `?` | Shortcut list |
 | `Ctrl+L` | Redraw screen |

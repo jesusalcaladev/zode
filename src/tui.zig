@@ -1008,6 +1008,9 @@ pub const Model = struct {
     /// parsed back out of rendered cells.
     input_top_row: u16 = 0,
     input_rows: usize = 0,
+    /// A mouse drag that started inside the composer is in progress: the
+    /// press anchored the caret and the drag extends the painted selection.
+    input_selecting: bool = false,
     input_row_starts: [8]usize = undefined,
     input_row_ends: [8]usize = undefined,
     input_text_start: usize = 0,
@@ -8475,9 +8478,41 @@ pub const Model = struct {
     /// with no other exit is a flag that can be stranded for the rest of the
     /// session, and a stranded drag flag turns every later mouse event into a
     /// scroll jump.
+    /// Byte offset in the editor for a pointer position over the composer,
+    /// using the row map `drawInput` published from the SAME wrap it painted.
+    ///
+    /// `clamp_to_text` is for a drag in progress: once the gesture started,
+    /// the pointer may leave the input and the selection should still follow
+    /// to the start or the end of the text instead of freezing.
+    pub fn inputPosAt(self: *const Model, m: vaxis.Mouse, clamp_to_text: bool) ?usize {
+        if (m.row < 0 or m.col < 0) return null;
+        if (self.input_rows == 0) return null;
+        const row: u16 = @intCast(m.row);
+        const last_row: u16 = self.input_top_row + @as(u16, @intCast(self.input_rows)) - 1;
+        const bytes = self.ed.text();
+        if (row < self.input_top_row or row > last_row) {
+            if (!clamp_to_text) return null;
+            return if (row < self.input_top_row) 0 else bytes.len;
+        }
+        const rel: usize = @intCast(row - self.input_top_row);
+        const start = self.input_row_starts[rel];
+        const end = self.input_row_ends[rel];
+        const col: usize = @as(usize, @intCast(m.col)) -| 3;
+        const off = @min(start + col, end);
+        const pos = @min(off -| self.input_text_start, bytes.len);
+        // A click past the end of the text is the end of the text, and that is
+        // a valid caret position. Reading `bytes[pos]` there was out of bounds
+        // (a Debug panic) on a click at the right edge of the last row.
+        var at = pos;
+        while (at > 0 and at < bytes.len and (bytes[at] & 0xC0) == 0x80) at -= 1;
+        return at;
+    }
+
     pub fn cancelMouseGestures(self: *Model) void {
         self.scrollbar_dragging = false;
         self.selecting_text = false;
+        // The gesture ends, the selection stays: it is text state, not a drag.
+        self.input_selecting = false;
         self.selection_edge_dir = 0;
         self.selection_start = null;
         self.selection_end = null;

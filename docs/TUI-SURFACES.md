@@ -10,7 +10,7 @@ visible instead of assumed.
 | Composer / input | `Editor`, draft images, vim mode | `input:` family (wrap, cap, cursor, accent) | `welcome`, `turn`, `running` | done |
 | Paste pills | `paste_blocks`, expansion at submit | `paste:` family (pill, undo, cap) | `pill` | done |
 | Pill viewer | `pill_view_*` | `paste: … opens the read-only viewer` | `pillview` | done |
-| Composer selection | `Editor.sel_anchor`, `selectionRange` | `selection:` editor tests, `input: … painted selection …` | `select` | done |
+| Composer selection | `Editor.sel_anchor`, `selectionRange`, `input_selecting` | `selection:` editor tests, `input: … painted selection …`, `input: a mouse drag …` | `select`, `dragsel` | done |
 | Queue editor | `queue_view_items`, `queue_edit_ctx` | `queue editor:` test | `queue` | done |
 | Transcript | `paras`, `PLine`, scroll anchor | `history:`, `scroll:` family | `turn`, `long`, `scroll` | done |
 | Tool timeline | `ToolRun`, `ToolMemo`, result verdict | `render: tool blocks…`, `per-call collapse…`, `compact output…` | `tools`, `compact`, `batch`, `running` | done |

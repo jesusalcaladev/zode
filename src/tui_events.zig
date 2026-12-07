@@ -936,6 +936,30 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     else => {},
                 }
             }
+            // A drag that began in the composer: extend the painted selection
+            // and copy it on release (OSC 52, the same clipboard route the
+            // transcript selection uses).
+            if (self.input_selecting) {
+                switch (m.type) {
+                    .drag => {
+                        if (self.inputPosAt(m, true)) |pos| {
+                            self.ed.moveTo(pos, true);
+                            ctx.redraw = true;
+                        }
+                        return;
+                    },
+                    .release => {
+                        self.input_selecting = false;
+                        if (self.ed.hasSelection()) {
+                            self.setCopyPending(self.ed.selectedText());
+                            self.flushCopyPending(ctx);
+                        }
+                        ctx.redraw = true;
+                        return;
+                    },
+                    else => {},
+                }
+            }
             if (self.selecting_text) {
                 switch (m.type) {
                     .drag => {
@@ -981,23 +1005,16 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     ctx.redraw = true;
                     return;
                 }
-                // A click inside the composer places the caret. The row map
-                // was published by drawInput from the SAME wrap the painter
-                // used, so no rendered string has to be parsed to find the
-                // byte offset. Tag rows (staged images) map to cursor 0.
-                if (m.col >= 3 and m.row >= 0 and
-                    @as(u16, @intCast(m.row)) >= self.input_top_row)
-                {
-                    const rel: usize = @intCast(@as(u16, @intCast(m.row)) - self.input_top_row);
-                    if (rel < self.input_rows) {
-                        const start = self.input_row_starts[rel];
-                        const end = self.input_row_ends[rel];
-                        const col: usize = @as(usize, @intCast(m.col)) - 3;
-                        const off = @min(start + col, end);
-                        const bytes = self.ed.text();
-                        var pos = @min(off -| self.input_text_start, bytes.len);
-                        while (pos > 0 and (bytes[pos] & 0xC0) == 0x80) pos -= 1;
+                // A press inside the composer places the caret AND arms a
+                // drag: moving with the button down extends a selection, and
+                // the release copies it. The row map was published by
+                // drawInput from the SAME wrap the painter used, so no
+                // rendered string has to be parsed to find the byte offset.
+                // Tag rows (staged images) map to cursor 0.
+                if (m.col >= 3 and m.row >= 0) {
+                    if (self.inputPosAt(m, false)) |pos| {
                         self.ed.setCursor(pos);
+                        self.input_selecting = true;
                         ctx.redraw = true;
                         return;
                     }
