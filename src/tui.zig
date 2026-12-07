@@ -504,6 +504,50 @@ pub const QueuedTurn = struct {
     expand_cmdsubst: bool = false,
 };
 
+/// One row of the queue editor: a PREVIEW copy of a queued prompt plus the
+/// mode it will run in. The queue itself stays under the lock; the panel paints
+/// this snapshot.
+pub const QueueViewItem = struct {
+    text: []u8,
+    mode: agent.ChatJob.Mode,
+};
+
+/// Turn context kept when a queued prompt is pulled into the composer for
+/// editing: re-submitting it must run with the mode and rules it was queued
+/// with, not with whatever mode happens to be active later.
+pub const QueuedEditCtx = struct {
+    mode: agent.ChatJob.Mode = .normal,
+    bash_allow_rules: []const []const u8 = &.{},
+    expand_cmdsubst: bool = false,
+};
+
+/// A large paste kept OUT of the editor and shown as a one-line pill.
+///
+/// Pasting 500 lines used to put all of them in the buffer: the composer grew
+/// to its cap, the caret scrolled away, and editing around the paste was
+/// miserable. The text is stored here (owned) and the editor holds only
+/// `[Pasted #N · M lines]`; `expandPastePills` puts the real bytes back at
+/// submit time, so the model never sees the placeholder.
+pub const PasteBlock = struct {
+    id: u32,
+    text: []u8,
+    lines: usize,
+};
+
+/// A paste at least this big becomes a pill. Both limits must be crossed:
+/// twelve short lines are still readable inline, 2 KB of one line is not.
+pub const paste_pill_min_lines: usize = 12;
+pub const paste_pill_min_bytes: usize = 2048;
+
+/// The pill text for block `id`: `[Pasted #1 · 120 lines]`.
+pub fn pastePill(buf: []u8, id: u32, lines: usize) []const u8 {
+    return std.mem.print(buf, "[Pasted #{d} · {d} {s}]", .{
+        id,
+        lines,
+        if (lines == 1) @as([]const u8, "line") else "lines",
+    }) catch "";
+}
+
 /// How many prompt dots fit on the rail.
 ///
 /// Six, because they are painted one row apart at the right margin: a seventh
@@ -647,6 +691,13 @@ pub const Model = struct {
     pasting: bool = false,
     paste_buf: std.ArrayList(u8) = .empty,
 
+    /// Bodies of the large pastes whose pills are in the editor. Owned here,
+    /// expanded back into the text at submit time (see `PasteBlock`).
+    paste_blocks: std.ArrayList(PasteBlock) = .empty,
+    /// Monotonic pill number. Never reused, so a pill restored from the stash
+    /// cannot silently point at a different block.
+    paste_next_id: u32 = 1,
+
     /// Raw paragraphs (owned). The parse into blocks is on-demand in draw,
     /// with an arena: the memory lives for one frame, we don't accumulate
     /// styles.
@@ -668,6 +719,19 @@ pub const Model = struct {
     /// plain normal turn without its allowlist or substitutions. The rules are
     /// static slices (turn lifetime); only `text` is owned and freed.
     queue: std.ArrayList(QueuedTurn) = .empty,
+
+    /// Full-surface queue editor (Ctrl+Q): what is waiting behind the current
+    /// turn, editable, droppable and reorderable BEFORE it runs. The rows are
+    /// an owned snapshot so the draw never holds the queue lock.
+    queue_view_active: bool = false,
+    queue_view_sel: usize = 0,
+    queue_view_items: std.ArrayList(QueueViewItem) = .empty,
+    /// Context of the queued prompt currently loaded in the composer (see
+    /// `QueuedEditCtx`). Cleared when the draft is sent or discarded.
+    queue_edit_ctx: ?QueuedEditCtx = null,
+    /// The same context while the edited prompt is stashed (Ctrl+S): stash and
+    /// restore round-trip the WHOLE draft, semantics included.
+    stashed_queue_ctx: ?QueuedEditCtx = null,
 
     /// The visible plan (the `todo` tool). The worker writes it from another
     /// thread and the draw reads it every frame, so it lives under the SAME lock
@@ -1761,6 +1825,10 @@ pub const Model = struct {
         if (self.stashed_text == null and !self.ed.isEmpty()) return false;
         self.stashed_images = self.draft_images;
         self.draft_images = .{};
+        // The queued turn's context travels with the stash: restoring the text
+        // without it would run an edited `/pipeline` prompt as a plain turn.
+        self.stashed_queue_ctx = self.queue_edit_ctx;
+        self.queue_edit_ctx = null;
         self.ed.clear();
         resetAutocomplete(self);
         self.pushNotification("Draft stashed · Ctrl+S to restore");
@@ -1778,6 +1846,8 @@ pub const Model = struct {
         }
         self.draft_images = self.stashed_images;
         self.stashed_images = .{};
+        self.queue_edit_ctx = self.stashed_queue_ctx;
+        self.stashed_queue_ctx = null;
         resetAutocomplete(self);
         self.pushNotification("Draft restored");
         return true;
@@ -1823,6 +1893,8 @@ pub const Model = struct {
 
     pub fn deinit(self: *Model) void {
         self.ac.cmd_keys.deinit(self.allocator);
+        self.ac.arg_values.deinit(self.allocator);
+        self.ac.arg_descs.deinit(self.allocator);
         if (self.live_inited) self.live_lines_arena.deinit();
         // Custom keybindings are owned by the model's allocator.
         if (self.keybindings.len > 0) {
@@ -1850,7 +1922,11 @@ pub const Model = struct {
         // leaks on exit.
         self.clearQueue();
         self.queue.deinit(self.allocator);
+        for (self.queue_view_items.items) |it| self.allocator.free(it.text);
+        self.queue_view_items.deinit(self.allocator);
         self.paste_buf.deinit(self.allocator);
+        clearPasteBlocks(self);
+        self.paste_blocks.deinit(self.allocator);
         for (self.shell_out.items) |so| {
             self.allocator.free(so.cmd);
             self.allocator.free(so.text);
@@ -2494,7 +2570,7 @@ pub const Model = struct {
     pub fn anyModalActive(self: *Model) bool {
         return self.pal.active or self.pickerActive() or self.transcript_view_active or
             self.search_bar_active or self.diff_viewer_active or self.settings_active or
-            self.file_ed_active;
+            self.file_ed_active or self.queue_view_active;
     }
 
     /// Close the topmost modal. Returns false when there was none. The order
@@ -2502,6 +2578,11 @@ pub const Model = struct {
     pub fn closeTopModal(self: *Model, ctx: *vxfw.EventContext) !bool {
         if (self.file_ed_active) {
             self.closeFileEditor();
+            ctx.redraw = true;
+            return true;
+        }
+        if (self.queue_view_active) {
+            self.closeQueueView();
             ctx.redraw = true;
             return true;
         }
@@ -5980,6 +6061,149 @@ pub const Model = struct {
         self.queue.clearRetainingCapacity();
     }
 
+    // ── queue editor (Ctrl+Q) ────────────────────────────────
+    //
+    // The queue is the one place where a fast typist's next three messages
+    // live while the current turn runs, and until now the only way to see them
+    // was the footer's "N queued · next…" and the only way to change them was
+    // to wait. The panel is a SNAPSHOT: the queue stays under its lock and the
+    // draw never holds it.
+
+    fn freeQueueViewItems(self: *Model) void {
+        for (self.queue_view_items.items) |it| self.allocator.free(it.text);
+        self.queue_view_items.clearRetainingCapacity();
+    }
+
+    fn refreshQueueView(self: *Model) void {
+        self.lock();
+        defer self.unlock();
+        self.freeQueueViewItems();
+        for (self.queue.items) |t| {
+            const copy = self.allocator.dupe(u8, t.text) catch continue;
+            self.queue_view_items.append(self.allocator, .{ .text = copy, .mode = t.mode }) catch self.allocator.free(copy);
+        }
+        const n = self.queue_view_items.items.len;
+        if (n == 0) {
+            self.queue_view_sel = 0;
+        } else if (self.queue_view_sel >= n) {
+            self.queue_view_sel = n - 1;
+        }
+    }
+
+    pub fn openQueueView(self: *Model) bool {
+        if (self.queuedCount() == 0) return false;
+        if (self.file_ed_active) self.closeFileEditor();
+        if (self.file_board_active) self.closeFileBoard();
+        if (self.listening_active) self.closeListening();
+        self.queue_view_active = true;
+        self.queue_view_sel = 0;
+        self.refreshQueueView();
+        self.requestRedraw();
+        return true;
+    }
+
+    pub fn closeQueueView(self: *Model) void {
+        self.queue_view_active = false;
+        self.freeQueueViewItems();
+        self.requestRedraw();
+    }
+
+    fn queueDropAt(self: *Model, idx: usize) void {
+        self.lock();
+        defer self.unlock();
+        if (idx >= self.queue.items.len) return;
+        const t = self.queue.orderedRemove(idx);
+        self.allocator.free(t.text);
+        self.dirty = true;
+    }
+
+    fn queueSwap(self: *Model, a: usize, b: usize) void {
+        self.lock();
+        defer self.unlock();
+        if (a >= self.queue.items.len or b >= self.queue.items.len) return;
+        std.mem.swap(QueuedTurn, &self.queue.items[a], &self.queue.items[b]);
+        self.dirty = true;
+    }
+
+    /// Pulls the selected prompt into the composer. Its turn context is kept
+    /// for the re-submit, so editing a queued `/pipeline` turn does not run it
+    /// as a plain one.
+    fn queueEditSelected(self: *Model) void {
+        const idx = self.queue_view_sel;
+        self.lock();
+        if (idx >= self.queue.items.len) {
+            self.unlock();
+            return;
+        }
+        const turn = self.queue.orderedRemove(idx);
+        self.unlock();
+        // A draft in the box is parked, not destroyed.
+        if (self.hasDraft()) _ = self.stashDraft();
+        self.ed.load(turn.text) catch {
+            // Too big for the editor: put it back rather than lose it.
+            _ = self.enqueueTurn(turn);
+            self.pushInfo("queue: the prompt is too long for the composer");
+            return;
+        };
+        self.queue_edit_ctx = .{
+            .mode = turn.mode,
+            .bash_allow_rules = turn.bash_allow_rules,
+            .expand_cmdsubst = turn.expand_cmdsubst,
+        };
+        self.allocator.free(turn.text);
+        self.closeQueueView();
+        self.pushNotification("Queued prompt loaded · Enter runs it with its original turn context");
+    }
+
+    /// Keys while the queue panel is open. Modal: every key is consumed.
+    pub fn queueViewHandleKey(self: *Model, key: vaxis.Key) bool {
+        if (!self.queue_view_active) return false;
+        const n = self.queue_view_items.items.len;
+        if (key.matches(vaxis.Key.escape, .{}) or key.matches('q', .{})) {
+            self.closeQueueView();
+            return true;
+        }
+        if (key.matches(vaxis.Key.up, .{}) or key.matches('k', .{})) {
+            if (self.queue_view_sel > 0) self.queue_view_sel -= 1;
+            self.requestRedraw();
+            return true;
+        }
+        if (key.matches(vaxis.Key.down, .{}) or key.matches('j', .{})) {
+            if (self.queue_view_sel + 1 < n) self.queue_view_sel += 1;
+            self.requestRedraw();
+            return true;
+        }
+        if (key.matches('d', .{}) or key.matches(vaxis.Key.delete, .{})) {
+            self.queueDropAt(self.queue_view_sel);
+            self.refreshQueueView();
+            if (self.queue_view_items.items.len == 0) self.closeQueueView();
+            return true;
+        }
+        const up = key.matches('K', .{}) or key.matches('k', .{ .shift = true }) or key.matches(vaxis.Key.up, .{ .alt = true });
+        if (up) {
+            if (self.queue_view_sel > 0) {
+                self.queueSwap(self.queue_view_sel, self.queue_view_sel - 1);
+                self.queue_view_sel -= 1;
+                self.refreshQueueView();
+            }
+            return true;
+        }
+        const down = key.matches('J', .{}) or key.matches('j', .{ .shift = true }) or key.matches(vaxis.Key.down, .{ .alt = true });
+        if (down) {
+            if (self.queue_view_sel + 1 < n) {
+                self.queueSwap(self.queue_view_sel, self.queue_view_sel + 1);
+                self.queue_view_sel += 1;
+                self.refreshQueueView();
+            }
+            return true;
+        }
+        if (key.codepoint == vaxis.Key.enter) {
+            self.queueEditSelected();
+            return true;
+        }
+        return true;
+    }
+
     /// Marks the start of a worker. Called right after `Thread.spawn`.
     pub fn beginWorker(self: *Model) void {
         _ = self.workers.fetchAdd(1, .seq_cst);
@@ -8479,7 +8703,7 @@ pub const Model = struct {
 
 /// State of the `/` command autocompletion.
 pub const Autocomplete = struct {
-    pub const Mode = enum { none, command, file };
+    pub const Mode = enum { none, command, file, argument };
 
     /// The popup is open.
     active: bool = false,
@@ -8504,6 +8728,11 @@ pub const Autocomplete = struct {
     /// Keys are static string literals from `commands.commands` — no ownership.
     cmd_keys: std.ArrayList([]const u8) = .empty,
     cmd_cache_valid: bool = false,
+    /// ARGUMENT mode: the values the command under the cursor accepts, and
+    /// their descriptions (empty when the value is self-explanatory). Slices
+    /// point at static tables or at the command table, so nothing is owned.
+    arg_values: std.ArrayList([]const u8) = .empty,
+    arg_descs: std.ArrayList([]const u8) = .empty,
     /// EVERY file of the project, walked once and kept (`filesearch.collect`).
     /// The popup is refiltered on every keystroke, so the disk is read once per
     /// `file_pool_ttl_s` and not once per character. A test Model has no `Io`,
@@ -8536,7 +8765,14 @@ pub const commandToken = tui_text.commandToken;
 // ── submit ───────────────────────────────────────────────────
 /// Sends the input's contents to the agent and clears it (with history).
 fn submitInput(self: *Model, ctx: *vxfw.EventContext) !void {
-    const trimmed = std.mem.trim(u8, self.ed.text(), " \t\r\n");
+    const raw = std.mem.trim(u8, self.ed.text(), " \t\r\n");
+    // A pill is a view of bytes stored aside: the model gets the bytes.
+    const expanded: ?[]u8 = expandPastePills(self, ctx.alloc, raw) catch |err| {
+        if (std.mem.eql(u8, @errorName(err), "InputTooLong")) inputTooLongRejected(self);
+        return;
+    };
+    defer if (expanded) |e| ctx.alloc.free(e);
+    const trimmed: []const u8 = expanded orelse raw;
 
     // `ask` in free-text mode: Enter ANSWERS, it does not start a new turn.
     //
@@ -8555,6 +8791,7 @@ fn submitInput(self: *Model, ctx: *vxfw.EventContext) !void {
     // outside: the panel asks a question, you answer it, and it ignores you.
     if (self.askAnswerFromInput(trimmed)) {
         self.ed.clear();
+        clearPasteBlocks(self);
         resetAutocomplete(self);
         ctx.redraw = true;
         try self.armTick(ctx);
@@ -8568,6 +8805,7 @@ fn submitInput(self: *Model, ctx: *vxfw.EventContext) !void {
     if (trimmed.len > 1 and trimmed[0] == '!') {
         const cmd = std.mem.trim(u8, trimmed[1..], " \t");
         self.ed.clear();
+        clearPasteBlocks(self);
         resetAutocomplete(self);
         if (cmd.len == 0) {
             self.pushInfo("! needs a command: !git status");
@@ -8581,6 +8819,7 @@ fn submitInput(self: *Model, ctx: *vxfw.EventContext) !void {
 
     if (trimmed.len == 0) {
         self.ed.clear();
+        clearPasteBlocks(self);
         resetAutocomplete(self);
         if (!self.draft_images.isEmpty()) {
             // Enter on an empty box with a staged image is not a message: the
@@ -8593,6 +8832,7 @@ fn submitInput(self: *Model, ctx: *vxfw.EventContext) !void {
     }
     if (std.mem.eql(u8, trimmed, "/quit") or std.mem.eql(u8, trimmed, "/exit")) {
         self.ed.clear();
+        clearPasteBlocks(self);
         ctx.quit = true;
         return;
     }
@@ -8617,6 +8857,37 @@ fn submitInput(self: *Model, ctx: *vxfw.EventContext) !void {
     // answering model can change mid-turn).
     agent.stageImageMentions(self, owned);
 
+    dispatchPrompt(self, owned, trimmed);
+
+    // History keeps what was SENT (pills expanded), not the pill text: a
+    // placeholder restored later would have no block behind it.
+    self.ed.commitAs(trimmed);
+    clearPasteBlocks(self);
+    self.savePromptHistory();
+    resetAutocomplete(self);
+    // `/copy` (and any other command) may have queued a clipboard write.
+    self.flushCopyPending(ctx);
+    ctx.redraw = true;
+    try self.armTick(ctx);
+}
+
+/// Sends a prompt that came out of the composer.
+///
+/// A prompt pulled out of the queue for editing re-enters with the turn
+/// context it was queued with (mode, scoped bash rules, cmdsubst), because
+/// editing the text must not silently change what the turn IS. The one
+/// exception is a slash command: once edited into `/…` it is a command again,
+/// and it goes through the normal dispatcher.
+fn dispatchPrompt(self: *Model, owned: []const u8, trimmed: []const u8) void {
+    if (self.queue_edit_ctx) |qc| {
+        self.queue_edit_ctx = null;
+        if (trimmed.len == 0 or trimmed[0] != '/') {
+            agent.startTurn(self, owned, qc.mode, qc.bash_allow_rules, qc.expand_cmdsubst) catch |err| {
+                self.pushInfoFmt("error: {t}", .{err});
+            };
+            return;
+        }
+    }
     agent.submit(self, owned) catch |err| {
         // `pushInfoFmt` and NOT `allocPrint(ctx.alloc, …) + pushInfoOwned`: the
         // frame arena is reset at the end of the frame and is NOT the model's
@@ -8626,14 +8897,6 @@ fn submitInput(self: *Model, ctx: *vxfw.EventContext) !void {
         // fifth time that family of bug shows up in this repo.
         self.pushInfoFmt("error: {t}", .{err});
     };
-
-    self.ed.commit(); // saves to history and clears
-    self.savePromptHistory();
-    resetAutocomplete(self);
-    // `/copy` (and any other command) may have queued a clipboard write.
-    self.flushCopyPending(ctx);
-    ctx.redraw = true;
-    try self.armTick(ctx);
 }
 
 // ── input key handler ──────────────────────────────
@@ -8697,6 +8960,63 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
         _ = agent.runPaletteCommand(self, command);
         ctx.redraw = true;
         return true;
+    }
+
+    // Inline reverse history search owns its keys while it is open. It runs
+    // before vim: in vim normal mode Ctrl+/ must still search, and Esc here
+    // means "cancel the search", not "go to normal mode".
+    if (self.ed.searchActive()) {
+        if (k.matches(vaxis.Key.escape, .{})) {
+            self.ed.searchCancel();
+            ctx.redraw = true;
+            return true;
+        }
+        if (k.matches(vaxis.Key.backspace, .{})) {
+            self.ed.searchBackspace();
+            ctx.redraw = true;
+            return true;
+        }
+        if (k.text) |txt| {
+            if (txt.len > 0 and !k.mods.ctrl and !k.mods.alt and palette.isPrintableText(txt)) {
+                self.ed.searchPush(txt);
+                ctx.redraw = true;
+                return true;
+            }
+        }
+        // Enter, arrows, Ctrl+J…: keep the match and let the normal handler
+        // decide (Enter submits it, arrows move the caret in it).
+        self.ed.searchAccept();
+        ctx.redraw = true;
+    }
+
+    // In-draft find (Ctrl+F with text in the box): the query is typed here,
+    // Enter/Shift+Enter walk the matches and move the caret, Esc closes.
+    if (self.ed.draftSearchActive()) {
+        if (k.matches(vaxis.Key.escape, .{})) {
+            self.ed.draftSearchCancel();
+            ctx.redraw = true;
+            return true;
+        }
+        if (k.matches(vaxis.Key.backspace, .{})) {
+            self.ed.draftSearchBackspace();
+            ctx.redraw = true;
+            return true;
+        }
+        if (k.codepoint == vaxis.Key.enter) {
+            if (k.mods.shift) self.ed.draftSearchPrev() else self.ed.draftSearchNext();
+            ctx.redraw = true;
+            return true;
+        }
+        if (k.text) |txt| {
+            if (txt.len > 0 and !k.mods.ctrl and !k.mods.alt and palette.isPrintableText(txt)) {
+                self.ed.draftSearchPush(txt);
+                ctx.redraw = true;
+                return true;
+            }
+        }
+        // Any other key leaves the find and acts normally.
+        self.ed.draftSearchCancel();
+        ctx.redraw = true;
     }
 
     // Vim mode (35.13 / Phase 13): modal input editing.
@@ -8952,7 +9272,127 @@ pub fn syncAutocomplete(self: *Model) void {
         recomputeMatches(self);
         return;
     }
+    // `/command <arg>`: complete the argument from what the command accepts.
+    if (argumentQuery(self)) |q| {
+        setAcMode(self, .argument, q.start);
+        refreshArgumentMatches(self, q);
+        recomputeMatches(self);
+        return;
+    }
     setAcMode(self, .none, 0);
+}
+
+/// A command argument being typed: `/mode pl` → cmd `/mode`, prefix `pl`,
+/// replacing the token at `start`, argument index 0.
+const ArgQuery = struct {
+    cmd: []const u8,
+    index: usize,
+    start: usize,
+    prefix: []const u8,
+};
+
+/// Enumerable arguments of the commands that have them. The table is the ONE
+/// source: the parser in commands.zig accepts these exact words, and a value
+/// offered here that it rejects would be a completion that completes into an
+/// error message.
+const ArgSource = struct { cmd: []const u8, values: []const []const u8 };
+const arg_sources = [_]ArgSource{
+    .{ .cmd = "/effort", .values = &.{ "none", "minimal", "low", "medium", "high", "xhigh" } },
+    .{ .cmd = "/mode", .values = &.{ "build", "accept-edits", "plan", "bypass" } },
+    .{ .cmd = "/output", .values = &.{ "compact", "clean", "verbose" } },
+    .{ .cmd = "/view", .values = &.{ "normal", "focus", "flow", "review" } },
+    .{ .cmd = "/compact", .values = &.{ "off", "elide", "full", "now" } },
+    .{ .cmd = "/style", .values = &.{ "default", "explanatory", "learning", "off" } },
+    .{ .cmd = "/hunk", .values = &.{ "next", "prev" } },
+    .{ .cmd = "/file", .values = &.{ "list", "show", "next", "prev", "copy", "open" } },
+    .{ .cmd = "/inspect", .values = &.{ "overview", "context", "git", "session" } },
+    .{ .cmd = "/plugin", .values = &.{ "list", "search", "install", "remove", "info", "enable", "disable" } },
+    .{ .cmd = "/remote", .values = &.{ "status", "list", "pull", "push", "sync" } },
+    .{ .cmd = "/bg", .values = &.{ "list", "kill", "killall" } },
+    .{ .cmd = "/keybinds", .values = &.{ "list", "set", "reset" } },
+    .{ .cmd = "/memory", .values = &.{ "list", "pending", "approve" } },
+    .{ .cmd = "/listening", .values = &.{ "view", "clear" } },
+    .{ .cmd = "/diff", .values = &.{ "view", "next", "prev" } },
+    .{ .cmd = "/diff-color", .values = &.{ "default", "daltonized" } },
+    .{ .cmd = "/dots", .values = &.{ "on", "off" } },
+    .{ .cmd = "/ask", .values = &.{ "on", "off" } },
+};
+
+/// The argument token under the cursor, when the input is `/cmd <token>` with
+/// the cursor at the very end. Completion in the middle of a token would
+/// replace a prefix and glue the value to the rest of the word; the end is
+/// where typing happens.
+fn argumentQuery(self: *Model) ?ArgQuery {
+    const text = self.ed.text();
+    const cursor = @min(self.ed.cursor, text.len);
+    if (cursor != text.len) return null;
+    if (text.len == 0 or text[0] != '/') return null;
+    if (std.mem.indexOfScalar(u8, text, '\n') != null) return null;
+    const sp = std.mem.indexOfScalar(u8, text, ' ') orelse return null;
+    const cmd = text[0..sp];
+    if (cmd.len < 2) return null;
+    var start = sp + 1;
+    var i = sp + 1;
+    while (i < cursor) : (i += 1) {
+        if (text[i] == ' ') start = i + 1;
+    }
+    var index: usize = 0;
+    var it = std.mem.tokenizeScalar(u8, text[sp + 1 .. start], ' ');
+    while (it.next()) |_| index += 1;
+    return .{ .cmd = cmd, .index = index, .start = start, .prefix = text[start..cursor] };
+}
+
+fn collectArgumentCandidates(self: *Model, cmd: []const u8, index: usize) void {
+    if (index == 0) {
+        for (arg_sources) |src| {
+            if (!std.mem.eql(u8, src.cmd, cmd)) continue;
+            for (src.values) |v| {
+                self.ac.arg_values.append(self.allocator, v) catch return;
+                self.ac.arg_descs.append(self.allocator, "") catch return;
+            }
+            return;
+        }
+        return;
+    }
+    // Second argument: the keybind command takes a key and then a command.
+    if (index == 1 and std.mem.eql(u8, cmd, "/keybinds")) {
+        var i: usize = 0;
+        while (agent.commandAt(i)) |c| : (i += 1) {
+            self.ac.arg_values.append(self.allocator, c.key) catch return;
+            self.ac.arg_descs.append(self.allocator, c.desc) catch return;
+        }
+    }
+}
+
+/// Keeps the candidates matching `prefix`; returns how many survived. The
+/// tables are small, so the filter is in place with a write index.
+fn filterArgumentMatches(self: *Model, prefix: []const u8, substring: bool) bool {
+    var w: usize = 0;
+    var i: usize = 0;
+    while (i < self.ac.arg_values.items.len) : (i += 1) {
+        const v = self.ac.arg_values.items[i];
+        const hit = if (substring) containsIgnoreCase(v, prefix) else startsWithIgnoreCase(v, prefix);
+        if (!hit) continue;
+        self.ac.arg_values.items[w] = v;
+        self.ac.arg_descs.items[w] = self.ac.arg_descs.items[i];
+        w += 1;
+    }
+    self.ac.arg_values.shrinkRetainingCapacity(w);
+    self.ac.arg_descs.shrinkRetainingCapacity(w);
+    return w > 0;
+}
+
+fn refreshArgumentMatches(self: *Model, q: ArgQuery) void {
+    self.ac.arg_values.clearRetainingCapacity();
+    self.ac.arg_descs.clearRetainingCapacity();
+    collectArgumentCandidates(self, q.cmd, q.index);
+    if (filterArgumentMatches(self, q.prefix, false)) return;
+    // No value STARTS with the prefix: fall back to a substring, the same
+    // ladder the command popup uses.
+    self.ac.arg_values.clearRetainingCapacity();
+    self.ac.arg_descs.clearRetainingCapacity();
+    collectArgumentCandidates(self, q.cmd, q.index);
+    _ = filterArgumentMatches(self, q.prefix, true);
 }
 
 /// Esc on the popup: remember the text so the next keystroke does not
@@ -8978,6 +9418,10 @@ fn vimYankRange(self: *Model, start: usize, end: usize) void {
     const n = @min(end - start, self.vim_register.len);
     @memcpy(self.vim_register[0..n], text[start..end][0..n]);
     self.vim_register_len = n;
+    // A yank is a COPY: it goes to the system clipboard too (OSC 52), not
+    // only to the in-process register. `d`/`x` yank before deleting, so a
+    // deleted line is recoverable outside zode as well.
+    self.setCopyPending(text[start..end]);
 }
 
 fn vimDeleteRange(self: *Model, start: usize, end: usize, dot: u8, count: usize) void {
@@ -9494,6 +9938,11 @@ pub fn acPrefix(self: *const Model) ?[]const u8 {
             if (end <= self.ac.prefix_len) break :blk "";
             break :blk text[self.ac.prefix_len + 1 .. end];
         },
+        .argument => blk: {
+            const end = @min(self.ed.cursor, text.len);
+            if (end <= self.ac.prefix_len) break :blk "";
+            break :blk text[self.ac.prefix_len..end];
+        },
         .none => null,
     };
 }
@@ -9567,6 +10016,7 @@ pub fn matchCount(self: *Model) usize {
             return self.ac.cmd_keys.items.len;
         },
         .file => return self.ac.file_matches.items.len,
+        .argument => return self.ac.arg_values.items.len,
         .none => return 0,
     }
 }
@@ -9585,6 +10035,10 @@ pub fn matchLabel(self: *Model, n: usize) ?[]const u8 {
             if (n >= self.ac.file_matches.items.len) break :blk null;
             break :blk self.ac.file_matches.items[n];
         },
+        .argument => blk: {
+            if (n >= self.ac.arg_values.items.len) break :blk null;
+            break :blk self.ac.arg_values.items[n];
+        },
         .none => null,
     };
 }
@@ -9598,7 +10052,19 @@ pub fn matchLabel(self: *Model, n: usize) ?[]const u8 {
 /// This is the "nothing to complete" case: then Enter must submit, not rewrite
 /// the same thing with a trailing space.
 pub fn isExactMatch(self: *Model) bool {
-    if (!self.ac.active or self.ac.mode != .command) return false;
+    if (!self.ac.active) return false;
+    // ARGUMENT: the token typed is already one of the accepted values, so
+    // Enter should send it instead of rewriting it with a trailing space.
+    if (self.ac.mode == .argument) {
+        const text = self.ed.text();
+        const start = @min(self.ac.prefix_len, text.len);
+        const tok = std.mem.trim(u8, text[start..], " \t\r\n");
+        for (self.ac.arg_values.items) |v| {
+            if (std.mem.eql(u8, tok, v)) return true;
+        }
+        return false;
+    }
+    if (self.ac.mode != .command) return false;
     const typed = std.mem.trim(u8, self.ed.text(), " \t\r\n");
     if (typed.len == 0) return false;
     // Compared against ALL the commands, not just the highlighted one —
@@ -9639,6 +10105,10 @@ pub fn acceptAutocomplete(self: *Model) bool {
             // `mentions.scan`, and the file looked missing).
             break :blk std.fmt.allocPrint(self.allocator, "@{s} ", .{path}) catch return false;
         },
+        .argument => blk: {
+            const value = matchLabel(self, self.ac.sel) orelse return false;
+            break :blk std.fmt.allocPrint(self.allocator, "{s} ", .{value}) catch return false;
+        },
         .none => return false,
     };
     // Free the composed `@path` either way: `insert` copies into the editor.
@@ -9671,16 +10141,108 @@ fn inputTooLongRejected(self: *Model) void {
 /// One insert path for every bulk text that lands in the input: an OSC-52
 /// `.paste` event and an aggregated bracketed paste both come through here, so
 /// the modals keep their guard and the cap keeps its message.
+///
+/// A paste big enough to drown the composer is stored aside and only its pill
+/// goes into the editor (see `PasteBlock`); the full bytes are put back at
+/// submit time.
 pub fn insertIntoInput(self: *Model, data: []const u8) void {
     if (data.len == 0) return;
     if (self.pickerActive() or self.permActive()) return;
-    if (self.ed.insert(data)) |_| {
+    // A paste during a search belongs to the draft, not to the query: keep
+    // the previewed text and leave the search first.
+    if (self.ed.searchActive()) self.ed.searchAccept();
+    if (self.ed.draftSearchActive()) self.ed.draftSearchCancel();
+    var pill_buf: [48]u8 = undefined;
+    const shown: []const u8 = if (storePasteBlock(self, data)) |b|
+        pastePill(&pill_buf, b.id, b.lines)
+    else
+        data;
+    if (self.ed.insert(shown)) |_| {
         self.input_too_long = false;
         self.input_err = "";
     } else |err| {
         if (std.mem.eql(u8, @errorName(err), "InputTooLong")) inputTooLongRejected(self);
     }
     syncAutocomplete(self);
+}
+
+/// Stores a large paste and returns the pill that stands for it. `null` (the
+/// paste went inline) when it is small, short, or memory ran out.
+fn storePasteBlock(self: *Model, data: []const u8) ?struct { id: u32, lines: usize } {
+    if (data.len < paste_pill_min_bytes) return null;
+    var lines: usize = 1;
+    for (data) |c| {
+        if (c == '\n') lines += 1;
+    }
+    if (lines < paste_pill_min_lines) return null;
+    const copy = self.allocator.dupe(u8, data) catch return null;
+    const id = self.paste_next_id;
+    self.paste_blocks.append(self.allocator, .{ .id = id, .text = copy, .lines = lines }) catch {
+        self.allocator.free(copy);
+        return null;
+    };
+    self.paste_next_id +%= 1;
+    if (self.paste_next_id == 0) self.paste_next_id = 1;
+    return .{ .id = id, .lines = lines };
+}
+
+/// Frees the pill bodies. The draft they belonged to is gone (sent, cleared or
+/// discarded), so keeping them would only leak.
+pub fn clearPasteBlocks(self: *Model) void {
+    for (self.paste_blocks.items) |b| self.allocator.free(b.text);
+    self.paste_blocks.clearRetainingCapacity();
+}
+
+/// Has any pill body been stored?
+fn hasPasteBlocks(self: *const Model) bool {
+    return self.paste_blocks.items.len > 0;
+}
+
+/// Replaces every pill found in `text` with its body. Returns `null` when
+/// there is nothing to expand, so the caller keeps using the zero-copy slice.
+/// The caller owns (and frees with `alloc`) a non-null result.
+///
+/// The expanded length is checked against the editor cap: a pill makes a big
+/// paste cheap to EDIT, not unbounded to SEND.
+pub fn expandPastePills(self: *Model, alloc: std.mem.Allocator, text: []const u8) !?[]u8 {
+    if (!hasPasteBlocks(self)) return null;
+    // First pass: does any pill actually appear? A stale block list must not
+    // allocate a copy of every submitted prompt.
+    var any = false;
+    outer: for (self.paste_blocks.items) |b| {
+        var pb: [48]u8 = undefined;
+        const pill = pastePill(&pb, b.id, b.lines);
+        if (pill.len > 0 and std.mem.indexOf(u8, text, pill) != null) {
+            any = true;
+            break :outer;
+        }
+    }
+    if (!any) return null;
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var i: usize = 0;
+    while (i < text.len) {
+        var matched = false;
+        for (self.paste_blocks.items) |b| {
+            var pb: [48]u8 = undefined;
+            const pill = pastePill(&pb, b.id, b.lines);
+            if (pill.len == 0 or !std.mem.startsWith(u8, text[i..], pill)) continue;
+            if (out.items.len + b.text.len > ed.max_bytes) return error.InputTooLong;
+            try out.appendSlice(alloc, b.text);
+            i += pill.len;
+            matched = true;
+            break;
+        }
+        if (!matched) {
+            try out.append(alloc, text[i]);
+            i += 1;
+        }
+    }
+    // The pill check above bounds each block, but the text around it adds up:
+    // the final size is what the rest of the app assumes is capped.
+    if (out.items.len > ed.max_bytes) return error.InputTooLong;
+    return try out.toOwnedSlice(alloc);
 }
 
 /// Accumulates one key event that arrived between `paste_start` and
@@ -10012,9 +10574,22 @@ pub fn drawInput(
         }
     }
 
-    // Show the clipped prompt's hidden-row count on the workspace rule, not in
-    // the prompt text itself.
-    if (first > 0 and width > 16 and hint_row != top and !self.ac.active) {
+    // The workspace rule carries the transient state hints, not the prompt
+    // text: the reverse-search query first (it is modal), then how many rows
+    // of the prompt are scrolled away.
+    if (self.ed.searchActive() and hint_row != top and width > 24) {
+        var sb: [192]u8 = undefined;
+        const lab = std.mem.print(&sb, "(reverse-i-search) '{s}'", .{self.ed.searchQuery()}) catch "";
+        if (lab.len > 0 and lab.len + 2 < width) {
+            _ = p.putClipped(width - 2 - @as(u16, @intCast(lab.len)), hint_row, lab, @as(u16, @intCast(lab.len)), theme.key_hint);
+        }
+    } else if (self.ed.draftSearchActive() and hint_row != top and width > 24) {
+        var sb: [192]u8 = undefined;
+        const lab = std.mem.print(&sb, "(find) '{s}' \u{00b7} Enter next \u{00b7} Esc close", .{self.ed.draftSearchQuery()}) catch "";
+        if (lab.len > 0 and lab.len + 2 < width) {
+            _ = p.putClipped(width - 2 - @as(u16, @intCast(lab.len)), hint_row, lab, @as(u16, @intCast(lab.len)), theme.key_hint);
+        }
+    } else if (first > 0 and width > 16 and hint_row != top and !self.ac.active) {
         var ib: [32]u8 = undefined;
         const lab = std.mem.print(&ib, "\u{2191} {d} more", .{first}) catch "";
         if (lab.len > 0 and lab.len + 4 < width) {
@@ -10022,10 +10597,15 @@ pub fn drawInput(
         }
     }
 
-    if (self.ed.isEmpty() and tag_count == 0) {
-        // With a question open this box IS the answer field (the free-text path).
+    if (self.ed.isEmpty() and tag_count == 0 and !self.ed.searchActive() and !self.ed.draftSearchActive()) {
+        // The placeholder is the only hint of what Enter will do RIGHT NOW,
+        // and Enter does three different things: answers a question, queues
+        // behind a running turn, or sends. Saying "Ask anything" while a turn
+        // runs hides that the message is queued, not sent.
         const ph: []const u8 = if (self.askActive())
             "Type your answer\u{2026}  Enter to send \u{00b7} Esc to choose"
+        else if (self.isBusy())
+            "Type to queue a message\u{2026}  Enter queues it \u{00b7} Esc interrupts"
         else
             "Ask anything\u{2026}  / commands \u{00b7} @ files \u{00b7} ! shell";
         // Placeholder on terminal background (no fill).
@@ -10145,9 +10725,17 @@ pub fn drawAutocomplete(
         } else {
             _ = p.putText(1, y, label, if (is_sel) theme.selected else theme.accent);
         }
-        if (self.ac.mode == .command and label.len + 4 < width) {
+        const desc: []const u8 = switch (self.ac.mode) {
+            .command => agentCommandDesc(label),
+            .argument => blk: {
+                const idx = first + i;
+                break :blk if (idx < self.ac.arg_descs.items.len) self.ac.arg_descs.items[idx] else "";
+            },
+            else => "",
+        };
+        if (desc.len > 0 and label.len + 4 < width) {
             var db: [96]u8 = undefined;
-            const d = std.mem.print(&db, "  {s}", .{agentCommandDesc(label)}) catch continue;
+            const d = std.mem.print(&db, "  {s}", .{desc}) catch continue;
             _ = p.putText(3 + @as(u16, @intCast(label.len)), y, d, theme.dim);
         }
     }
@@ -11691,6 +12279,55 @@ pub fn drawListening(p: *Painter, width: u16, height: u16, self: *const Model) v
     const foot = height - 1;
     p.fillRange(0, width, foot, " ", .{ .bg = theme.brand_faint.fg });
     _ = p.putClipped(1, foot, "No polling needed: each completion is injected when it happens.", width -| 2, theme.key_hint);
+}
+
+/// Full-surface queue editor. Rows come from the owned snapshot, never from
+/// the live queue: the draw must not take the queue lock.
+pub fn drawQueueView(p: *Painter, width: u16, height: u16, self: *const Model) void {
+    if (!self.queue_view_active) return;
+    var r: u16 = 0;
+    while (r < height) : (r += 1) p.fillRange(0, width, r, " ", theme.code_bg);
+    if (width < 30 or height < 8) {
+        if (width > 0 and height > 0) _ = p.putClipped(0, 0, "queue needs 30x8", width, theme.hint);
+        return;
+    }
+
+    const n = self.queue_view_items.items.len;
+    p.fillRange(0, width, 0, " ", .{ .bg = theme.brand_faint.fg });
+    _ = p.putText(1, 0, "QUEUE", theme.brand_hi);
+    var head: [64]u8 = undefined;
+    const title = std.mem.print(&head, "{d} prompt{s} waiting", .{ n, if (n == 1) "" else "s" }) catch "";
+    _ = p.putClipped(width -| (@as(u16, @intCast(title.len)) + 1), 0, title, width, theme.ink2);
+    _ = p.putClipped(1, 1, "\u{2191}\u{2193}/jk select \u{00b7} Enter edit \u{00b7} d drop \u{00b7} J/K reorder \u{00b7} q/Esc close", width -| 2, theme.key_hint);
+
+    const rows: usize = height - 3;
+    const first: usize = if (rows == 0) 0 else if (self.queue_view_sel >= rows) self.queue_view_sel - rows + 1 else 0;
+    var i: usize = 0;
+    while (i < rows and first + i < n) : (i += 1) {
+        const idx = first + i;
+        const it = self.queue_view_items.items[idx];
+        const y = 2 + @as(u16, @intCast(i));
+        const sel = idx == self.queue_view_sel;
+        if (sel) p.fillRange(1, width -| 1, y, " ", .{ .bg = theme.brand_faint.fg });
+        _ = p.putClipped(2, y, if (sel) "\u{25b8}" else " ", 1, theme.brand);
+        var nb: [16]u8 = undefined;
+        const num = std.mem.print(&nb, "{d}", .{idx + 1}) catch "";
+        _ = p.putClipped(4, y, num, 4, theme.hint);
+        const mode: []const u8 = switch (it.mode) {
+            .normal => "turn",
+            .pipeline => "pipe",
+            .review => "review",
+        };
+        _ = p.putClipped(8, y, mode, 7, theme.dim);
+        // One line per row: the first one. The full text is what Enter edits.
+        const end = std.mem.indexOfScalar(u8, it.text, '\n') orelse it.text.len;
+        const x = p.putClipped(16, y, it.text[0..end], width -| 18, if (sel) theme.selected else theme.ink);
+        if (end < it.text.len and x + 1 < width) _ = p.putText(x, y, "\u{2026}", theme.hint);
+    }
+
+    const foot = height - 1;
+    p.fillRange(0, width, foot, " ", .{ .bg = theme.brand_faint.fg });
+    _ = p.putClipped(1, foot, "The queue runs oldest first \u{00b7} an edited prompt keeps its turn's mode and scoped rules.", width -| 2, theme.key_hint);
 }
 
 pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) void {

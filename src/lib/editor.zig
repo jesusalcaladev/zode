@@ -45,6 +45,16 @@ pub const Editor = struct {
     hist_idx: isize = -1,
     /// Draft of what was there before browsing the history.
     draft: std.ArrayList(u8) = .empty,
+    /// Inline reverse search (Ctrl+/): the query, the text to restore on
+    /// cancel, and the history entry being previewed (-1 = none).
+    hist_search: bool = false,
+    hist_query: std.ArrayList(u8) = .empty,
+    hist_search_saved: std.ArrayList(u8) = .empty,
+    hist_search_idx: isize = -1,
+    /// In-draft search (Ctrl+F while writing): the query; Enter moves to the
+    /// next match, Shift+Enter to the previous one, Esc closes.
+    draft_search: bool = false,
+    draft_query: std.ArrayList(u8) = .empty,
     /// Number of logical lines in the current text.
     visual_lines: usize = 1,
     undo_stack: std.ArrayList(UndoEntry) = .empty,
@@ -59,6 +69,9 @@ pub const Editor = struct {
         for (self.history.items) |h| self.gpa.free(h);
         self.history.deinit(self.gpa);
         self.draft.deinit(self.gpa);
+        self.hist_query.deinit(self.gpa);
+        self.hist_search_saved.deinit(self.gpa);
+        self.draft_query.deinit(self.gpa);
         self.clearUndoStacks();
         self.undo_stack.deinit(self.gpa);
         self.redo_stack.deinit(self.gpa);
@@ -255,6 +268,12 @@ pub const Editor = struct {
         self.hist_idx = -1;
         self.draft.clearRetainingCapacity();
         self.visual_lines = 1;
+        self.hist_search = false;
+        self.hist_query.clearRetainingCapacity();
+        self.hist_search_saved.clearRetainingCapacity();
+        self.hist_search_idx = -1;
+        self.draft_search = false;
+        self.draft_query.clearRetainingCapacity();
     }
 
     // ── movement ─────────────────────────────────────────────
@@ -263,10 +282,7 @@ pub const Editor = struct {
     /// byte just before it is the LAST byte of the previous grapheme: walk
     /// backwards skipping continuation bytes until the leader.
     fn prevGraphemeStart(self: *const Editor, from: usize) usize {
-        if (from == 0) return 0;
-        var i = from - 1;
-        while (i > 0 and isContinuation(self.buf.items[i])) i -= 1;
-        return i;
+        return prevGraphemeStartIn(self.buf.items, from);
     }
 
     /// End of the grapheme that starts at `from` (UTF-8 leader).
@@ -478,7 +494,15 @@ pub const Editor = struct {
 
     /// Saves the current prompt and clears the buffer (called on send).
     pub fn commit(self: *Editor) void {
-        const t = std.mem.trim(u8, self.buf.items, " \t\r\n");
+        self.commitAs(self.buf.items);
+    }
+
+    /// Saves `sent` to history and clears the buffer. The composer uses it when
+    /// what was SENT is not what the buffer shows: a large paste lives outside
+    /// the buffer as a pill, and history must keep the expanded text, because a
+    /// placeholder restored later has no body behind it.
+    pub fn commitAs(self: *Editor, sent: []const u8) void {
+        const t = std.mem.trim(u8, sent, " \t\r\n");
         if (t.len > 0) {
             const copy = self.gpa.dupe(u8, t) catch {
                 self.clear();
@@ -535,6 +559,149 @@ pub const Editor = struct {
         self.buf.appendSlice(self.gpa, s) catch {};
         self.cursor = self.buf.items.len;
         self.recountLines();
+    }
+
+    // ── inline reverse search (Ctrl+/) ──────────────────────
+    //
+    // Fish-style: the query is typed separately from the text, the newest
+    // matching prompt is PREVIEWED in the buffer, and Esc puts the draft back.
+    // The full picker still exists (`/history`); this is the fast path that
+    // does not take over the screen.
+
+    pub fn searchActive(self: *const Editor) bool {
+        return self.hist_search;
+    }
+
+    pub fn searchQuery(self: *const Editor) []const u8 {
+        return self.hist_query.items;
+    }
+
+    /// Enters the search, saving the current draft. False when there is no
+    /// history to search.
+    pub fn searchStart(self: *Editor) bool {
+        if (self.history.items.len == 0) return false;
+        self.hist_search = true;
+        self.hist_query.clearRetainingCapacity();
+        self.hist_search_saved.clearRetainingCapacity();
+        self.hist_search_saved.appendSlice(self.gpa, self.buf.items) catch {};
+        self.hist_search_idx = -1;
+        self.searchFindFrom(-1);
+        return true;
+    }
+
+    /// Newest entry (at or before `from`) whose text contains the query.
+    fn searchFindFrom(self: *Editor, from: isize) void {
+        if (self.history.items.len == 0) return;
+        var i: isize = if (from < 0) @as(isize, @intCast(self.history.items.len)) - 1 else from;
+        while (i >= 0) : (i -= 1) {
+            if (containsIgnoreCase(self.history.items[@intCast(i)], self.hist_query.items)) {
+                self.hist_search_idx = i;
+                self.setText(self.history.items[@intCast(i)]);
+                return;
+            }
+        }
+    }
+
+    /// Appends to the query and restarts from the newest match.
+    pub fn searchPush(self: *Editor, s: []const u8) void {
+        if (!self.hist_search or s.len == 0) return;
+        // A query longer than any prompt can match nothing; cap it so a paste
+        // while searching cannot grow it without bound.
+        if (self.hist_query.items.len + s.len > 256) return;
+        self.hist_query.appendSlice(self.gpa, s) catch return;
+        self.searchFindFrom(-1);
+    }
+
+    pub fn searchBackspace(self: *Editor) void {
+        if (!self.hist_search or self.hist_query.items.len == 0) return;
+        const start = prevGraphemeStartIn(self.hist_query.items, self.hist_query.items.len);
+        self.hist_query.shrinkRetainingCapacity(start);
+        self.searchFindFrom(-1);
+    }
+
+    /// Moves to the next OLDER match.
+    pub fn searchCycle(self: *Editor) void {
+        if (!self.hist_search or self.hist_search_idx <= 0) return;
+        self.searchFindFrom(self.hist_search_idx - 1);
+    }
+
+    /// Keeps the previewed text and leaves the search.
+    pub fn searchAccept(self: *Editor) void {
+        if (!self.hist_search) return;
+        self.hist_search = false;
+        self.hist_query.clearRetainingCapacity();
+        self.hist_search_saved.clearRetainingCapacity();
+        self.hist_search_idx = -1;
+        self.hist_idx = -1;
+    }
+
+    /// Puts the draft back and leaves the search.
+    pub fn searchCancel(self: *Editor) void {
+        if (!self.hist_search) return;
+        const saved = self.hist_search_saved.items;
+        self.setText(saved);
+        self.hist_search = false;
+        self.hist_query.clearRetainingCapacity();
+        self.hist_search_saved.clearRetainingCapacity();
+        self.hist_search_idx = -1;
+        self.hist_idx = -1;
+    }
+
+    // ── in-draft search (Ctrl+F while writing) ──────────────
+    //
+    // Different from the history search: the text does not change, the CARET
+    // moves to the match. No highlight is claimed, because the caret on the
+    // match is the honest indicator and a half-painted wrapped match would not
+    // be.
+
+    pub fn draftSearchActive(self: *const Editor) bool {
+        return self.draft_search;
+    }
+
+    pub fn draftSearchQuery(self: *const Editor) []const u8 {
+        return self.draft_query.items;
+    }
+
+    pub fn draftSearchStart(self: *Editor) void {
+        self.draft_search = true;
+        self.draft_query.clearRetainingCapacity();
+    }
+
+    pub fn draftSearchCancel(self: *Editor) void {
+        self.draft_search = false;
+        self.draft_query.clearRetainingCapacity();
+    }
+
+    pub fn draftSearchPush(self: *Editor, s: []const u8) void {
+        if (!self.draft_search or s.len == 0) return;
+        if (self.draft_query.items.len + s.len > 128) return;
+        self.draft_query.appendSlice(self.gpa, s) catch return;
+        self.draftJump(0, true);
+    }
+
+    pub fn draftSearchBackspace(self: *Editor) void {
+        if (!self.draft_search or self.draft_query.items.len == 0) return;
+        self.draft_query.shrinkRetainingCapacity(prevGraphemeStartIn(self.draft_query.items, self.draft_query.items.len));
+        self.draftJump(0, true);
+    }
+
+    pub fn draftSearchNext(self: *Editor) void {
+        self.draftJump(self.cursor + 1, true);
+    }
+
+    pub fn draftSearchPrev(self: *Editor) void {
+        self.draftJump(self.cursor, false);
+    }
+
+    fn draftJump(self: *Editor, from: usize, forward: bool) void {
+        const q = self.draft_query.items;
+        if (q.len == 0 or q.len > self.buf.items.len) return;
+        const buf = self.buf.items;
+        const hit = if (forward)
+            findIgnoreCase(buf, q, from, buf.len) orelse findIgnoreCase(buf, q, 0, from)
+        else
+            findIgnoreCaseBack(buf, q, 0, from) orelse findIgnoreCaseBack(buf, q, from, buf.len);
+        if (hit) |pos| self.cursor = pos;
     }
 
     // ── layout ───────────────────────────────────────────────
@@ -760,6 +927,51 @@ pub const RowIter = struct {
 
 fn isSpace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r';
+}
+
+/// Start of the grapheme ending at `from` (UTF-8, no combining-mark tables:
+/// the same walk the cursor uses).
+fn prevGraphemeStartIn(s: []const u8, from: usize) usize {
+    if (from == 0) return 0;
+    var i = @min(from, s.len) - 1;
+    while (i > 0 and isContinuation(s[i])) i -= 1;
+    return i;
+}
+
+/// First index in [lo, hi) where `needle` starts (case-insensitive).
+fn findIgnoreCase(text: []const u8, needle: []const u8, lo: usize, hi: usize) ?usize {
+    if (needle.len == 0 or needle.len > text.len) return null;
+    const max_start = text.len - needle.len;
+    var i = lo;
+    const end = @min(hi, max_start + 1);
+    while (i < end) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(text[i .. i + needle.len], needle)) return i;
+    }
+    return null;
+}
+
+/// Last index in [lo, hi) where `needle` starts (case-insensitive).
+fn findIgnoreCaseBack(text: []const u8, needle: []const u8, lo: usize, hi: usize) ?usize {
+    if (needle.len == 0 or needle.len > text.len) return null;
+    const max_start = text.len - needle.len;
+    var i = @min(hi, max_start + 1);
+    while (i > lo) {
+        i -= 1;
+        if (std.ascii.eqlIgnoreCase(text[i .. i + needle.len], needle)) return i;
+    }
+    return null;
+}
+
+/// Case-insensitive substring, ASCII-wise (std.ascii.indexOfIgnoreCase is
+/// gone in 0.17). Multibyte bytes compare as themselves.
+fn containsIgnoreCase(hay: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > hay.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= hay.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(hay[i .. i + needle.len], needle)) return true;
+    }
+    return false;
 }
 
 /// Is it a UTF-8 continuation byte (10xxxxxx)?
@@ -1301,4 +1513,113 @@ test "undo/redo: the bounded ring evicts the oldest snapshot without leaking" {
     try std.testing.expectEqual(@as(usize, max_undo), n);
     // The 5 oldest snapshots were evicted, so those 5 inserts are permanent.
     try std.testing.expectEqual(@as(usize, 5 * 3), e.text().len);
+}
+
+test "commitAs stores the sent text, not the pill in the buffer" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("[Pasted #1 · 40 lines]");
+    e.commitAs("real body\nline two");
+    try std.testing.expect(e.isEmpty());
+    try std.testing.expectEqual(@as(usize, 1), e.history.items.len);
+    try std.testing.expectEqualStrings("real body\nline two", e.history.items[0]);
+}
+
+test "history search: filters, cycles older, and Esc restores the draft" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("fix the parser");
+    e.commit();
+    try e.insert("fix the tests");
+    e.commit();
+    try e.insert("write docs");
+    e.commit();
+
+    try e.insert("my draft");
+    try std.testing.expect(e.searchStart());
+    // Empty query matches the newest entry.
+    try std.testing.expectEqualStrings("write docs", e.text());
+    e.searchPush("fix");
+    try std.testing.expectEqualStrings("fix the tests", e.text());
+    e.searchCycle();
+    try std.testing.expectEqualStrings("fix the parser", e.text());
+    e.searchCycle(); // nothing older: stays
+    try std.testing.expectEqualStrings("fix the parser", e.text());
+
+    e.searchCancel();
+    try std.testing.expectEqualStrings("my draft", e.text());
+    try std.testing.expect(!e.searchActive());
+
+    // Accept keeps the preview and leaves the search.
+    try std.testing.expect(e.searchStart());
+    e.searchPush("docs");
+    e.searchAccept();
+    try std.testing.expectEqualStrings("write docs", e.text());
+    try std.testing.expect(!e.searchActive());
+}
+
+test "history search: backspace pops a whole grapheme of the query" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("café");
+    e.commit();
+    try std.testing.expect(e.searchStart());
+    e.searchPush("caf\u{00e9}");
+    try std.testing.expectEqualStrings("café", e.text());
+    e.searchBackspace(); // removes é (2 bytes), never one of them
+    try std.testing.expectEqualStrings("caf", e.searchQuery());
+    e.searchBackspace();
+    e.searchBackspace();
+    e.searchBackspace();
+    try std.testing.expectEqual(@as(usize, 0), e.searchQuery().len);
+}
+
+test "draft search: next/prev wrap and the caret lands on the match" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("one two one TWO");
+    e.draftSearchStart();
+    e.draftSearchPush("two");
+    try std.testing.expectEqual(@as(usize, 4), e.cursor);
+    e.draftSearchNext();
+    try std.testing.expectEqual(@as(usize, 12), e.cursor);
+    e.draftSearchNext(); // wraps to the first
+    try std.testing.expectEqual(@as(usize, 4), e.cursor);
+    e.draftSearchPrev(); // wraps backwards to the last
+    try std.testing.expectEqual(@as(usize, 12), e.cursor);
+    e.draftSearchBackspace();
+    try std.testing.expectEqualStrings("tw", e.draftSearchQuery());
+    e.draftSearchCancel();
+    try std.testing.expect(!e.draftSearchActive());
+}
+
+test "fuzz: random edits keep the text valid UTF-8 and the cursor on a boundary" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const rnd = prng.random();
+    const pool = [_][]const u8{ "a", "ñ", "é", "中", "🙂", "e\u{301}", "\n", " ", "→" };
+    var step: usize = 0;
+    while (step < 500) : (step += 1) {
+        switch (rnd.uintLessThan(u8, 8)) {
+            0, 1, 2 => e.insert(pool[rnd.uintLessThan(usize, pool.len)]) catch {},
+            3 => e.deleteBefore(),
+            4 => e.deleteAfter(),
+            5 => e.moveLeft(),
+            6 => if (rnd.boolean()) e.moveRight() else e.moveWordLeft(),
+            7 => if (rnd.boolean()) {
+                _ = e.undo();
+            } else {
+                _ = e.redo();
+            },
+            else => {},
+        }
+        // Invariants: the buffer is always UTF-8 and the caret never sits
+        // inside a multibyte sequence (that is the byte-splitting bug class).
+        try std.testing.expect(std.unicode.utf8ValidateSlice(e.text()));
+        try std.testing.expect(e.cursor <= e.text().len);
+        if (e.cursor > 0 and e.cursor < e.text().len) {
+            try std.testing.expect((e.text()[e.cursor] & 0xC0) != 0x80);
+        }
+    }
 }

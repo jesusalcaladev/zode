@@ -8665,7 +8665,7 @@ test "chrome: /config report opens a read-only picker instead of ten paragraphs"
     try std.testing.expectEqual(@as(usize, 0), m.pending.items.len);
 }
 
-test "input: Ctrl+/ opens a searchable history picker and loads the chosen prompt" {
+test "input: Ctrl+/ runs an inline reverse search and Esc restores the draft" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -8680,12 +8680,34 @@ test "input: Ctrl+/ opens a searchable history picker and loads the chosen promp
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
     var ctx = keyTestCtx(arena, &threaded);
-    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = '/', .mods = .{ .ctrl = true } } });
-    try std.testing.expect(m.pickerActive());
-    try std.testing.expectEqual(@as(usize, 2), m.picker_items.items.len);
+    try m.ed.insert("draft to keep");
 
-    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.enter } });
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = '/', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(m.ed.searchActive());
+    for ("first") |c| {
+        const one = [_]u8{c};
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = c, .text = &one } });
+    }
     try std.testing.expectEqualStrings("first remembered prompt", m.ed.text());
+
+    // Esc cancels: the draft comes back, not the match.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.escape } });
+    try std.testing.expect(!m.ed.searchActive());
+    try std.testing.expectEqualStrings("draft to keep", m.ed.text());
+}
+
+test "input: /history still opens the full picker" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+
+    try m.ed.insert("only prompt");
+    m.ed.commit();
+    m.openHistoryPicker();
+    try std.testing.expect(m.pickerActive());
+    try std.testing.expectEqual(@as(usize, 1), m.picker_items.items.len);
 }
 
 test "tool summary: the failure marker comes from the structured verdict" {
@@ -8987,4 +9009,196 @@ test "autocomplete: Esc keeps the popup closed until the token changes" {
     try m.ed.insert("/co");
     syncAutocomplete(&m);
     try std.testing.expect(m.ac.active);
+}
+
+test "paste: a large paste collapses to a pill and expands back to the bytes" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    // 40 lines of 100 bytes: both pill limits are crossed.
+    var big: [4096]u8 = undefined;
+    for (&big, 0..) |*c, i| c.* = if (i % 100 == 99) '\n' else 'a';
+
+    tui.insertIntoInput(&m, &big);
+    try std.testing.expect(std.mem.startsWith(u8, m.ed.text(), "[Pasted #1"));
+    // The editor holds the pill, not the paste.
+    try std.testing.expect(m.ed.text().len < 64);
+
+    const out = (try tui.expandPastePills(&m, std.testing.allocator, m.ed.text())).?;
+    defer std.testing.allocator.free(out);
+    try std.testing.expectEqualSlices(u8, &big, out);
+}
+
+test "paste: a small paste goes in verbatim and a pill is one undo step" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    tui.insertIntoInput(&m, "hello\nworld");
+    try std.testing.expectEqualStrings("hello\nworld", m.ed.text());
+
+    var big: [3000]u8 = undefined;
+    for (&big, 0..) |*c, i| c.* = if (i % 60 == 59) '\n' else 'b';
+    tui.insertIntoInput(&m, &big);
+    try std.testing.expect(std.mem.indexOf(u8, m.ed.text(), "[Pasted #1") != null);
+
+    // One undo removes the whole pill, leaving the earlier text intact.
+    try std.testing.expect(m.ed.undo());
+    try std.testing.expectEqualStrings("hello\nworld", m.ed.text());
+}
+
+test "paste: expansion is capped by the editor's byte limit" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    // A block that already fills the cap: any text around the pill overflows.
+    const body = try std.testing.allocator.alloc(u8, ed.max_bytes);
+    defer std.testing.allocator.free(body);
+    for (body, 0..) |*c, i| c.* = if (i % 1000 == 999) '\n' else 'z';
+    tui.insertIntoInput(&m, body);
+    m.ed.insert("x") catch {};
+
+    try std.testing.expectError(error.InputTooLong, tui.expandPastePills(&m, std.testing.allocator, m.ed.text()));
+}
+
+test "autocomplete: /mode completes its argument values" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("/mode ");
+    syncAutocomplete(&m);
+    try std.testing.expectEqual(Autocomplete.Mode.argument, m.ac.mode);
+    try std.testing.expectEqual(@as(usize, 4), matchCount(&m));
+
+    // A prefix narrows the list and Tab/accept writes the value plus a space.
+    try m.ed.insert("pl");
+    syncAutocomplete(&m);
+    try std.testing.expectEqualStrings("plan", matchLabel(&m, m.ac.sel).?);
+    try std.testing.expect(acceptAutocomplete(&m));
+    try std.testing.expectEqualStrings("/mode plan ", m.ed.text());
+}
+
+test "autocomplete: an exact argument is sent, a partial one is completed" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    // Partial: the popup is open and Enter completes.
+    try m.ed.insert("/output verb");
+    syncAutocomplete(&m);
+    try std.testing.expectEqual(Autocomplete.Mode.argument, m.ac.mode);
+    try std.testing.expect(!isExactMatch(&m));
+
+    // Exact: Enter must submit, not rewrite with a trailing space.
+    m.ed.clear();
+    try m.ed.insert("/output verbose");
+    syncAutocomplete(&m);
+    try std.testing.expect(isExactMatch(&m));
+}
+
+test "autocomplete: /keybinds set completes command names from the real table" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("/keybinds set /he");
+    syncAutocomplete(&m);
+    try std.testing.expectEqual(Autocomplete.Mode.argument, m.ac.mode);
+    try std.testing.expectEqualStrings("/help", matchLabel(&m, 0).?);
+
+    // A token the command does not accept matches nothing, so no popup opens.
+    m.ed.clear();
+    try m.ed.insert("/mode nope");
+    syncAutocomplete(&m);
+    try std.testing.expect(!m.ac.active);
+}
+
+test "input: the placeholder says a message will be queued while a turn runs" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    const idle = try drawTest(&m, arena_state.allocator(), 60, 14);
+    try std.testing.expect(findRow(idle, "Ask anything") != null);
+
+    m.busy = true;
+    var busy_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer busy_arena.deinit();
+    const busy = try drawTest(&m, busy_arena.allocator(), 60, 14);
+    try std.testing.expect(findRow(busy, "Type to queue a message") != null);
+}
+
+test "queue editor: lists, reorders, drops and pulls a prompt for editing" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "first prompt") });
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "second prompt"), .mode = .pipeline });
+    try std.testing.expectEqual(@as(usize, 2), m.queuedCount());
+
+    // Ctrl+Q opens the panel through the real key path.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'q', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(m.queue_view_active);
+
+    const s = try drawTest(&m, arena, 60, 16);
+    try std.testing.expect(findRow(s, "QUEUE") != null);
+    try std.testing.expect(findRow(s, "2 prompts waiting") != null);
+    try std.testing.expect(findRow(s, "second prompt") != null);
+
+    // J moves the selected row down WITH its item.
+    try std.testing.expect(m.queueViewHandleKey(.{ .codepoint = 'J', .text = "J" }));
+    try std.testing.expectEqualStrings("second prompt", m.queue_view_items.items[0].text);
+    try std.testing.expectEqualStrings("first prompt", m.queue_view_items.items[1].text);
+
+    // d drops the selected row (now the first prompt at index 1).
+    try std.testing.expect(m.queueViewHandleKey(.{ .codepoint = 'd', .text = "d" }));
+    try std.testing.expectEqual(@as(usize, 1), m.queuedCount());
+    try std.testing.expectEqualStrings("second prompt", m.queue_view_items.items[0].text);
+
+    // Enter pulls it into the composer and KEEPS its turn context.
+    try std.testing.expect(m.queueViewHandleKey(.{ .codepoint = vaxis.Key.enter }));
+    try std.testing.expect(!m.queue_view_active);
+    try std.testing.expectEqual(@as(usize, 0), m.queuedCount());
+    try std.testing.expectEqualStrings("second prompt", m.ed.text());
+    try std.testing.expectEqual(agent.ChatJob.Mode.pipeline, m.queue_edit_ctx.?.mode);
+}
+
+test "input: Ctrl+F searches the draft while there is text, the transcript when empty" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    try m.ed.insert("alpha beta alpha");
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'f', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(m.ed.draftSearchActive());
+
+    for ("alpha") |c| {
+        const one = [_]u8{c};
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = c, .text = &one } });
+    }
+    try std.testing.expectEqual(@as(usize, 0), m.ed.cursor);
+
+    // Enter walks to the next match; it never submits while the find is open.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.enter } });
+    try std.testing.expectEqual(@as(usize, 11), m.ed.cursor);
+
+    // Esc closes the find and keeps the text.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.escape } });
+    try std.testing.expect(!m.ed.draftSearchActive());
+    try std.testing.expectEqualStrings("alpha beta alpha", m.ed.text());
+
+    // With an empty box the same key is the transcript search.
+    m.ed.clear();
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'f', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(m.transcriptSearchActive());
+    m.closeTranscriptSearch();
 }

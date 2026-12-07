@@ -2882,6 +2882,7 @@ pub const shortcuts = [_]struct { key: []const u8, desc: []const u8 }{
     .{ .key = "ctrl+y", .desc = "cycle output: compact → clean → verbose" },
     .{ .key = "ctrl+b", .desc = "file-intelligence board (cards of the files the agent touched)" },
     .{ .key = "ctrl+k", .desc = "listening panel (tasks the agent is waiting for)" },
+    .{ .key = "ctrl+q", .desc = "queue editor (edit, drop, reorder the prompts waiting behind this turn)" },
     .{ .key = "ctrl+d", .desc = "delete the current input line (Ctrl+Shift+D duplicates it)" },
     .{ .key = "alt+↑ / alt+↓", .desc = "move the current input line up / down" },
     .{ .key = "dd / yy / p", .desc = "vim normal mode: delete / yank / paste a line" },

@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · listening · watch · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -91,6 +91,8 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "compact", .fill = sceneCompact },
         .{ .name = "listening", .fill = sceneListening },
         .{ .name = "watch", .fill = sceneListeningView },
+        .{ .name = "queue", .fill = sceneQueue },
+        .{ .name = "pill", .fill = scenePill },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -421,6 +423,30 @@ fn sceneListeningView(m: *tui.Model) void {
     m.listening.add(m.allocator, .subagent, 3, "reviewer", 0) catch {};
     m.listening.add(m.allocator, .background, 8, "npm install", 0) catch {};
     commands.cmdListening(m, "view");
+}
+
+/// The queue editor: prompts waiting behind the running turn, editable,
+/// droppable and reorderable before they run.
+fn sceneQueue(m: *tui.Model) void {
+    m.pushKind(.user, "refactor the parser and run the suite");
+    m.busy = true;
+    _ = m.enqueueTurn(.{ .text = m.allocator.dupe(u8, "fix the two failing tests in editor.zig") catch return });
+    _ = m.enqueueTurn(.{
+        .text = m.allocator.dupe(u8, "/pipeline review the diff for unchecked errors") catch return,
+        .mode = .pipeline,
+    });
+    _ = m.enqueueTurn(.{ .text = m.allocator.dupe(u8, "update AGENTS.md with the new Ctrl+Q shortcut") catch return });
+    _ = m.openQueueView();
+}
+
+/// A large paste collapsed into a pill: the composer stays readable while the
+/// bytes are kept for the submit.
+fn scenePill(m: *tui.Model) void {
+    m.pushKind(.user, "here is the failing log");
+    var log: [2600]u8 = undefined;
+    for (&log, 0..) |*c, i| c.* = if (i % 65 == 64) '\n' else 'x';
+    tui.insertIntoInput(m, &log);
+    m.ed.insert(" what broke?") catch {};
 }
 
 /// Errors must be the most visible thing in the transcript: a failed tool and

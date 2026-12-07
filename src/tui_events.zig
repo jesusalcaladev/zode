@@ -49,6 +49,16 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             // Ctrl+C: first clears the draft, the second press exits (so
             // half-typed text or a staged image is never lost in one go).
             if (key.matches('c', .{ .ctrl = true })) {
+                // A reverse search is cancelled, not cleared: Ctrl+C inside it
+                // means "forget the search", and the draft it was previewing
+                // over must survive.
+                if (self.ed.searchActive() or self.ed.draftSearchActive()) {
+                    self.ed.searchCancel();
+                    self.ed.draftSearchCancel();
+                    ctx.redraw = true;
+                    try self.armTick(ctx);
+                    return;
+                }
                 // A modal owns Ctrl+C too: closing it is the expected action.
                 // With empty input this branch used to QUIT the app from inside
                 // a picker or the palette, losing the work on screen.
@@ -59,8 +69,13 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     self.ed.clear();
                     tui.resetAutocomplete(self);
                     // The draft dies whole: an image staged for a discarded
-                    // message must not ride on the next one.
+                    // message must not ride on the next one, and neither must
+                    // the bodies of pills that are no longer in the text.
                     self.draft_images.clear(self.allocator);
+                    tui.clearPasteBlocks(self);
+                    // The edited queued turn is dropped with the draft; its
+                    // context must not leak onto the next message.
+                    self.queue_edit_ctx = null;
                     ctx.redraw = true;
                 } else {
                     ctx.quit = true;
@@ -99,6 +114,13 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             if (self.transcriptSearchActive()) {
                 if (self.searchBarHandleKey(key)) {
                     self.flushCopyPending(ctx);
+                    ctx.redraw = true;
+                    try self.armTick(ctx);
+                    return;
+                }
+            }
+            if (self.queue_view_active) {
+                if (self.queueViewHandleKey(key)) {
                     ctx.redraw = true;
                     try self.armTick(ctx);
                     return;
@@ -238,6 +260,16 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 try self.armTick(ctx);
                 return;
             }
+            // Ctrl+Q: the queue editor — what YOU have waiting, editable
+            // before it runs.
+            if (key.matches('q', .{ .ctrl = true })) {
+                if (!self.openQueueView()) {
+                    self.pushInfo("queue: nothing is waiting");
+                }
+                ctx.redraw = true;
+                try self.armTick(ctx);
+                return;
+            }
             // Ctrl+L: clear the view.
             if (key.matches('l', .{ .ctrl = true })) {
                 self.clearHistory();
@@ -303,18 +335,37 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 ctx.redraw = true;
                 return;
             }
-            // Ctrl+F: transcript search (33.13).
+            // Ctrl+F searches what has focus: the DRAFT while there is text in
+            // the composer (the caret jumps to each match), the transcript
+            // otherwise. The box being empty is the normal reading state, which
+            // is why the transcript keeps the plain Ctrl+F there.
             if (key.matches('f', .{ .ctrl = true })) {
-                if (self.transcriptSearchActive()) self.closeTranscriptSearch() else self.openTranscriptSearch();
+                if (self.ed.draftSearchActive()) {
+                    self.ed.draftSearchCancel();
+                } else if (!self.ed.isEmpty() and !self.transcriptSearchActive()) {
+                    self.ed.draftSearchStart();
+                } else if (self.transcriptSearchActive()) {
+                    self.closeTranscriptSearch();
+                } else {
+                    self.openTranscriptSearch();
+                }
                 ctx.redraw = true;
                 try self.armTick(ctx);
                 return;
             }
-            // Ctrl+/: search past prompts. Ctrl+R is already "expand last tool
-            // result", so history search uses the slash chord instead. The
-            // picker's own filter box does the incremental search.
+            // Ctrl+/: inline reverse search over past prompts (Ctrl+R is
+            // already "expand last tool result"). The full picker stays
+            // available through `/history`; this is the fast path that does
+            // not take over the screen: type to filter, Ctrl+/ again cycles to
+            // an older match, Enter keeps it, Esc restores the draft.
             if (key.matches('/', .{ .ctrl = true })) {
-                self.openHistoryPicker();
+                if (self.ed.searchActive()) {
+                    self.ed.searchCycle();
+                } else if (!self.ed.searchStart()) {
+                    self.pushFeedback("History: no prompts recorded yet");
+                } else {
+                    tui.resetAutocomplete(self);
+                }
                 ctx.redraw = true;
                 try self.armTick(ctx);
                 return;
@@ -498,6 +549,15 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             //    CPU. This is the single most misleading thing ESC did.
             // 3. otherwise -> abort the turn's stream.
             if (key.matches(vaxis.Key.escape, .{})) {
+                // An open reverse search owns Esc: it means "give me my draft
+                // back", not "cancel the turn" (there may be no turn at all).
+                if (self.ed.searchActive() or self.ed.draftSearchActive()) {
+                    self.ed.searchCancel();
+                    self.ed.draftSearchCancel();
+                    ctx.redraw = true;
+                    try self.armTick(ctx);
+                    return;
+                }
                 if (self.askActive()) {
                     self.declineAsk();
                     ctx.redraw = true;

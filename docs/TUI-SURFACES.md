@@ -8,6 +8,8 @@ visible instead of assumed.
 | Surface | Structured state | `drawTest` evidence | `ui-frame` scene | Status |
 | --- | --- | --- | --- | --- |
 | Composer / input | `Editor`, draft images, vim mode | `input:` family (wrap, cap, cursor, accent) | `welcome`, `turn`, `running` | done |
+| Paste pills | `paste_blocks`, expansion at submit | `paste:` family (pill, undo, cap) | `pill` | done |
+| Queue editor | `queue_view_items`, `queue_edit_ctx` | `queue editor:` test | `queue` | done |
 | Transcript | `paras`, `PLine`, scroll anchor | `history:`, `scroll:` family | `turn`, `long`, `scroll` | done |
 | Tool timeline | `ToolRun`, `ToolMemo`, result verdict | `render: tool blocks…`, `per-call collapse…`, `compact output…` | `tools`, `compact`, `batch`, `running` | done |
 | Tool errors | `ok` verdict → `error_msg` | `tool summary: the failure marker…`, `clean output still shows failed tools…` | `errors` | done |

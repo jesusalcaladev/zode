@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whole-line composer editing with Ctrl+D/Ctrl+Shift+D/Alt+arrows (tui) [`ab96a629`](https://github.com/jesusalcaladev/zode/commit/ab96a629)
 - whole-line editing in the review editor too (tui) [`2dc998a0`](https://github.com/jesusalcaladev/zode/commit/2dc998a0)
 - honest file board, permission navigation and regex editor search (tui) [`afd83be6`](https://github.com/jesusalcaladev/zode/commit/afd83be6)
+- level up the composer (tui) [`0d0bb3bf`](https://github.com/jesusalcaladev/zode/commit/0d0bb3bf)
 
 ### Bug Fixes
 
@@ -104,7 +105,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract provider and effort policy (chat) [`d6df15ee`](https://github.com/jesusalcaladev/zode/commit/d6df15ee)
 - extract error buffers and debug dump (chat) [`3a8364af`](https://github.com/jesusalcaladev/zode/commit/3a8364af)
 - extract JSON body writer helpers (chat) [`899de8f0`](https://github.com/jesusalcaladev/zode/commit/899de8f0)
-- extract active model state (agent) [`1521d0c1`](https://github.com/jesusalcaladev/zode/commit/1521d0c1)
+- extract active model state (agent) [`0c018f47`](https://github.com/jesusalcaladev/zode/commit/0c018f47)
 
 ### Performance
 
