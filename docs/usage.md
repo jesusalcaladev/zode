@@ -165,7 +165,9 @@ Project-level `zig build test` is the primary gate (the full test suite); `tools
 
 | Key | Action |
 |---|---|
-| `Ctrl+C` | Clear input; press again on empty input to quit (Esc interrupts the turn) |
+| `Ctrl+C` | With a selection: copy it (the draft stays). Otherwise: clear input; press again on empty input to quit (Esc interrupts the turn) |
+| `Shift+←/→/↑/↓`, `Shift+Home/End` | Extend the selection in the input (`Ctrl+←/→` moves by word) |
+| `Ctrl+X` | Cut the selection |
 | `Ctrl+D` | Scroll half a page down |
 | `Ctrl+A` | Connect a provider |
 | `Ctrl+V` | Attach a clipboard image |

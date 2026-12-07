@@ -65,6 +65,15 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 if (self.anyModalActive()) {
                     if (try self.closeTopModal(ctx)) return;
                 }
+                // A selection makes Ctrl+C a COPY, not a clear: that is what
+                // the key means in every editor, and the draft survives it.
+                if (self.ed.selectionRange()) |r| {
+                    self.setCopyPending(self.ed.text()[r.start..r.end]);
+                    self.ed.clearSelection();
+                    self.flushCopyPending(ctx);
+                    ctx.redraw = true;
+                    return;
+                }
                 if (self.hasDraft()) {
                     self.ed.clear();
                     tui.resetAutocomplete(self);
@@ -479,8 +488,11 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 }
             }
 
-            // Per-message targeting (33.12): Shift+↑/↓ targets previous/next message.
-            if (key.codepoint == vaxis.Key.up and key.mods.shift and !key.mods.ctrl and !key.mods.alt) {
+            // Per-message targeting (33.12): Shift+↑/↓ targets previous/next
+            // message. With text in the composer it belongs to the draft:
+            // it extends the selection there instead (the composer owns its
+            // arrows once it has something to move through).
+            if (!self.hasInput() and key.codepoint == vaxis.Key.up and key.mods.shift and !key.mods.ctrl and !key.mods.alt) {
                 if (self.targetPrevMessage()) {
                     self.pushInfo("Targeted message · Shift+↑/↓ move, y copy, Esc clear");
                 } else {
@@ -490,7 +502,7 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 try self.armTick(ctx);
                 return;
             }
-            if (key.codepoint == vaxis.Key.down and key.mods.shift and !key.mods.ctrl and !key.mods.alt) {
+            if (!self.hasInput() and key.codepoint == vaxis.Key.down and key.mods.shift and !key.mods.ctrl and !key.mods.alt) {
                 if (self.targetNextMessage()) {
                     self.pushInfo("Targeted message · Shift+↑/↓ move, y copy, Esc clear");
                 } else {

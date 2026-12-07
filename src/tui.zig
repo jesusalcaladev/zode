@@ -9303,18 +9303,51 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
         return true;
     }
 
-    // Movement
-    if (k.matches(vaxis.Key.left, .{})) {
-        if (ctrl or alt) self.ed.moveWordLeft() else self.ed.moveLeft();
+    // Cut the selection (Ctrl+X): the clipboard half of selection editing.
+    // Ctrl+C is handled globally (it COPIES a selection before it means
+    // "clear the draft"), so only the destructive half lives here.
+    if (ctrl and k.codepoint == 'x') {
+        if (self.ed.selectionRange()) |r| {
+            self.setCopyPending(self.ed.text()[r.start..r.end]);
+            self.ed.deleteRange(r.start, r.end) catch {};
+            syncAutocomplete(self);
+        }
         ctx.redraw = true;
         return true;
     }
-    if (k.matches(vaxis.Key.right, .{})) {
-        if (ctrl or alt) self.ed.moveWordRight() else self.ed.moveRight();
+
+    // Movement. Shift EXTENDS the selection (the anchor is where the caret
+    // was); Ctrl/Alt turn left/right into word moves.
+    //
+    // The old branches required `matches(left, .{})` exactly, i.e. NO
+    // modifiers, so the `if (ctrl or alt)` inside them was unreachable and
+    // Ctrl+← did nothing at all. Matching the codepoint and then the mods is
+    // the only order that works for a key that means several things.
+    const shift = k.mods.shift;
+    if (k.codepoint == vaxis.Key.left) {
+        if (ctrl or alt) {
+            if (shift) self.ed.moveWordLeftExtend() else self.ed.moveWordLeft();
+        } else {
+            if (shift) self.ed.moveLeftExtend() else self.ed.moveLeft();
+        }
         ctx.redraw = true;
         return true;
     }
-    if (k.matches(vaxis.Key.up, .{})) {
+    if (k.codepoint == vaxis.Key.right) {
+        if (ctrl or alt) {
+            if (shift) self.ed.moveWordRightExtend() else self.ed.moveWordRight();
+        } else {
+            if (shift) self.ed.moveRightExtend() else self.ed.moveRight();
+        }
+        ctx.redraw = true;
+        return true;
+    }
+    if (k.codepoint == vaxis.Key.up) {
+        if (shift) {
+            self.ed.moveUpExtend();
+            ctx.redraw = true;
+            return true;
+        }
         // A multiline draft owns its arrows: move between logical lines while
         // there is one above the caret, and browse prompt history only at the
         // top. Before this, a five-line draft could not be navigated without
@@ -9331,7 +9364,12 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
         }
         return true;
     }
-    if (k.matches(vaxis.Key.down, .{})) {
+    if (k.codepoint == vaxis.Key.down) {
+        if (shift) {
+            self.ed.moveDownExtend();
+            ctx.redraw = true;
+            return true;
+        }
         const before = self.ed.cursor;
         self.ed.moveDown();
         if (self.ed.cursor != before) {
@@ -9344,37 +9382,46 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
         }
         return true;
     }
-    if (k.matches(vaxis.Key.home, .{}) or k.matches('a', .{ .ctrl = true })) {
+    if (k.codepoint == vaxis.Key.home) {
+        if (ctrl) {
+            if (shift) self.ed.moveToStartExtend() else self.ed.moveToStart();
+        } else {
+            if (shift) self.ed.moveHomeExtend() else self.ed.moveHome();
+        }
+        ctx.redraw = true;
+        return true;
+    }
+    if (k.codepoint == vaxis.Key.end) {
+        if (ctrl) {
+            if (shift) self.ed.moveToEndExtend() else self.ed.moveToEnd();
+        } else {
+            if (shift) self.ed.moveEndExtend() else self.ed.moveEnd();
+        }
+        ctx.redraw = true;
+        return true;
+    }
+    if (k.matches('a', .{ .ctrl = true })) {
         self.ed.moveHome();
         ctx.redraw = true;
         return true;
     }
-    if (k.matches(vaxis.Key.end, .{}) or k.matches('e', .{ .ctrl = true })) {
+    if (k.matches('e', .{ .ctrl = true })) {
         self.ed.moveEnd();
-        ctx.redraw = true;
-        return true;
-    }
-    // Ctrl+Home/End: the whole buffer, not the logical line.
-    if (k.matches(vaxis.Key.home, .{ .ctrl = true })) {
-        self.ed.moveToStart();
-        ctx.redraw = true;
-        return true;
-    }
-    if (k.matches(vaxis.Key.end, .{ .ctrl = true })) {
-        self.ed.moveToEnd();
         ctx.redraw = true;
         return true;
     }
     // PgUp/PgDn inside a multiline draft (the global scroll branch leaves
     // them here). The composer window is bottom-anchored to the caret, so
     // paging the caret is paging the view.
-    if (k.matches(vaxis.Key.page_up, .{})) {
-        self.ed.movePageUp(@max(1, self.input_rows));
+    if (k.codepoint == vaxis.Key.page_up) {
+        const rows = @max(1, self.input_rows);
+        if (shift) self.ed.movePageUpExtend(rows) else self.ed.movePageUp(rows);
         ctx.redraw = true;
         return true;
     }
-    if (k.matches(vaxis.Key.page_down, .{})) {
-        self.ed.movePageDown(@max(1, self.input_rows));
+    if (k.codepoint == vaxis.Key.page_down) {
+        const rows = @max(1, self.input_rows);
+        if (shift) self.ed.movePageDownExtend(rows) else self.ed.movePageDown(rows);
         ctx.redraw = true;
         return true;
     }
@@ -10565,6 +10612,35 @@ fn hardLineCount(text: []const u8) usize {
     return n;
 }
 
+/// Paints one composer row with the selected range emphasized. `row_off` and
+/// the selection are in the same composed-text coordinates.
+fn paintComposerRowSel(
+    p: *Painter,
+    col: u16,
+    row: u16,
+    bytes: []const u8,
+    row_off: usize,
+    max_w: u16,
+    base: vaxis.Style,
+    sel_style: vaxis.Style,
+    sel_start: usize,
+    sel_end: usize,
+) void {
+    var rp = RowPaint{ .p = p, .row = row, .x = col, .left = max_w };
+    if (bytes.len == 0) return;
+    const from = @max(row_off, sel_start);
+    const to = @min(row_off + bytes.len, sel_end);
+    if (from >= to) {
+        rp.emit(bytes, base);
+        return;
+    }
+    const a = from - row_off;
+    const b = to - row_off;
+    rp.emit(bytes[0..a], base);
+    rp.emit(bytes[a..b], sel_style);
+    rp.emit(bytes[b..], base);
+}
+
 /// Paints one composer row, giving paste pills their own colour. The token is
 /// generated by the app, so a lexical match is exact enough: `[Pasted #…]`
 /// typed by hand gets the same paint, which is honest because it is the same
@@ -10882,6 +10958,9 @@ pub fn drawInput(
         self.ed.draftSearchQuery()
     else
         null;
+    // A selection wins over the pill and find paints: it is the range the next
+    // key will replace.
+    const sel_now = self.ed.selectionRange();
     {
         var rit = ed.RowIter.init(disp_all, ed_w, meas);
         var idx: usize = 0;
@@ -10897,7 +10976,9 @@ pub fn drawInput(
             if (piece.bytes.len == 0) continue;
             const row = top + @as(u16, @intCast(i));
             const text_style: vaxis.Style = .{ .fg = theme.input_text.fg };
-            if (find_q) |q| {
+            if (sel_now) |r| {
+                paintComposerRowSel(p, 3, row, piece.bytes, piece.offset, ed_w, text_style, theme.selected, r.start + self.input_text_start, r.end + self.input_text_start);
+            } else if (find_q) |q| {
                 paintComposerRowFind(p, 3, row, piece.bytes, piece.offset, ed_w, text_style, theme.search_match_current, disp_text, self.input_text_start, q);
             } else {
                 paintComposerRow(p, 3, row, piece.bytes, ed_w, text_style, theme.accent);

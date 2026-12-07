@@ -39,6 +39,10 @@ pub const Editor = struct {
     buf: std.ArrayList(u8) = .empty,
     /// Cursor offset in bytes inside `buf`.
     cursor: usize = 0,
+    /// Selection anchor: the selection is [min(anchor, cursor), max(...)).
+    /// null = no selection. An anchor equal to the cursor is an EMPTY
+    /// selection and reads as none (`selectionRange`).
+    sel_anchor: ?usize = null,
     /// Cursor of the current line when the text has multiple lines.
     history: std.ArrayList([]u8) = .empty,
     /// Index in `history` of the prompt being edited (-1 = none recovered).
@@ -133,6 +137,7 @@ pub const Editor = struct {
         self.buf.clearRetainingCapacity();
         self.buf.appendSlice(self.gpa, e.text) catch {};
         self.cursor = @min(e.cursor, self.buf.items.len);
+        self.sel_anchor = null;
         self.gpa.free(e.text);
         self.hist_idx = -1;
         self.draft.clearRetainingCapacity();
@@ -185,6 +190,11 @@ pub const Editor = struct {
     /// limit and repaints only the input zone.
     pub fn insert(self: *Editor, s: []const u8) !void {
         if (s.len == 0) return;
+        // Typing over a selection REPLACES it, in one undo step.
+        if (self.selectionRange()) |r| {
+            try self.replaceRange(r.start, r.end, s, r.start + s.len);
+            return;
+        }
         if (self.buf.items.len + s.len > max_bytes) return error.InputTooLong;
         self.recordUndo(s.len == 1, self.cursor + s.len);
         try self.buf.insertSlice(self.gpa, self.cursor, s);
@@ -222,6 +232,7 @@ pub const Editor = struct {
         self.recordUndo(false, start);
         try self.buf.replaceRange(self.gpa, start, end - start, &.{});
         self.cursor = start;
+        self.sel_anchor = null;
         self.hist_idx = -1;
         self.draft.clearRetainingCapacity();
         self.recountLines();
@@ -237,6 +248,7 @@ pub const Editor = struct {
         self.recordUndo(false, cursor_after);
         try self.buf.replaceRange(self.gpa, start, end - start, s);
         self.cursor = @min(cursor_after, self.buf.items.len);
+        self.sel_anchor = null;
         self.hist_idx = -1;
         self.draft.clearRetainingCapacity();
         self.recountLines();
@@ -260,11 +272,13 @@ pub const Editor = struct {
 
     pub fn setCursor(self: *Editor, pos: usize) void {
         self.cursor = @min(pos, self.buf.items.len);
+        self.sel_anchor = null;
     }
 
     pub fn clear(self: *Editor) void {
         self.buf.clearRetainingCapacity();
         self.cursor = 0;
+        self.sel_anchor = null;
         self.hist_idx = -1;
         self.draft.clearRetainingCapacity();
         self.visual_lines = 1;
@@ -287,49 +301,114 @@ pub const Editor = struct {
 
     /// End of the grapheme that starts at `from` (UTF-8 leader).
     fn nextGraphemeEnd(self: *const Editor, from: usize) usize {
-        if (from >= self.buf.items.len) return self.buf.items.len;
-        var i = from + 1;
-        while (i < self.buf.items.len and isContinuation(self.buf.items[i])) i += 1;
-        return i;
+        return nextGraphemeEndIn(self.buf.items, from);
+    }
+
+    /// The one place a caret move lands. `extend` keeps (or starts) a
+    /// selection anchored where the caret was; a plain move drops it.
+    ///
+    /// Every movement below goes through here, so "does this key clear my
+    /// selection?" has exactly one answer and no motion can forget it.
+    pub fn moveTo(self: *Editor, pos: usize, extend: bool) void {
+        const target = @min(pos, self.buf.items.len);
+        if (extend) {
+            if (self.sel_anchor == null) self.sel_anchor = self.cursor;
+        } else {
+            self.sel_anchor = null;
+        }
+        self.cursor = target;
     }
 
     pub fn moveLeft(self: *Editor) void {
-        self.cursor = self.prevGraphemeStart(self.cursor);
+        self.moveTo(self.prevGraphemeStart(self.cursor), false);
+    }
+
+    pub fn moveLeftExtend(self: *Editor) void {
+        self.moveTo(self.prevGraphemeStart(self.cursor), true);
     }
 
     pub fn moveRight(self: *Editor) void {
-        self.cursor = self.nextGraphemeEnd(self.cursor);
+        self.moveTo(self.nextGraphemeEnd(self.cursor), false);
+    }
+
+    pub fn moveRightExtend(self: *Editor) void {
+        self.moveTo(self.nextGraphemeEnd(self.cursor), true);
     }
 
     pub fn moveHome(self: *Editor) void {
-        self.cursor = lineStart(self.buf.items, self.cursor);
+        self.moveTo(lineStart(self.buf.items, self.cursor), false);
+    }
+
+    pub fn moveHomeExtend(self: *Editor) void {
+        self.moveTo(lineStart(self.buf.items, self.cursor), true);
     }
 
     pub fn moveEnd(self: *Editor) void {
-        self.cursor = lineEnd(self.buf.items, self.cursor);
+        self.moveTo(lineEnd(self.buf.items, self.cursor), false);
+    }
+
+    pub fn moveEndExtend(self: *Editor) void {
+        self.moveTo(lineEnd(self.buf.items, self.cursor), true);
     }
 
     pub fn moveToStart(self: *Editor) void {
-        self.cursor = 0;
+        self.moveTo(0, false);
+    }
+
+    pub fn moveToStartExtend(self: *Editor) void {
+        self.moveTo(0, true);
     }
 
     pub fn moveToEnd(self: *Editor) void {
-        self.cursor = self.buf.items.len;
+        self.moveTo(self.buf.items.len, false);
     }
 
-    /// Moves the cursor up by one logical line, keeping the column when possible.
-    pub fn moveUp(self: *Editor) void {
+    pub fn moveToEndExtend(self: *Editor) void {
+        self.moveTo(self.buf.items.len, true);
+    }
+
+    /// Target of one logical line up, keeping the column when possible.
+    fn upTarget(self: *const Editor) usize {
         const s = self.buf.items;
         const ls = lineStart(s, self.cursor);
-        if (ls == 0) return; // already on first line
+        if (ls == 0) return self.cursor; // already on the first line
         const col = self.cursor - ls;
-        const prev_end = ls - 1; // '\n' before current line
+        const prev_end = ls - 1; // '\n' before the current line
         const prev_start = lineStart(s, prev_end);
         const prev_len = prev_end - prev_start;
-        self.cursor = prev_start + @min(col, prev_len);
+        return prev_start + @min(col, prev_len);
     }
 
-    /// Moves the caret `rows` logical lines up (PgUp in a multiline draft).
+    /// Target of one logical line down, keeping the column when possible.
+    fn downTarget(self: *const Editor) usize {
+        const s = self.buf.items;
+        const ls = lineStart(s, self.cursor);
+        const le = lineEnd(s, self.cursor);
+        if (le >= s.len) return self.cursor; // already on the last line
+        const col = self.cursor - ls;
+        const next_start = le + 1;
+        const next_end = lineEnd(s, next_start);
+        const next_len = next_end - next_start;
+        return next_start + @min(col, next_len);
+    }
+
+    pub fn moveUp(self: *Editor) void {
+        self.moveTo(self.upTarget(), false);
+    }
+
+    pub fn moveUpExtend(self: *Editor) void {
+        self.moveTo(self.upTarget(), true);
+    }
+
+    pub fn moveDown(self: *Editor) void {
+        self.moveTo(self.downTarget(), false);
+    }
+
+    pub fn moveDownExtend(self: *Editor) void {
+        self.moveTo(self.downTarget(), true);
+    }
+
+    /// Moves the caret `n` logical lines up (PgUp in a multiline draft).
     /// The view is bottom-anchored to the caret, so moving it IS scrolling
     /// the composer; no separate composer viewport offset is needed.
     pub fn movePageUp(self: *Editor, n: usize) void {
@@ -337,23 +416,20 @@ pub const Editor = struct {
         while (i < n) : (i += 1) self.moveUp();
     }
 
-    /// Moves the caret `rows` logical lines down (PgDn).
+    pub fn movePageUpExtend(self: *Editor, n: usize) void {
+        var i: usize = 0;
+        while (i < n) : (i += 1) self.moveUpExtend();
+    }
+
+    /// Moves the caret `n` logical lines down (PgDn).
     pub fn movePageDown(self: *Editor, n: usize) void {
         var i: usize = 0;
         while (i < n) : (i += 1) self.moveDown();
     }
 
-    /// Moves the cursor down by one logical line, keeping the column when possible.
-    pub fn moveDown(self: *Editor) void {
-        const s = self.buf.items;
-        const ls = lineStart(s, self.cursor);
-        const le = lineEnd(s, self.cursor);
-        if (le >= s.len) return; // already on last line
-        const col = self.cursor - ls;
-        const next_start = le + 1;
-        const next_end = lineEnd(s, next_start);
-        const next_len = next_end - next_start;
-        self.cursor = next_start + @min(col, next_len);
+    pub fn movePageDownExtend(self: *Editor, n: usize) void {
+        var i: usize = 0;
+        while (i < n) : (i += 1) self.moveDownExtend();
     }
 
     // ── whole-line operations (compose mode, Claude-Code-like) ────
@@ -371,6 +447,7 @@ pub const Editor = struct {
 
     /// Delete the line under the caret, keeping the caret on the same index.
     pub fn deleteLine(self: *Editor) void {
+        self.sel_anchor = null;
         const line = self.cursorLine();
         const r = self.lineRange(line);
         const after = @min(r.end + 1, self.buf.items.len);
@@ -386,6 +463,7 @@ pub const Editor = struct {
 
     /// Duplicate the line under the caret below it; caret follows the copy.
     pub fn duplicateLine(self: *Editor) void {
+        self.sel_anchor = null;
         const line = self.cursorLine();
         const r = self.lineRange(line);
         const body = self.buf.items[r.start..r.end];
@@ -401,6 +479,7 @@ pub const Editor = struct {
 
     /// Swap the current line with the one above (or below with `down = true`).
     pub fn moveLine(self: *Editor, down: bool) void {
+        self.sel_anchor = null;
         const line = self.cursorLine();
         const here = self.lineRange(line);
         const other_line = if (down) line + 1 else if (line == 0) return else line - 1;
@@ -425,33 +504,83 @@ pub const Editor = struct {
         self.recountLines();
     }
 
-    pub fn moveWordLeft(self: *Editor) void {
+    // ── selection ───────────────────────────────────────────
+
+    pub const Range = struct { start: usize, end: usize };
+
+    /// The selected range, or null when there is none. An anchor equal to the
+    /// caret is an EMPTY selection and reads as none.
+    pub fn selectionRange(self: *const Editor) ?Range {
+        const a = self.sel_anchor orelse return null;
+        if (a == self.cursor) return null;
+        return .{ .start = @min(a, self.cursor), .end = @max(a, self.cursor) };
+    }
+
+    pub fn hasSelection(self: *const Editor) bool {
+        return self.selectionRange() != null;
+    }
+
+    pub fn clearSelection(self: *Editor) void {
+        self.sel_anchor = null;
+    }
+
+    /// The text the current selection covers ("" when there is none).
+    pub fn selectedText(self: *const Editor) []const u8 {
+        const r = self.selectionRange() orelse return "";
+        return self.buf.items[r.start..r.end];
+    }
+
+    fn wordLeftTarget(self: *const Editor) usize {
         var i = self.cursor;
         // Skip spaces backwards, then the word.
         while (i > 0 and isSpace(self.buf.items[i - 1])) i -= 1;
         while (i > 0 and !isSpace(self.buf.items[i - 1])) {
-            i = self.prevGraphemeStart(i);
+            i = prevGraphemeStartIn(self.buf.items, i);
             if (i == 0) break;
         }
-        self.cursor = i;
+        return i;
     }
 
-    /// Advances to the start of the next word. Equivalent to pressing Ctrl+→
-    /// twice in a single-line editor: from inside a word it jumps to the start
-    /// of the next one, it doesn't stop on the space in between.
-    pub fn moveWordRight(self: *Editor) void {
+    /// Start of the next word. Equivalent to pressing Ctrl+→ twice in a
+    /// single-line editor: from inside a word it jumps to the start of the
+    /// next one, it doesn't stop on the space in between.
+    fn wordRightTarget(self: *const Editor) usize {
         const len = self.buf.items.len;
         var i = @min(self.cursor, len);
         // 1. skip the current word and its separators
-        while (i < len and !isSpace(self.buf.items[i])) i = self.nextGraphemeEnd(i);
+        while (i < len and !isSpace(self.buf.items[i])) i = nextGraphemeEndIn(self.buf.items, i);
         // 2. then the separators up to the next word
         while (i < len and isSpace(self.buf.items[i])) i += 1;
-        self.cursor = i;
+        return i;
+    }
+
+    pub fn moveWordLeft(self: *Editor) void {
+        self.moveTo(self.wordLeftTarget(), false);
+    }
+
+    pub fn moveWordLeftExtend(self: *Editor) void {
+        self.moveTo(self.wordLeftTarget(), true);
+    }
+
+    pub fn moveWordRight(self: *Editor) void {
+        self.moveTo(self.wordRightTarget(), false);
+    }
+
+    pub fn moveWordRightExtend(self: *Editor) void {
+        self.moveTo(self.wordRightTarget(), true);
     }
 
     // ── deletion ─────────────────────────────────────────────
+    //
+    // With a selection, every deletion deletes THE SELECTION (one undo step)
+    // and nothing else: that is what makes Shift+arrows a way to edit rather
+    // than a way to look.
 
     pub fn deleteBefore(self: *Editor) void {
+        if (self.selectionRange()) |r| {
+            self.deleteRange(r.start, r.end) catch {};
+            return;
+        }
         if (self.cursor == 0) return;
         const start = self.prevGraphemeStart(self.cursor);
         self.recordUndo(self.cursor - start == 1, start);
@@ -461,6 +590,10 @@ pub const Editor = struct {
     }
 
     pub fn deleteAfter(self: *Editor) void {
+        if (self.selectionRange()) |r| {
+            self.deleteRange(r.start, r.end) catch {};
+            return;
+        }
         if (self.cursor >= self.buf.items.len) return;
         const end = self.nextGraphemeEnd(self.cursor);
         self.recordUndo(end - self.cursor == 1, self.cursor);
@@ -469,6 +602,10 @@ pub const Editor = struct {
     }
 
     pub fn deleteToEnd(self: *Editor) void {
+        if (self.selectionRange()) |r| {
+            self.deleteRange(r.start, r.end) catch {};
+            return;
+        }
         if (self.cursor >= self.buf.items.len) return;
         self.recordUndo(false, self.cursor);
         self.buf.shrinkRetainingCapacity(self.cursor);
@@ -476,6 +613,10 @@ pub const Editor = struct {
     }
 
     pub fn deleteToStart(self: *Editor) void {
+        if (self.selectionRange()) |r| {
+            self.deleteRange(r.start, r.end) catch {};
+            return;
+        }
         if (self.cursor == 0) return;
         self.recordUndo(false, 0);
         // The old version took `rest` AFTER shrinking the buffer to `cursor`,
@@ -488,20 +629,16 @@ pub const Editor = struct {
     }
 
     pub fn deleteWordBefore(self: *Editor) void {
-        const start = self.moveWordLeftTarget();
+        if (self.selectionRange()) |r| {
+            self.deleteRange(r.start, r.end) catch {};
+            return;
+        }
+        const start = self.wordLeftTarget();
         if (start == self.cursor) return;
         self.recordUndo(false, start);
         self.buf.replaceRange(self.gpa, start, self.cursor - start, &.{}) catch return;
         self.cursor = start;
         self.recountLines();
-    }
-
-    fn moveWordLeftTarget(self: *Editor) usize {
-        const saved = self.cursor;
-        self.moveWordLeft();
-        const out = self.cursor;
-        self.cursor = saved;
-        return out;
     }
 
     // ── history ──────────────────────────────────────────────
@@ -572,6 +709,7 @@ pub const Editor = struct {
         self.buf.clearRetainingCapacity();
         self.buf.appendSlice(self.gpa, s) catch {};
         self.cursor = self.buf.items.len;
+        self.sel_anchor = null;
         self.recountLines();
     }
 
@@ -941,6 +1079,14 @@ pub const RowIter = struct {
 
 fn isSpace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r';
+}
+
+/// End of the grapheme starting at `from` (UTF-8 leader).
+fn nextGraphemeEndIn(s: []const u8, from: usize) usize {
+    if (from >= s.len) return s.len;
+    var i = from + 1;
+    while (i < s.len and isContinuation(s[i])) i += 1;
+    return i;
 }
 
 /// Start of the grapheme ending at `from` (UTF-8, no combining-mark tables:
@@ -1651,4 +1797,84 @@ test "page movement walks logical lines and keeps the column" {
     // More lines than exist: stops at the first, never underflows.
     e.movePageUp(100);
     try std.testing.expectEqual(@as(usize, 0), e.cursorLine());
+}
+
+test "selection: shift moves anchor a range and a plain move clears it" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("hello world");
+    e.moveToStart();
+    e.moveRightExtend();
+    e.moveRightExtend();
+    try std.testing.expect(e.hasSelection());
+    try std.testing.expectEqualStrings("he", e.selectedText());
+    // A plain move drops it.
+    e.moveLeft();
+    try std.testing.expect(!e.hasSelection());
+    try std.testing.expectEqual(@as(usize, 1), e.cursor);
+}
+
+test "selection: typing replaces it in one undo step" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("hello world");
+    e.moveToStart();
+    for (0..5) |_| e.moveRightExtend();
+    try std.testing.expectEqualStrings("hello", e.selectedText());
+    try e.insert("bye");
+    try std.testing.expectEqualStrings("bye world", e.text());
+    try std.testing.expect(!e.hasSelection());
+    // ONE undo brings the whole replaced word back.
+    try std.testing.expect(e.undo());
+    try std.testing.expectEqualStrings("hello world", e.text());
+    try std.testing.expect(e.redo());
+    try std.testing.expectEqualStrings("bye world", e.text());
+}
+
+test "selection: backspace deletes the range, not one grapheme" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("abcdef");
+    for (0..4) |_| e.moveLeft();
+    e.moveRightExtend();
+    e.moveRightExtend();
+    try std.testing.expectEqualStrings("cd", e.selectedText());
+    e.deleteBefore();
+    try std.testing.expectEqualStrings("abef", e.text());
+    try std.testing.expect(!e.hasSelection());
+    try std.testing.expectEqual(@as(usize, 2), e.cursor);
+}
+
+test "selection: shift up/down keeps the anchor and clamps at the edges" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("abc\ndef");
+    e.moveToStart();
+    e.moveDownExtend();
+    try std.testing.expectEqualStrings("abc\n", e.selectedText());
+    // Already on the last line: the caret does not move, the anchor stays.
+    e.moveDownExtend();
+    try std.testing.expectEqualStrings("abc\n", e.selectedText());
+    // Back to the anchor: an empty selection reads as none.
+    e.moveUpExtend();
+    try std.testing.expect(!e.hasSelection());
+}
+
+test "selection: word extension and extend-to-ends" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("alpha beta");
+    e.moveToStart();
+    e.moveWordRightExtend();
+    try std.testing.expectEqualStrings("alpha ", e.selectedText());
+    e.moveToEndExtend();
+    try std.testing.expectEqualStrings("alpha beta", e.selectedText());
+    // Going back to the anchor collapses the selection: it reads as none.
+    e.moveToStartExtend();
+    try std.testing.expect(!e.hasSelection());
+    try std.testing.expectEqual(@as(usize, 0), e.cursor);
+    // And extending the other way orders the range by position, not by anchor.
+    e.moveToEndExtend();
+    try std.testing.expectEqual(@as(usize, 0), e.selectionRange().?.start);
+    try std.testing.expectEqual(@as(usize, 10), e.selectionRange().?.end);
 }

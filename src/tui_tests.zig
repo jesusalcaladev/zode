@@ -9468,3 +9468,87 @@ test "paste: a pill that cannot expand opens the read-only viewer" {
     try std.testing.expect(m.pillViewHandleKey(.{ .codepoint = vaxis.Key.escape }));
     try std.testing.expect(!m.pill_view_active);
 }
+
+test "input: Shift+Right extends a painted selection and Ctrl+C copies it" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    try m.ed.insert("hello world");
+    m.ed.moveToStart();
+    for (0..5) |_| {
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.right, .mods = .{ .shift = true } } });
+    }
+    try std.testing.expectEqualStrings("hello", m.ed.selectedText());
+
+    // Painted with the semantic selection style, not as ordinary input text.
+    const s = try drawTest(&m, arena, 60, 14);
+    const row = findRow(s, "hello world").?;
+    try std.testing.expectEqual(theme.selected.fg, s.readCell(3, row).style.fg);
+    try std.testing.expect(s.readCell(3, row).style.bold);
+    try std.testing.expect(!theme.selected.fg.eql(theme.input_text.fg));
+
+    // Ctrl+C COPIES the selection instead of clearing the draft.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'c', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(!m.ed.hasSelection());
+    try std.testing.expectEqualStrings("hello world", m.ed.text());
+    var copied: ?[]const u8 = null;
+    for (ctx.cmds.items) |cmd| {
+        if (cmd == .copy_to_clipboard) copied = cmd.copy_to_clipboard;
+    }
+    try std.testing.expect(copied != null);
+    try std.testing.expectEqualStrings("hello", copied.?);
+}
+
+test "input: Shift+Up extends the draft selection instead of targeting a message" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    try m.ed.insert("a\nb");
+    m.ed.moveToEnd();
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.up, .mods = .{ .shift = true } } });
+    try std.testing.expect(m.message_target_para == null);
+    // From the end of "b" up to column 1 of the line above: the newline and
+    // the "b" are the range.
+    try std.testing.expectEqualStrings("\nb", m.ed.selectedText());
+    try std.testing.expectEqual(@as(usize, 1), m.ed.selectionRange().?.start);
+    try std.testing.expectEqual(@as(usize, 3), m.ed.selectionRange().?.end);
+
+    // On an EMPTY box the key is still the message targeting it always was.
+    m.ed.clear();
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.up, .mods = .{ .shift = true } } });
+    try std.testing.expect(!m.ed.hasSelection());
+}
+
+test "input: Ctrl+X cuts the selection and leaves it on the clipboard" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    try m.ed.insert("abcdef");
+    m.ed.setCursor(2);
+    m.ed.moveRightExtend();
+    m.ed.moveRightExtend();
+    try std.testing.expectEqualStrings("cd", m.ed.selectedText());
+
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'x', .mods = .{ .ctrl = true } } });
+    try std.testing.expectEqualStrings("abef", m.ed.text());
+    try std.testing.expect(m.copy_pending != null);
+    try std.testing.expectEqualStrings("cd", m.copy_pending.?);
+}

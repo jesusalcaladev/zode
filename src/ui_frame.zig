@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · select · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -94,6 +94,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "queue", .fill = sceneQueue },
         .{ .name = "pill", .fill = scenePill },
         .{ .name = "pillview", .fill = scenePillView },
+        .{ .name = "select", .fill = sceneSelect },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -457,6 +458,13 @@ fn scenePillView(m: *tui.Model) void {
     for (&log, 0..) |*c, i| c.* = if (i % 65 == 64) '\n' else 'x';
     tui.insertIntoInput(m, &log);
     _ = m.openPillView(0);
+}
+
+/// A range selected in the composer: the next key replaces it.
+fn sceneSelect(m: *tui.Model) void {
+    m.ed.insert("the quick brown fox") catch {};
+    m.ed.moveToStart();
+    for (0..9) |_| m.ed.moveRightExtend();
 }
 
 /// Errors must be the most visible thing in the transcript: a failed tool and

@@ -40,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - find highlighting and composer affordances (tui) [`0241e049`](https://github.com/jesusalcaladev/zode/commit/0241e049)
 - page through long drafts and jump the whole buffer (tui) [`0b386f0e`](https://github.com/jesusalcaladev/zode/commit/0b386f0e)
 - finish the rough edges of the compact surfaces (tui) [`1ea1e1bc`](https://github.com/jesusalcaladev/zode/commit/1ea1e1bc)
-- a read-only viewer for pasted pills (tui) [`5ca84377`](https://github.com/jesusalcaladev/zode/commit/5ca84377)
+- a read-only viewer for pasted pills (tui) [`3cb019cd`](https://github.com/jesusalcaladev/zode/commit/3cb019cd)
+- selection editing in the composer (tui) [`52351431`](https://github.com/jesusalcaladev/zode/commit/52351431)
 
 ### Bug Fixes
 
