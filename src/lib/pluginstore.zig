@@ -6,9 +6,9 @@
 
 const std = @import("std");
 const plugins = @import("plugins.zig");
+const configdir = @import("configdir.zig");
 
 pub const project_dir = ".zode/plugins";
-pub const user_subdir = "zode/plugins";
 pub const filename = "plugin.json";
 pub const max_manifest = 64 * 1024;
 pub const max_installed = 64;
@@ -27,9 +27,11 @@ pub fn projectPath(gpa: std.mem.Allocator, project_root: []const u8, name: []con
 }
 
 pub fn userRoot(gpa: std.mem.Allocator, env: ?*const std.process.Environ.Map) !?[]u8 {
-    const home = if (env) |e| e.get("HOME") else null;
-    if (home == null or home.?.len == 0) return null;
-    return @as(?[]u8, try std.fmt.allocPrint(gpa, "{s}/.config/{s}", .{ home.?, user_subdir }));
+    // The SAME precedence as every other user config: XDG_CONFIG_HOME/zode,
+    // then HOME/.config/zode. Hand-building `HOME/.config` ignored XDG.
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = configdir.dir(env, &buf) orelse return null;
+    return @as(?[]u8, try std.fmt.allocPrint(gpa, "{s}/plugins", .{dir}));
 }
 
 /// Scan one root. Only `<name>/plugin.json` entries are considered; malformed
@@ -112,20 +114,31 @@ pub fn discover(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Env
 /// composition is rare but repeats on every mode/worktree change; cache the
 /// result and invalidate it on any mutation. Single-threaded by construction:
 /// the system prompt is composed on the main thread, never from a tool worker.
-var cached: ?[]Installed = null;
+///
+/// The cache OWNS its memory in its own arena, so `invalidate` can free it.
+/// It used to be built with the caller's allocator and dropped on the floor:
+/// every mutation leaked a full copy, and actually freeing it was a
+/// use-after-free once a test's arena was gone. An arena of its own removes
+/// both: the lifetime is the cache's, not the caller's.
+const Cache = struct { arena: std.heap.ArenaAllocator, items: []Installed };
+var cached: ?Cache = null;
 
-/// Drop the cache WITHOUT freeing it. The producer's allocator is an arena in
-/// production, and a test's arena may already be gone by the time a later
-/// test invalidates — freeing here was a real use-after-free. Callers that
-/// need the strings own them through their own allocator/arena lifetime.
+/// Drops the cache and its memory. Items returned by `discoverCached` are
+/// borrowed from the cache: do not keep them past this call.
 pub fn invalidate() void {
+    if (cached) |*c| c.arena.deinit();
     cached = null;
 }
 
 pub fn discoverCached(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, project_root: []const u8) ![]Installed {
-    if (cached) |items| return items;
-    const items = try discover(gpa, io, env, project_root);
-    cached = items;
+    // The parameter stays for the signature every caller shares with
+    // `discover`, but the cache cannot live in it (see above).
+    _ = gpa;
+    if (cached) |c| return c.items;
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    errdefer arena.deinit();
+    const items = try discover(arena.allocator(), io, env, project_root);
+    cached = .{ .arena = arena, .items = items };
     return items;
 }
 
@@ -274,4 +287,20 @@ test "pluginstore: manifests survive the scan and every byte is released" {
     // owns copies now, so they are still valid after it.
     try std.testing.expectEqualStrings("commit-hygiene", list[0].manifest.name);
     try std.testing.expect(list[0].manifest.instructions.len > 0);
+}
+
+test "pluginstore: the user root follows XDG_CONFIG_HOME" {
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    try std.testing.expect((try userRoot(std.testing.allocator, &env)) == null);
+
+    try env.put("HOME", "/home/x");
+    const home = (try userRoot(std.testing.allocator, &env)).?;
+    defer std.testing.allocator.free(home);
+    try std.testing.expectEqualStrings("/home/x/.config/zode/plugins", home);
+
+    try env.put("XDG_CONFIG_HOME", "/var/conf");
+    const xdg = (try userRoot(std.testing.allocator, &env)).?;
+    defer std.testing.allocator.free(xdg);
+    try std.testing.expectEqualStrings("/var/conf/zode/plugins", xdg);
 }

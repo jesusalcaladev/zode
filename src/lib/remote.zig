@@ -61,8 +61,20 @@ pub const SessionRef = struct {
 /// session must not hide the rest of the list.
 pub fn parseIndex(gpa: std.mem.Allocator, body: []const u8) ![]SessionRef {
     var out: std.ArrayList(SessionRef) = .empty;
-    errdefer out.deinit(gpa);
-    const value = std.json.parseFromSliceLeaky(std.json.Value, gpa, body, .{}) catch return try out.toOwnedSlice(gpa);
+    errdefer {
+        for (out.items) |r| {
+            gpa.free(r.id);
+            gpa.free(r.updated);
+        }
+        out.deinit(gpa);
+    }
+    // The parsed tree is scratch. It used to be parsed leaky into `gpa` so the
+    // returned ids could point into it: that made the leak load-bearing, and
+    // the caller's `free(refs)` freed only the outer slice. Now every string
+    // is a copy and `freeSessionRefs` releases all of it.
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const value = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), body, .{}) catch return try out.toOwnedSlice(gpa);
     if (value != .array) return try out.toOwnedSlice(gpa);
     for (value.array.items) |item| {
         if (item != .object) continue;
@@ -76,9 +88,23 @@ pub fn parseIndex(gpa: std.mem.Allocator, body: []const u8) ![]SessionRef {
         if (item.object.get("updated")) |v| {
             if (v == .string) updated = v.string;
         }
-        try out.append(gpa, .{ .id = id_v.string, .size = size, .updated = updated });
+        const id = try gpa.dupe(u8, id_v.string);
+        errdefer gpa.free(id);
+        const upd = try gpa.dupe(u8, updated);
+        errdefer gpa.free(upd);
+        try out.append(gpa, .{ .id = id, .size = size, .updated = upd });
     }
     return try out.toOwnedSlice(gpa);
+}
+
+/// Frees what `parseIndex` returned: every string plus the slice itself.
+pub fn freeSessionRefs(gpa: std.mem.Allocator, refs: []const SessionRef) void {
+    const mut: []SessionRef = @constCast(refs);
+    for (mut) |*r| {
+        gpa.free(r.id);
+        gpa.free(r.updated);
+    }
+    gpa.free(mut);
 }
 
 /// A remote id becomes a local filename, so it must not contain a path

@@ -504,7 +504,7 @@ pub fn cmdRemote(m: *tui.Model, arg: ?[]const u8) void {
             m.pushInfo("remote: could not fetch the session index");
             return;
         };
-        defer a.free(refs);
+        defer remotesync.freeIndex(a, refs);
         if (refs.len == 0) {
             m.pushInfo("remote: no sessions");
             return;
@@ -553,7 +553,7 @@ pub fn cmdRemote(m: *tui.Model, arg: ?[]const u8) void {
             m.pushInfo("remote: could not fetch the session index");
             return;
         };
-        defer a.free(refs);
+        defer remotesync.freeIndex(a, refs);
         const local = remotesync.localIds(a, m.io, dir) catch &.{};
         defer if (local.len > 0) remotesync.freeIds(a, local);
         const policy: remote_mod.ConflictPolicy = if (std.mem.eql(u8, id orelse "", "local"))

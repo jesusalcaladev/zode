@@ -839,3 +839,31 @@ test "hooks: the http payload escapes the subject" {
     try t.expectEqualStrings("bash", parsed.object.get("tool").?.string);
     try t.expectEqualStrings("echo \"hi\"\nnext\\", parsed.object.get("subject").?.string);
 }
+
+test "hooks: an http hook is bounded by its own timeout" {
+    var threaded: std.Io.Threaded = .init(t.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    // A listener that never accepts: the TCP handshake completes from the
+    // backlog and the client blocks on the response, which is exactly the
+    // failure a hook timeout has to bound.
+    const addr = std.Io.net.IpAddress.parseIp4("127.0.0.1", 0) catch return error.SkipTest;
+    var server = addr.listen(io, .{}) catch return error.SkipTest;
+    defer server.deinit(io);
+    var url_buf: [128]u8 = undefined;
+    const url = std.mem.print(&url_buf, "http://127.0.0.1:{d}/hook", .{server.socket.address.getPort()}) catch return error.SkipTest;
+
+    var hooks_arr = [_]Hook{.{ .event = .PreToolUse, .kind = .http, .command = url, .timeout_ms = 400 }};
+    var set = Set.init(&hooks_arr);
+    const t0 = std.Io.Timestamp.now(io, .real).nanoseconds;
+    const res = try fire(t.allocator, &set, .{ .event = .PreToolUse, .tool = "bash" }, io);
+    defer freeResults(t.allocator, res);
+    const elapsed_ms: i128 = @divTrunc(std.Io.Timestamp.now(io, .real).nanoseconds - t0, std.time.ns_per_ms);
+
+    try t.expectEqual(@as(usize, 1), res.len);
+    try t.expect(res[0].ran);
+    // The failure is a note, never a block, and it happened near 400 ms.
+    try t.expect(res[0].system_message.len > 0);
+    try t.expect(elapsed_ms < 5_000);
+}

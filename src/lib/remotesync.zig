@@ -31,6 +31,9 @@ pub fn fetchIndex(gpa: std.mem.Allocator, io: std.Io, cfg: remote.Config) ![]rem
     return remote.parseIndex(gpa, res.body);
 }
 
+/// Frees the refs from `fetchIndex` (they own their strings).
+pub const freeIndex = remote.freeSessionRefs;
+
 pub fn fetchSession(gpa: std.mem.Allocator, io: std.Io, cfg: remote.Config, id: []const u8) ![]u8 {
     if (!remote.validSessionId(id)) return error.BadSessionId;
     const url = try cfg.endpoint(gpa, id);

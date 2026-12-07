@@ -39,6 +39,12 @@ pub fn sessionProse(
 
     var lines: [4096][]const u8 = undefined;
     var n_lines: usize = 0;
+    // Scratch for ONE line, reset per line: the JSON tree is only read to
+    // extract the content, which is copied into `allocator`. Parsing it leaky
+    // into the caller's allocator (the old plain-line branch) leaked a whole
+    // tree for every line of the session file.
+    var parse_arena: std.heap.ArenaAllocator = .init(allocator);
+    defer parse_arena.deinit();
     var rest: []const u8 = data;
     while (rest.len > 0) {
         const nl = std.mem.indexOf(u8, rest, "\n");
@@ -51,40 +57,23 @@ pub fn sessionProse(
             rest = "";
         }
         if (line.len == 0) continue;
+        _ = parse_arena.reset(.retain_capacity);
+        const ar = parse_arena.allocator();
+        // One path for plain and compressed lines: only the bytes differ.
+        var json: []const u8 = line;
         if (zjsonl.isCompressed(line)) {
-            var arena_state = std.heap.ArenaAllocator.init(allocator);
-            defer arena_state.deinit();
-            const ar = arena_state.allocator();
-            const decompressed = try zjsonl.decompressInto(ar, line, 8 * 1024 * 1024);
-            defer ar.free(decompressed);
-            const parsed = std.json.parseFromSliceLeaky(std.json.Value, ar, decompressed, .{}) catch continue;
-            if (parsed != .object) continue;
-            const obj = parsed.object;
-            const role = obj.get("role") orelse continue;
-            if (role != .string) continue;
-            if (std.mem.eql(u8, role.string, "user") or std.mem.eql(u8, role.string, "assistant")) {
-                if (obj.get("content")) |c| {
-                    if (c == .string and n_lines < lines.len) {
-                        lines[n_lines] = try allocator.dupe(u8, c.string);
-                        n_lines += 1;
-                    }
-                }
-            }
-            continue;
+            json = try zjsonl.decompressInto(ar, line, 8 * 1024 * 1024);
         }
-        const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, line, .{}) catch continue;
+        const parsed = std.json.parseFromSliceLeaky(std.json.Value, ar, json, .{}) catch continue;
         if (parsed != .object) continue;
         const obj = parsed.object;
         const role = obj.get("role") orelse continue;
         if (role != .string) continue;
-        if (std.mem.eql(u8, role.string, "user") or std.mem.eql(u8, role.string, "assistant")) {
-            if (obj.get("content")) |c| {
-                if (c == .string and n_lines < lines.len) {
-                    lines[n_lines] = try allocator.dupe(u8, c.string);
-                    n_lines += 1;
-                }
-            }
-        }
+        if (!std.mem.eql(u8, role.string, "user") and !std.mem.eql(u8, role.string, "assistant")) continue;
+        const c = obj.get("content") orelse continue;
+        if (c != .string or n_lines >= lines.len) continue;
+        lines[n_lines] = try allocator.dupe(u8, c.string);
+        n_lines += 1;
     }
 
     if (n_lines == 0) return allocator.dupe(u8, "");
