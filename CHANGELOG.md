@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - mouse drag selection in the composer (tui) [`89b8967b`](https://github.com/jesusalcaladev/zode/commit/89b8967b)
 - the pill viewer can copy and expand (tui) [`a37c5458`](https://github.com/jesusalcaladev/zode/commit/a37c5458)
 - the prompt rail is on by default (tui) [`dafe0b43`](https://github.com/jesusalcaladev/zode/commit/dafe0b43)
-- mouse ownership, pill find, and double-click selection (tui) [`81a49c1e`](https://github.com/jesusalcaladev/zode/commit/81a49c1e)
+- mouse ownership, pill find, and double-click selection (tui) [`c3ea5070`](https://github.com/jesusalcaladev/zode/commit/c3ea5070)
 
 ### Bug Fixes
 
@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - make the permission scene exercise the real modal (tui) [`e2cc417b`](https://github.com/jesusalcaladev/zode/commit/e2cc417b)
 - Escape keeps the autocomplete popup closed (tui) [`df456932`](https://github.com/jesusalcaladev/zode/commit/df456932)
 - point the ASCII banner guard at tui_banner.zig (tools) [`6bff9172`](https://github.com/jesusalcaladev/zode/commit/6bff9172)
+- memory ownership and bounded hook input (hooks,plugins) [`ff32ec7a`](https://github.com/jesusalcaladev/zode/commit/ff32ec7a)
 
 ### Chores
 

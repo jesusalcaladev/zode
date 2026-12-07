@@ -45,21 +45,41 @@ pub fn scanRoot(gpa: std.mem.Allocator, io: std.Io, root: []const u8, source: []
         defer gpa.free(rel);
         const data = std.Io.Dir.cwd().readFileAlloc(io, rel, gpa, .limited(max_manifest)) catch continue;
         defer gpa.free(data);
-        const m = plugins.parse(gpa, data) catch continue;
+        var m = plugins.parse(gpa, data) catch continue;
+        // From here `m` owns its strings, so EVERY early exit must release it.
         // A folder named `review` containing a plugin called `other` is not
         // installed under `other`: keep the on-disk identity honest.
-        if (!std.mem.eql(u8, m.name, entry.name)) continue;
+        if (!std.mem.eql(u8, m.name, entry.name)) {
+            m.deinit(gpa);
+            continue;
+        }
         var duplicate = false;
         for (out.items) |existing| {
             if (std.mem.eql(u8, existing.name, m.name)) duplicate = true;
         }
-        if (duplicate) continue;
+        if (duplicate) {
+            m.deinit(gpa);
+            continue;
+        }
+        const name_copy = gpa.dupe(u8, m.name) catch {
+            m.deinit(gpa);
+            continue;
+        };
+        const path_copy = gpa.dupe(u8, rel) catch {
+            gpa.free(name_copy);
+            m.deinit(gpa);
+            continue;
+        };
         out.append(gpa, .{
-            .name = gpa.dupe(u8, m.name) catch continue,
-            .path = gpa.dupe(u8, rel) catch continue,
+            .name = name_copy,
+            .path = path_copy,
             .manifest = m,
             .source = source,
-        }) catch {};
+        }) catch {
+            gpa.free(name_copy);
+            gpa.free(path_copy);
+            m.deinit(gpa);
+        };
     }
 }
 
@@ -67,7 +87,17 @@ pub fn scanRoot(gpa: std.mem.Allocator, io: std.Io, root: []const u8, source: []
 /// name. Returns owned strings; caller frees with `freeInstalled`.
 pub fn discover(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, project_root: []const u8) ![]Installed {
     var out: std.ArrayList(Installed) = .empty;
-    errdefer freeInstalled(gpa, out.items);
+    errdefer {
+        // NOT `freeInstalled(out.items)`: the list's len is usually shorter
+        // than its capacity, and freeing that slice is an invalid free in
+        // 0.17. Release the elements, then the list itself.
+        for (out.items) |*it| {
+            gpa.free(it.name);
+            gpa.free(it.path);
+            it.manifest.deinit(gpa);
+        }
+        out.deinit(gpa);
+    }
     const proj = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ project_root, project_dir });
     defer gpa.free(proj);
     scanRoot(gpa, io, proj, "project", &out, max_installed);
@@ -100,11 +130,13 @@ pub fn discoverCached(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.proce
 }
 
 pub fn freeInstalled(gpa: std.mem.Allocator, items: []const Installed) void {
-    for (items) |it| {
+    const mut: []Installed = @constCast(items);
+    for (mut) |*it| {
         gpa.free(it.name);
         gpa.free(it.path);
+        it.manifest.deinit(gpa);
     }
-    gpa.free(items);
+    gpa.free(mut);
 }
 
 /// Install a bundled catalog entry into the project. Refuses to overwrite an
@@ -113,8 +145,14 @@ pub fn install(gpa: std.mem.Allocator, io: std.Io, project_root: []const u8, nam
     const entry = plugins.findInCatalog(name) orelse return error.UnknownPlugin;
     const path = try projectPath(gpa, project_root, name);
     defer gpa.free(path);
-    if (std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_manifest)) catch null) |existing| {
-        gpa.free(existing);
+    // Only "not there" means installable: a permission error or an oversized
+    // manifest must not be treated as "absent" and overwritten.
+    const existing: ?[]u8 = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_manifest)) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
+    if (existing) |e| {
+        gpa.free(e);
         return error.AlreadyInstalled;
     }
     const body = try plugins.catalogManifest(gpa, entry);
@@ -142,9 +180,14 @@ pub fn remove(gpa: std.mem.Allocator, io: std.Io, project_root: []const u8, name
 pub fn setEnabled(gpa: std.mem.Allocator, io: std.Io, path: []const u8, enabled: bool) !void {
     const data = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_manifest));
     defer gpa.free(data);
-    var root = std.json.parseFromSliceLeaky(std.json.Value, gpa, data, .{}) catch return error.BadPlugin;
+    // The parsed tree is scratch and used to be parsed LEAKY into `gpa`: every
+    // enable/disable leaked the whole manifest.
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var root = std.json.parseFromSliceLeaky(std.json.Value, a, data, .{}) catch return error.BadPlugin;
     if (root != .object) return error.BadPlugin;
-    try root.object.put(gpa, "enabled", .{ .bool = enabled });
+    try root.object.put(a, "enabled", .{ .bool = enabled });
     const out = try std.json.Stringify.valueAlloc(gpa, root, .{ .whitespace = .indent_1 });
     defer gpa.free(out);
     const tmp = try std.fmt.allocPrint(gpa, "{s}.tmp", .{path});
@@ -211,4 +254,24 @@ test "pluginstore: discovery is cached until invalidated" {
     invalidate();
     const third = try discoverCached(a, std.testing.io, null, root);
     try std.testing.expect(first.ptr != third.ptr);
+}
+
+test "pluginstore: manifests survive the scan and every byte is released" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+
+    invalidate();
+    defer invalidate();
+    const installed_path = try install(std.testing.allocator, std.testing.io, root, "commit-hygiene");
+    std.testing.allocator.free(installed_path);
+
+    const list = try discover(std.testing.allocator, std.testing.io, null, root);
+    defer freeInstalled(std.testing.allocator, list);
+    try std.testing.expectEqual(@as(usize, 1), list.len);
+    // These slices point into the manifest JSON the scan freed: the manifest
+    // owns copies now, so they are still valid after it.
+    try std.testing.expectEqualStrings("commit-hygiene", list[0].manifest.name);
+    try std.testing.expect(list[0].manifest.instructions.len > 0);
 }

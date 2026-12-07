@@ -20,6 +20,19 @@ pub const Manifest = struct {
     /// Tool names the plugin says it needs (a hint for routing, not a grant).
     tools: []const []const u8 = &.{},
     enabled: bool = true,
+
+    /// Frees what `parse` owns. A manifest built from static literals (the
+    /// catalog) must not be deinit'd: freeing a literal is invalid. The
+    /// default fields are zero-length slices, and freeing those is a no-op.
+    pub fn deinit(self: *Manifest, gpa: std.mem.Allocator) void {
+        gpa.free(self.name);
+        gpa.free(self.description);
+        gpa.free(self.version);
+        gpa.free(self.instructions);
+        for (self.tools) |t| gpa.free(t);
+        gpa.free(self.tools);
+        self.* = .{};
+    }
 };
 
 pub const CatalogEntry = struct {
@@ -101,38 +114,66 @@ pub fn validName(name: []const u8) bool {
 
 /// Parse a plugin manifest from JSON. Unknown fields are ignored, so a newer
 /// manifest still loads. Missing required fields are a named error.
+///
+/// The returned manifest OWNS its strings (duped into `gpa`; free with
+/// `Manifest.deinit`). It used to point into `json`, which made every caller
+/// that freed the manifest file keep a manifest full of dangling slices: the
+/// `/plugin` commands read instructions and versions out of freed memory.
 pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Manifest {
-    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, gpa, json, .{});
+    // The parsed Value tree is scratch: an arena frees it whole. Parsing it
+    // leaky into `gpa` leaked the whole tree on every call.
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), json, .{});
     if (parsed != .object) return error.NotAPlugin;
     const obj = parsed.object;
-    var m: Manifest = .{};
+    // Every string is owned from the start, including the defaults, so
+    // `deinit` is always valid on a manifest this function returned or
+    // partially built.
+    var m: Manifest = .{ .version = try gpa.dupe(u8, "1.0.0") };
+    var ok = false;
+    defer if (!ok) m.deinit(gpa);
     if (obj.get("name")) |v| {
         if (v != .string) return error.BadName;
-        m.name = v.string;
+        m.name = try gpa.dupe(u8, v.string);
     }
     if (obj.get("description")) |v| {
         if (v != .string) return error.BadDescription;
-        m.description = v.string;
+        m.description = try gpa.dupe(u8, v.string);
     }
     if (obj.get("version")) |v| {
-        if (v == .string) m.version = v.string;
+        if (v == .string) {
+            const copy = try gpa.dupe(u8, v.string);
+            gpa.free(m.version);
+            m.version = copy;
+        }
     }
     if (obj.get("instructions")) |v| {
-        if (v == .string) m.instructions = v.string;
+        if (v == .string) m.instructions = try gpa.dupe(u8, v.string);
     }
     if (obj.get("enabled")) |v| {
         if (v == .bool) m.enabled = v.bool;
     }
     if (obj.get("tools")) |v| {
         if (v == .array) {
-            var tools = std.ArrayList([]const u8).empty;
-            for (v.array.items) |item| {
-                if (item == .string) try tools.append(gpa, item.string);
+            // Block-scoped errdefer: it cleans the half-built list on an
+            // error INSIDE this block, and is gone once the list is handed
+            // to `m` (where `m.deinit` owns it).
+            {
+                var tools: std.ArrayList([]const u8) = .empty;
+                errdefer {
+                    for (tools.items) |t| gpa.free(t);
+                    tools.deinit(gpa);
+                }
+                for (v.array.items) |item| {
+                    if (item == .string) try tools.append(gpa, try gpa.dupe(u8, item.string));
+                }
+                m.tools = try tools.toOwnedSlice(gpa);
             }
-            m.tools = try tools.toOwnedSlice(gpa);
         }
     }
     try validate(m);
+    ok = true;
     return m;
 }
 
@@ -212,4 +253,18 @@ test "plugins: prompt section respects enabled and cap" {
     try std.testing.expect(std.mem.indexOf(u8, section, "SECOND") == null);
     const tiny = try renderPromptSection(a, &manifests, 4);
     try std.testing.expectEqual(@as(usize, 0), tiny.len);
+}
+
+test "plugins: a parsed manifest owns its strings" {
+    const buf = try std.testing.allocator.dupe(u8,
+        \\{"name":"demo","description":"A demo plugin","version":"2.0","instructions":"Be brief.","tools":["read"]}
+    );
+    var m = try parse(std.testing.allocator, buf);
+    defer m.deinit(std.testing.allocator);
+    // The manifest source is gone; every retained string must still be valid.
+    std.testing.allocator.free(buf);
+    try std.testing.expectEqualStrings("demo", m.name);
+    try std.testing.expectEqualStrings("Be brief.", m.instructions);
+    try std.testing.expectEqualStrings("2.0", m.version);
+    try std.testing.expectEqualStrings("read", m.tools[0]);
 }

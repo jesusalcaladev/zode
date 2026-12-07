@@ -25,6 +25,17 @@ const permrules = @import("permrules.zig");
 const regex_mod = @import("regex.zig");
 const http_client = @import("http_client.zig");
 
+/// Upper bound for a hook timeout. A hook runs inside the agent's turn: one
+/// that can hang for a year is a hung app, and `timeout_ms` comes from a file.
+pub const max_timeout_ms: u64 = 600_000;
+
+/// The timeout a hook will actually get: 0 means "unset" (5 s default) and
+/// anything above the bound is clamped.
+fn clampTimeout(ms: u64) u64 {
+    if (ms == 0) return 5000;
+    return @min(ms, max_timeout_ms);
+}
+
 pub const Event = enum {
     PreToolUse,
     PostToolUse,
@@ -218,7 +229,6 @@ pub fn fire(
     for (set.hooks) |*h| {
         if (h.once and h.fired) continue;
         if (!matches(h.*, ctx)) continue;
-        h.fired = true;
         const rr = switch (h.kind) {
             .command => runCommand(gpa, h.*, ctx, io),
             // No shell: the text is DATA, not a command. This is what makes a
@@ -229,7 +239,16 @@ pub fn fire(
             },
             .http => runHttp(gpa, h.*, ctx, io),
         };
-        try out.append(gpa, rr);
+        // A `once` hook is consumed only if it actually RAN: firing it with no
+        // Io (headless/test path) used to spend it forever with no effect.
+        if (rr.ran) h.fired = true;
+        out.append(gpa, rr) catch |err| {
+            // The list owns what is in it; `rr` is not in it yet, so the
+            // error path has to release it or it leaks.
+            var dead = rr;
+            dead.deinit(gpa);
+            return err;
+        };
         // PreToolUse: first blocking hook stops further hooks? Spec says
         // "a non-zero exit on PreToolUse blocks the tool" - run all and let
         // caller see if any blocked; caller can decide. We record it.
@@ -265,8 +284,7 @@ pub fn blockedReason(gpa: std.mem.Allocator, results: []const RunResult, event: 
             const reason = if (r.system_message.len > 0) r.system_message else r.output;
             if (reason.len > 0) {
                 try buf.appendSlice(gpa, ": ");
-                const lim = @min(reason.len, 4096);
-                try buf.appendSlice(gpa, reason[0..lim]);
+                try buf.appendSlice(gpa, clipUtf8(reason, 4096));
             }
         }
     }
@@ -288,8 +306,7 @@ pub fn notesText(gpa: std.mem.Allocator, results: []const RunResult) !?[]const u
         const text = if (r.additional_context.len > 0) r.additional_context else r.output;
         if (text.len == 0) continue;
         if (buf.items.len > 0) try buf.appendSlice(gpa, "\n");
-        const lim = @min(text.len, 8192);
-        try buf.appendSlice(gpa, text[0..lim]);
+        try buf.appendSlice(gpa, clipUtf8(text, 8192));
     }
     if (buf.items.len == 0) {
         buf.deinit(gpa);
@@ -320,14 +337,22 @@ pub fn updatedInput(results: []const RunResult) ?[]const u8 {
 /// POSTs the hook context as JSON to the URL in `hook.command`. A failed
 /// request is reported as a note, never as a tool block: an observability
 /// endpoint must not be able to stop the agent.
+/// The JSON payload a hook endpoint receives. Built by the JSON writer:
+/// `subject` is usually a shell command, so a hand-rolled `"{s}"` produced
+/// invalid JSON on the first quote or newline.
+pub fn httpPayload(gpa: std.mem.Allocator, ctx: MatchCtx) ![]u8 {
+    const payload = .{ .event = ctx.event.name(), .tool = ctx.tool, .subject = ctx.subject };
+    return std.json.Stringify.valueAlloc(gpa, payload, .{});
+}
+
 fn runHttp(gpa: std.mem.Allocator, hook: Hook, ctx: MatchCtx, io: ?std.Io) RunResult {
     const live = io orelse return .{ .ran = false, .system_message = "http hook needs an Io" };
-    const body = std.fmt.allocPrint(gpa,
-        "{{\"event\":\"{s}\",\"tool\":\"{s}\",\"subject\":\"{s}\"}}",
-        .{ ctx.event.name(), ctx.tool, ctx.subject },
-    ) catch return .{ .ran = false };
+    const body = httpPayload(gpa, ctx) catch return .{ .ran = false };
     defer gpa.free(body);
-    var client = http_client.Http.init(gpa, live);
+    // The hook's own timeout applies to the network too: `timeout_ms` was
+    // silently ignored and a dead endpoint held the turn for the client's
+    // default (60 s).
+    var client = http_client.Http.initTimed(gpa, live, clampTimeout(hook.timeout_ms));
     defer client.deinit();
     const mutable = @constCast(body);
     const res = client.postJson(hook.command, null, mutable) catch |err| {
@@ -340,8 +365,10 @@ fn runHttp(gpa: std.mem.Allocator, hook: Hook, ctx: MatchCtx, io: ?std.Io) RunRe
 fn runCommand(gpa: std.mem.Allocator, hook: Hook, ctx: MatchCtx, io: ?std.Io) RunResult {
     const io_val = io orelse return .{ .ran = false };
     _ = ctx;
-    // Run via `sh -c` so hooks are shell commands (v1).
-    const timeout_ms: u64 = if (hook.timeout_ms == 0) 5000 else hook.timeout_ms;
+    // Run via `sh -c` so hooks are shell commands (v1). `timeout_ms` is
+    // clamped BEFORE the rounding: `timeout_ms + 999` overflowed u64 for a
+    // huge value from the config file (a panic in safe builds).
+    const timeout_ms: u64 = clampTimeout(hook.timeout_ms);
     const timeout_s: u64 = @max(@as(u64, 1), (timeout_ms + 999) / 1000);
     const argv = [_][]const u8{ "sh", "-c", hook.command };
     const result = std.process.run(gpa, io_val, .{
@@ -363,7 +390,11 @@ fn runCommand(gpa: std.mem.Allocator, hook: Hook, ctx: MatchCtx, io: ?std.Io) Ru
         if (out.items.len > 0) out.append(gpa, '\n') catch {};
         out.appendSlice(gpa, result.stderr) catch {};
     }
-    const output = out.toOwnedSlice(gpa) catch dupe(gpa, "");
+    const output = out.toOwnedSlice(gpa) catch blk: {
+        // On OOM the list still owns its buffer: deinit it, do not leak it.
+        out.deinit(gpa);
+        break :blk dupe(gpa, "");
+    };
     const timed_out = result.term != .exited;
     const code: u8 = switch (result.term) {
         .exited => |c| @intCast(@min(c, 255)),
@@ -423,6 +454,16 @@ fn dupe(gpa: std.mem.Allocator, s: []const u8) []const u8 {
     return gpa.dupe(u8, s) catch "";
 }
 
+/// `s` capped at `max` BYTES without splitting a UTF-8 sequence. Hook output
+/// is arbitrary bytes and the cap used to slice at a fixed byte: a multibyte
+/// character cut in half fed invalid UTF-8 into the model's context.
+fn clipUtf8(s: []const u8, max: usize) []const u8 {
+    if (s.len <= max) return s;
+    var end = max;
+    while (end > 0 and (s[end] & 0xC0) == 0x80) end -= 1;
+    return s[0..end];
+}
+
 /// Parse `.zode/hooks.json` content. Unknown/malformed hooks are skipped.
 /// Hooks are owned by `arena`.
 pub fn parseConfig(arena: std.mem.Allocator, content: []const u8) Set {
@@ -464,9 +505,15 @@ fn parseHook(arena: std.mem.Allocator, v: std.json.Value) ?Hook {
     if (getStr(o, "matcher")) |s| h.matcher = dupeArena(arena, s) orelse "";
     if (getStr(o, "if")) |s| h.@"if" = dupeArena(arena, s) orelse "";
     if (o.get("timeout_ms")) |tv| {
+        // `@intFromFloat` on inf or a 1e300 panics; both are one JSON token
+        // away, so the value is bounded before the conversion.
         h.timeout_ms = switch (tv) {
-            .integer => |i| if (i >= 0) @intCast(i) else 5000,
-            .float => |f| if (f >= 0) @intFromFloat(f) else 5000,
+            .integer => |i| if (i >= 0) @min(@as(u64, @intCast(i)), max_timeout_ms) else 5000,
+            .float => |f| blk: {
+                if (!(f >= 0)) break :blk 5000; // also NaN
+                if (f >= @as(f64, @floatFromInt(max_timeout_ms))) break :blk max_timeout_ms;
+                break :blk @intFromFloat(f);
+            },
             else => 5000,
         };
     }
@@ -730,4 +777,65 @@ test "hooks 50.2: every lifecycle event fires through the shared matcher" {
         // No command ran for a `prompt` hook: it is DATA, never a shell.
         try t.expectEqual(@as(u8, 0), results[0].exit_code);
     }
+}
+
+test "hooks: timeout values are clamped, never overflowed" {
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const set = parseConfig(a,
+        \\{"hooks":[
+        \\  {"event":"Stop","command":"true","timeout_ms":9223372036854775807},
+        \\  {"event":"Stop","command":"true","timeout_ms":1e300},
+        \\  {"event":"Stop","command":"true","timeout_ms":-1}
+        \\]}
+    );
+    try t.expectEqual(@as(usize, 3), set.hooks.len);
+    try t.expectEqual(max_timeout_ms, set.hooks[0].timeout_ms);
+    // 1e300 is a finite f64 but overflows any integer: it is clamped, not
+    // converted (the conversion used to panic).
+    try t.expectEqual(max_timeout_ms, set.hooks[1].timeout_ms);
+    try t.expectEqual(@as(u64, 5000), set.hooks[2].timeout_ms);
+}
+
+test "hooks: a once hook that could not run is not consumed" {
+    var hooks_arr = [_]Hook{.{ .event = .Stop, .command = "true", .once = true }};
+    var set = Set.init(&hooks_arr);
+    const res = try fire(t.allocator, &set, .{ .event = .Stop }, null);
+    defer freeResults(t.allocator, res);
+    try t.expectEqual(@as(usize, 1), res.len);
+    try t.expect(!res[0].ran);
+    try t.expect(!set.hooks[0].fired);
+}
+
+test "hooks: a capped note never splits a UTF-8 sequence" {
+    const prefix = try t.allocator.alloc(u8, 4095);
+    defer t.allocator.free(prefix);
+    @memset(prefix, 'a');
+    const msg = try std.mem.concat(t.allocator, u8, &.{ prefix, "ñ" });
+    defer t.allocator.free(msg);
+    // In the real contract `output` is owned by the result; blockedReason
+    // only reads it, so a borrowed buffer is fine here.
+    const results = [_]RunResult{.{ .ran = true, .exit_code = 1, .output = msg }};
+    const reason = (try blockedReason(t.allocator, &results, .PreToolUse)).?;
+    defer t.allocator.free(reason);
+    try t.expect(std.unicode.utf8ValidateSlice(reason));
+    // It backed off to the last complete codepoint instead of keeping half a ñ.
+    try t.expectEqual(@as(u8, 'a'), reason[reason.len - 1]);
+}
+
+test "hooks: the http payload escapes the subject" {
+    const body = try httpPayload(t.allocator, .{
+        .event = .PreToolUse,
+        .tool = "bash",
+        .subject = "echo \"hi\"\nnext\\",
+    });
+    defer t.allocator.free(body);
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), body, .{});
+    try t.expect(parsed == .object);
+    try t.expectEqualStrings("PreToolUse", parsed.object.get("event").?.string);
+    try t.expectEqualStrings("bash", parsed.object.get("tool").?.string);
+    try t.expectEqualStrings("echo \"hi\"\nnext\\", parsed.object.get("subject").?.string);
 }
