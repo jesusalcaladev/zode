@@ -43,7 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a read-only viewer for pasted pills (tui) [`3cb019cd`](https://github.com/jesusalcaladev/zode/commit/3cb019cd)
 - selection editing in the composer (tui) [`a6346ab3`](https://github.com/jesusalcaladev/zode/commit/a6346ab3)
 - mouse drag selection in the composer (tui) [`89b8967b`](https://github.com/jesusalcaladev/zode/commit/89b8967b)
-- the pill viewer can copy and expand (tui) [`ab497eda`](https://github.com/jesusalcaladev/zode/commit/ab497eda)
+- the pill viewer can copy and expand (tui) [`a37c5458`](https://github.com/jesusalcaladev/zode/commit/a37c5458)
+- the prompt rail is on by default (tui) [`7f33a71f`](https://github.com/jesusalcaladev/zode/commit/7f33a71f)
 
 ### Bug Fixes
 

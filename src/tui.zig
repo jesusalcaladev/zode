@@ -964,9 +964,11 @@ pub const Model = struct {
     prompt_dot_len: usize = 0,
     prompt_dot_col: u16 = 0,
     prompt_dot_hover: ?usize = null,
-    /// Show the prompt rail dots (the right-margin timeline): click a dot to
-    /// jump back to that prompt.
-    show_prompt_dots: bool = false,
+    /// Prompt rail dots on the right margin (`/dots on|off`). ON by default:
+    /// with fewer than two prompts it hides itself, so the only conversations
+    /// that pay for it are the ones it can help. A dot jumps back to its
+    /// prompt on click.
+    show_prompt_dots: bool = true,
 
     /// Paragraph cache: 1 arena per closed paragraph, with the lines ALREADY
     /// wrapped at the current width. Invalidated on width change; frees the
