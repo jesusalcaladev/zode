@@ -2900,6 +2900,7 @@ pub const shortcuts = [_]struct { key: []const u8, desc: []const u8 }{
     .{ .key = "dd / yy / p", .desc = "vim normal mode: delete / yank / paste a line" },
     .{ .key = "ctrl+v", .desc = "attach the clipboard image to your next message" },
     .{ .key = "alt+e", .desc = "expand a pasted pill at the caret (Ctrl+Z puts it back)" },
+    .{ .key = "\\ + Enter", .desc = "continue on a new line (for terminals that cannot send Shift+Enter)" },
     .{ .key = "ctrl+s", .desc = "stash the draft (text + images); press again on an empty input to restore" },
     .{ .key = "ctrl+c", .desc = "clear the draft; press again on empty input to quit (Esc interrupts the turn)" },
     .{ .key = "ctrl+u / ctrl+d", .desc = "delete to start / end of line while typing; scroll half a page on empty input" },

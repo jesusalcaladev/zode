@@ -650,9 +650,9 @@ pub const Editor = struct {
     // ── in-draft search (Ctrl+F while writing) ──────────────
     //
     // Different from the history search: the text does not change, the CARET
-    // moves to the match. No highlight is claimed, because the caret on the
-    // match is the honest indicator and a half-painted wrapped match would not
-    // be.
+    // moves to the match. The editor owns the query and the caret; the TUI
+    // paints the matches (it is the one that knows the wrap, so it can
+    // highlight a match that spans rows).
 
     pub fn draftSearchActive(self: *const Editor) bool {
         return self.draft_search;

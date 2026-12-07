@@ -9240,3 +9240,60 @@ test "/queue opens the queue editor and /queue clear empties it" {
     try agent.submit(&m, "/queue clear");
     try std.testing.expectEqual(@as(usize, 0), m.queuedCount());
 }
+
+test "input: in-draft find highlights every match, not the text between them" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("alpha beta alpha");
+    m.ed.draftSearchStart();
+    m.ed.draftSearchPush("alpha");
+    try std.testing.expectEqual(@as(usize, 0), m.ed.cursor);
+
+    const s = try drawTest(&m, arena_state.allocator(), 40, 12);
+    const row = findRow(s, "alpha beta alpha").?;
+    // Both occurrences carry the hit background; the word between them does not.
+    try std.testing.expectEqual(theme.search_match_current.bg, s.readCell(3, row).style.bg);
+    try std.testing.expectEqual(theme.search_match_current.bg, s.readCell(14, row).style.bg);
+    try std.testing.expect(!theme.search_match_current.bg.eql(s.readCell(9, row).style.bg));
+}
+
+test "input: a trailing backslash + Enter continues the line instead of sending" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    try m.ed.insert("line one\\");
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.enter } });
+    try std.testing.expectEqualStrings("line one\n", m.ed.text());
+    // The draft is still here: nothing was submitted.
+    try std.testing.expectEqual(@as(usize, 0), m.queuedCount());
+}
+
+test "paste: the rule advertises alt+e only while the caret is inside a pill" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("hi ");
+    var big: [3000]u8 = undefined;
+    for (&big, 0..) |*c, i| c.* = if (i % 60 == 59) '\n' else 'b';
+    tui.insertIntoInput(&m, &big);
+
+    const inside = try drawTest(&m, arena_state.allocator(), 60, 14);
+    try std.testing.expect(findRow(inside, "alt+e expand") != null);
+
+    m.ed.setCursor(0);
+    var arena2 = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena2.deinit();
+    const outside = try drawTest(&m, arena2.allocator(), 60, 14);
+    try std.testing.expect(findRow(outside, "alt+e expand") == null);
+}

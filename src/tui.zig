@@ -9103,6 +9103,19 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
             ctx.redraw = true;
             return true;
         }
+        // `\` at the very end continues the line: terminals that cannot
+        // report Shift+Enter still get a way to write a newline. Only at the
+        // end, so a backslash in the middle of the draft is left alone.
+        const t = self.ed.text();
+        if (self.ed.cursor == t.len and t.len > 0 and t[t.len - 1] == '\\') {
+            self.ed.deleteBefore();
+            if (self.ed.insertChar('\n')) |_| {} else |err| {
+                if (std.mem.eql(u8, @errorName(err), "InputTooLong")) inputTooLongRejected(self);
+            }
+            syncAutocomplete(self);
+            ctx.redraw = true;
+            return true;
+        }
         try submitInput(self, ctx);
         return true;
     }
@@ -10272,10 +10285,10 @@ pub fn expandPastePills(self: *Model, alloc: std.mem.Allocator, text: []const u8
 /// What happened when the caret asked to expand a pill.
 pub const PillExpand = enum { expanded, no_pill, too_large };
 
-/// Expands the paste pill under the caret into its body, as ONE undo step, so
-/// Ctrl+Z puts the pill back. The block stays stored: expanding is a peek you
-/// can edit, not a commit.
-pub fn expandPillAtCursor(self: *Model) PillExpand {
+/// The pill the caret is in, if any: byte range in the editor and the index of
+/// its block. One scan shared by the Alt+E action and the hint that advertises
+/// it, so the hint can never point at something Alt+E would not expand.
+pub fn pillAtCursor(self: *Model) ?struct { start: usize, end: usize, block: usize } {
     const text = self.ed.text();
     const cur = @min(self.ed.cursor, text.len);
     var start: ?usize = null;
@@ -10286,16 +10299,105 @@ pub fn expandPillAtCursor(self: *Model) PillExpand {
         if (cur <= close + 1) start = s;
         i = close + 1;
     }
-    const s = start orelse return .no_pill;
-    const close = std.mem.indexOfScalarPos(u8, text, s, ']') orelse return .no_pill;
+    const s = start orelse return null;
+    const close = std.mem.indexOfScalarPos(u8, text, s, ']') orelse return null;
     const pill = text[s .. close + 1];
-    for (self.paste_blocks.items) |b| {
+    for (self.paste_blocks.items, 0..) |b, idx| {
         var pb: [48]u8 = undefined;
         if (!std.mem.eql(u8, pastePill(&pb, b.id, b.lines), pill)) continue;
-        self.ed.replaceRange(s, close + 1, b.text, s + b.text.len) catch return .too_large;
-        return .expanded;
+        return .{ .start = s, .end = close + 1, .block = idx };
     }
-    return .no_pill;
+    return null;
+}
+
+/// Expands the paste pill under the caret into its body, as ONE undo step, so
+/// Ctrl+Z puts the pill back. The block stays stored: expanding is a peek you
+/// can edit, not a commit.
+pub fn expandPillAtCursor(self: *Model) PillExpand {
+    const hit = pillAtCursor(self) orelse return .no_pill;
+    const b = self.paste_blocks.items[hit.block];
+    self.ed.replaceRange(hit.start, hit.end, b.text, hit.start + b.text.len) catch return .too_large;
+    return .expanded;
+}
+
+/// Column-tracking emitter for one composer row: every `emit` continues where
+/// the previous one stopped and never paints past `max_w`.
+const RowPaint = struct {
+    p: *Painter,
+    row: u16,
+    x: u16,
+    left: u16,
+
+    fn emit(self: *RowPaint, bytes: []const u8, style: vaxis.Style) void {
+        if (self.left == 0 or bytes.len == 0) return;
+        const nx = self.p.putClipped(self.x, self.row, bytes, self.left, style);
+        self.left -|= nx - self.x;
+        self.x = nx;
+    }
+};
+
+/// Case-insensitive `needle` in `hay` starting at `from`. The editor's own
+/// helper is private to that module; this one keeps the same ASCII rule.
+fn indexOfIgnoreCase(hay: []const u8, needle: []const u8, from: usize) ?usize {
+    if (needle.len == 0 or needle.len > hay.len) return null;
+    var i = from;
+    while (i + needle.len <= hay.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(hay[i .. i + needle.len], needle)) return i;
+    }
+    return null;
+}
+
+/// Paints one composer row while the in-draft find is open: every occurrence
+/// of the query is highlighted. Matches are searched in the WHOLE editor text
+/// and clipped to the row, so a match that wraps across rows is highlighted in
+/// each row it touches instead of vanishing at the wrap.
+fn paintComposerRowFind(
+    p: *Painter,
+    col: u16,
+    row: u16,
+    bytes: []const u8,
+    row_off: usize,
+    max_w: u16,
+    base: vaxis.Style,
+    hit: vaxis.Style,
+    ed_text: []const u8,
+    text_off: usize,
+    q: []const u8,
+) void {
+    var rp = RowPaint{ .p = p, .row = row, .x = col, .left = max_w };
+    if (bytes.len == 0) return;
+    const row_end = row_off + bytes.len;
+    // Where the editor text sits inside this row (staged image tags may come
+    // before it).
+    const ed_begin = @max(row_off, text_off);
+    const ed_end = @min(row_end, text_off + ed_text.len);
+    if (ed_begin > row_off) rp.emit(bytes[0 .. ed_begin - row_off], base);
+    if (ed_end <= ed_begin) {
+        if (row_end > ed_begin) rp.emit(bytes[ed_begin - row_off ..], base);
+        return;
+    }
+    const lo = ed_begin - text_off;
+    const hi = ed_end - text_off;
+    var at: usize = ed_begin - row_off;
+    // Start one query-length early so a match beginning in the previous row
+    // is still found and clipped here.
+    var pos: usize = lo -| (q.len - 1);
+    while (pos < hi) {
+        const m = indexOfIgnoreCase(ed_text, q, pos) orelse break;
+        if (m >= hi) break;
+        const me = m + q.len;
+        const vs = @max(m, lo);
+        const ve = @min(me, hi);
+        if (ve > vs) {
+            const rel: usize = vs + text_off - row_off;
+            if (rel > at) rp.emit(bytes[at..rel], base);
+            const rend: usize = ve + text_off - row_off;
+            rp.emit(bytes[rel..rend], hit);
+            at = rend;
+        }
+        pos = if (me > pos) me else pos + 1;
+    }
+    if (at < bytes.len) rp.emit(bytes[at..], base);
 }
 
 /// Paints one composer row, giving paste pills their own colour. The token is
@@ -10609,6 +10711,12 @@ pub fn drawInput(
     self.input_top_row = top;
     self.input_rows = 0;
     self.input_text_start = disp_all.len - disp_text.len;
+    // An open in-draft find paints every match; the caret is the second half
+    // of the indicator.
+    const find_q: ?[]const u8 = if (self.ed.draftSearchActive() and self.ed.draftSearchQuery().len > 0)
+        self.ed.draftSearchQuery()
+    else
+        null;
     {
         var rit = ed.RowIter.init(disp_all, ed_w, meas);
         var idx: usize = 0;
@@ -10624,7 +10732,11 @@ pub fn drawInput(
             if (piece.bytes.len == 0) continue;
             const row = top + @as(u16, @intCast(i));
             const text_style: vaxis.Style = .{ .fg = theme.input_text.fg };
-            paintComposerRow(p, 3, row, piece.bytes, ed_w, text_style, theme.accent);
+            if (find_q) |q| {
+                paintComposerRowFind(p, 3, row, piece.bytes, piece.offset, ed_w, text_style, theme.search_match_current, disp_text, self.input_text_start, q);
+            } else {
+                paintComposerRow(p, 3, row, piece.bytes, ed_w, text_style, theme.accent);
+            }
         }
     }
 
@@ -10678,6 +10790,9 @@ pub fn drawInput(
         if (lab.len > 0 and lab.len + 2 < width) {
             _ = p.putClipped(width - 2 - @as(u16, @intCast(lab.len)), hint_row, lab, @as(u16, @intCast(lab.len)), theme.key_hint);
         }
+    } else if (pillAtCursor(self) != null and hint_row != top and width > 20) {
+        const lab = "alt+e expand";
+        _ = p.putClipped(width - 2 - @as(u16, @intCast(lab.len)), hint_row, lab, @as(u16, @intCast(lab.len)), theme.key_hint);
     } else if (first > 0 and width > 16 and hint_row != top and !self.ac.active) {
         var ib: [32]u8 = undefined;
         const lab = std.mem.print(&ib, "\u{2191} {d} more", .{first}) catch "";
