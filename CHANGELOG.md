@@ -39,7 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - make paste pills first-class and add /queue (tui) [`5eb7a193`](https://github.com/jesusalcaladev/zode/commit/5eb7a193)
 - find highlighting and composer affordances (tui) [`0241e049`](https://github.com/jesusalcaladev/zode/commit/0241e049)
 - page through long drafts and jump the whole buffer (tui) [`0b386f0e`](https://github.com/jesusalcaladev/zode/commit/0b386f0e)
-- finish the rough edges of the compact surfaces (tui) [`db58a9c6`](https://github.com/jesusalcaladev/zode/commit/db58a9c6)
+- finish the rough edges of the compact surfaces (tui) [`1ea1e1bc`](https://github.com/jesusalcaladev/zode/commit/1ea1e1bc)
+- a read-only viewer for pasted pills (tui) [`5ca84377`](https://github.com/jesusalcaladev/zode/commit/5ca84377)
 
 ### Bug Fixes
 

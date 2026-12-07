@@ -9048,18 +9048,20 @@ test "paste: a small paste goes in verbatim and a pill is one undo step" {
     try std.testing.expectEqualStrings("hello\nworld", m.ed.text());
 }
 
-test "paste: expansion is capped by the editor's byte limit" {
+test "paste: a paste that could never be sent is rejected now, not pilled" {
     var m = Model.init(std.testing.allocator);
     defer m.deinit();
 
-    // A block that already fills the cap: any text around the pill overflows.
-    const body = try std.testing.allocator.alloc(u8, ed.max_bytes);
+    // Bigger than the send cap: a pill would be a dead end (it could never be
+    // expanded at submit), so the editor's own cap answers immediately.
+    const body = try std.testing.allocator.alloc(u8, ed.max_bytes + 16);
     defer std.testing.allocator.free(body);
     for (body, 0..) |*c, i| c.* = if (i % 1000 == 999) '\n' else 'z';
     tui.insertIntoInput(&m, body);
-    m.ed.insert("x") catch {};
 
-    try std.testing.expectError(error.InputTooLong, tui.expandPastePills(&m, std.testing.allocator, m.ed.text()));
+    try std.testing.expectEqual(@as(usize, 0), m.paste_blocks.items.len);
+    try std.testing.expect(m.ed.isEmpty());
+    try std.testing.expect(m.input_too_long);
 }
 
 test "autocomplete: /mode completes its argument values" {
@@ -9425,4 +9427,44 @@ test "paste: a stashed pill keeps its body across a submit" {
     const out = (try tui.expandPastePills(&m, std.testing.allocator, m.ed.text())).?;
     defer std.testing.allocator.free(out);
     try std.testing.expectEqualSlices(u8, &big, out);
+}
+
+test "paste: a pill that cannot expand opens the read-only viewer" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    // The body alone fits the cap…
+    const body = try std.testing.allocator.alloc(u8, ed.max_bytes - 128);
+    defer std.testing.allocator.free(body);
+    for (body, 0..) |*c, i| c.* = if (i % 100 == 99) '\n' else 'p';
+    tui.insertIntoInput(&m, body);
+    try std.testing.expectEqual(@as(usize, 1), m.paste_blocks.items.len);
+
+    // …but the draft around it does not, so Alt+E cannot expand.
+    var filler: [256]u8 = undefined;
+    @memset(&filler, 'f');
+    try m.ed.insert(&filler);
+    m.ed.setCursor(4); // inside "[Pasted #1 · …"
+
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'e', .mods = .{ .alt = true } } });
+    try std.testing.expect(m.pill_view_active);
+
+    const s = try drawTest(&m, arena, 60, 16);
+    try std.testing.expect(findRow(s, "PASTED #1") != null);
+    // The hint is clipped by width, like every row; the close key must fit.
+    try std.testing.expect(findRow(s, "q/Esc close") != null);
+
+    // Paging moves the window, g returns to the top, Esc closes.
+    try std.testing.expect(m.pillViewHandleKey(.{ .codepoint = vaxis.Key.page_down }));
+    try std.testing.expect(m.pill_view_top > 0);
+    try std.testing.expect(m.pillViewHandleKey(.{ .codepoint = 'g', .text = "g" }));
+    try std.testing.expectEqual(@as(usize, 0), m.pill_view_top);
+    try std.testing.expect(m.pillViewHandleKey(.{ .codepoint = vaxis.Key.escape }));
+    try std.testing.expect(!m.pill_view_active);
 }

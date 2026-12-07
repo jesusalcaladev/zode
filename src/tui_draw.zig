@@ -550,6 +550,11 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     if (self.file_ed_active) {
         tui.drawFileEditor(&p, width, height, self);
     }
+    // The pill viewer sits above everything: it is opened FROM the composer
+    // and must be readable whatever else is on screen.
+    if (self.pill_view_active) {
+        tui.drawPillView(&p, width, height, self);
+    }
 
     return surface;
 }

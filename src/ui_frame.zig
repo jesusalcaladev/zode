@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -93,6 +93,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "watch", .fill = sceneListeningView },
         .{ .name = "queue", .fill = sceneQueue },
         .{ .name = "pill", .fill = scenePill },
+        .{ .name = "pillview", .fill = scenePillView },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -447,6 +448,15 @@ fn scenePill(m: *tui.Model) void {
     for (&log, 0..) |*c, i| c.* = if (i % 65 == 64) '\n' else 'x';
     tui.insertIntoInput(m, &log);
     m.ed.insert(" what broke?") catch {};
+}
+
+/// The read-only pill viewer: a paste too big to expand in place, still
+/// readable line by line.
+fn scenePillView(m: *tui.Model) void {
+    var log: [2600]u8 = undefined;
+    for (&log, 0..) |*c, i| c.* = if (i % 65 == 64) '\n' else 'x';
+    tui.insertIntoInput(m, &log);
+    _ = m.openPillView(0);
 }
 
 /// Errors must be the most visible thing in the transcript: a failed tool and

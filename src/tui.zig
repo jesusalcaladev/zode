@@ -698,6 +698,17 @@ pub const Model = struct {
     /// cannot silently point at a different block.
     paste_next_id: u32 = 1,
 
+    /// Read-only viewer for a pill that cannot expand inline (its body fits
+    /// the cap, the draft around it does not). It reads `paste_blocks[idx]`
+    /// and owns no text, so the modal must be closed before the draft dies.
+    pill_view_active: bool = false,
+    pill_view_idx: usize = 0,
+    /// First visible hard line of the body.
+    pill_view_top: usize = 0,
+    pill_view_lines: usize = 0,
+    /// Body rows painted in the last frame: the page size for PgUp/PgDn.
+    pill_view_rows: u16 = 0,
+
     /// Raw paragraphs (owned). The parse into blocks is on-demand in draw,
     /// with an arena: the memory lives for one frame, we don't accumulate
     /// styles.
@@ -2588,12 +2599,17 @@ pub const Model = struct {
     pub fn anyModalActive(self: *Model) bool {
         return self.pal.active or self.pickerActive() or self.transcript_view_active or
             self.search_bar_active or self.diff_viewer_active or self.settings_active or
-            self.file_ed_active or self.queue_view_active;
+            self.file_ed_active or self.queue_view_active or self.pill_view_active;
     }
 
     /// Close the topmost modal. Returns false when there was none. The order
     /// is the reverse of the key handler's modal checks.
     pub fn closeTopModal(self: *Model, ctx: *vxfw.EventContext) !bool {
+        if (self.pill_view_active) {
+            self.closePillView();
+            ctx.redraw = true;
+            return true;
+        }
         if (self.file_ed_active) {
             self.closeFileEditor();
             ctx.redraw = true;
@@ -6242,6 +6258,76 @@ pub const Model = struct {
         return true;
     }
 
+    // ── read-only pill viewer ───────────────────────────────
+    //
+    // The fallback for a pill that cannot expand inline: the body fits the
+    // cap but the draft around it does not. Reading is always possible, so a
+    // pill is never something you have to trust blindly.
+
+    pub fn pillViewActive(self: *const Model) bool {
+        return self.pill_view_active;
+    }
+
+    pub fn openPillView(self: *Model, idx: usize) bool {
+        if (idx >= self.paste_blocks.items.len) return false;
+        self.pill_view_active = true;
+        self.pill_view_idx = idx;
+        self.pill_view_top = 0;
+        self.pill_view_lines = hardLineCount(self.paste_blocks.items[idx].text);
+        self.requestRedraw();
+        return true;
+    }
+
+    pub fn closePillView(self: *Model) void {
+        self.pill_view_active = false;
+        self.requestRedraw();
+    }
+
+    fn pillViewPage(self: *const Model) usize {
+        return @max(1, @as(usize, self.pill_view_rows) -| 1);
+    }
+
+    fn pillViewClamp(self: *Model) void {
+        self.pill_view_top = @min(self.pill_view_top, self.pill_view_lines -| 1);
+    }
+
+    /// Keys while the viewer is open. Modal: every key is consumed.
+    pub fn pillViewHandleKey(self: *Model, key: vaxis.Key) bool {
+        if (!self.pill_view_active) return false;
+        if (key.matches(vaxis.Key.escape, .{}) or key.matches('q', .{})) {
+            self.closePillView();
+            return true;
+        }
+        const page = self.pillViewPage();
+        if (key.matches(vaxis.Key.up, .{}) or key.matches('k', .{})) {
+            self.pill_view_top -|= 1;
+            return true;
+        }
+        if (key.matches(vaxis.Key.down, .{}) or key.matches('j', .{})) {
+            self.pill_view_top +|= 1;
+            self.pillViewClamp();
+            return true;
+        }
+        if (key.matches(vaxis.Key.page_up, .{})) {
+            self.pill_view_top -|= page;
+            return true;
+        }
+        if (key.matches(vaxis.Key.page_down, .{})) {
+            self.pill_view_top +|= page;
+            self.pillViewClamp();
+            return true;
+        }
+        if (key.matches('g', .{})) {
+            self.pill_view_top = 0;
+            return true;
+        }
+        if (key.matches('G', .{}) or key.matches('g', .{ .shift = true })) {
+            self.pill_view_top = self.pill_view_lines -| 1;
+            return true;
+        }
+        return true;
+    }
+
     /// Marks the start of a worker. Called right after `Thread.spawn`.
     pub fn beginWorker(self: *Model) void {
         _ = self.workers.fetchAdd(1, .seq_cst);
@@ -9073,7 +9159,14 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
                 ctx.redraw = true;
             },
             .no_pill => self.pushInfo("no paste pill at the caret"),
-            .too_large => self.pushInfo("that paste is larger than the editor cap: it cannot expand inline"),
+            .too_large => {
+                // It cannot go inline, but it can still be READ: a pill whose
+                // body is inaccessible is a pill you have to trust blindly.
+                if (pillAtCursor(self)) |hit| {
+                    if (self.openPillView(hit.block)) return true;
+                }
+                self.pushInfo("that paste cannot expand here: the draft around it fills the byte cap");
+            },
         }
         return true;
     }
@@ -10243,7 +10336,7 @@ fn inputTooLongRejected(self: *Model) void {
 /// submit time.
 pub fn insertIntoInput(self: *Model, data: []const u8) void {
     if (data.len == 0) return;
-    if (self.pickerActive() or self.permActive()) return;
+    if (self.pickerActive() or self.permActive() or self.pill_view_active) return;
     // A paste during a search belongs to the draft, not to the query: keep
     // the previewed text and leave the search first.
     if (self.ed.searchActive()) self.ed.searchAccept();
@@ -10266,6 +10359,11 @@ pub fn insertIntoInput(self: *Model, data: []const u8) void {
 /// paste went inline) when it is small, short, or memory ran out.
 fn storePasteBlock(self: *Model, data: []const u8) ?struct { id: u32, lines: usize } {
     if (data.len < paste_pill_min_bytes) return null;
+    // A pill is an EDITING aid, not a way around the send cap. A body that
+    // alone could never be sent goes inline instead, so the editor rejects it
+    // NOW with the honest "input too long" note rather than a pill that fails
+    // at submit with no way back.
+    if (data.len + 64 > ed.max_bytes) return null;
     var lines: usize = 1;
     for (data) |c| {
         if (c == '\n') lines += 1;
@@ -10457,6 +10555,14 @@ fn paintComposerRowFind(
         pos = if (me > pos) me else pos + 1;
     }
     if (at < bytes.len) rp.emit(bytes[at..], base);
+}
+
+fn hardLineCount(text: []const u8) usize {
+    var n: usize = 1;
+    for (text) |c| {
+        if (c == '\n') n += 1;
+    }
+    return n;
 }
 
 /// Paints one composer row, giving paste pills their own colour. The token is
@@ -12675,6 +12781,45 @@ pub fn drawQueueView(p: *Painter, width: u16, height: u16, self: *const Model) v
     const foot = height - 1;
     p.fillRange(0, width, foot, " ", .{ .bg = theme.brand_faint.fg });
     _ = p.putClipped(1, foot, "The queue runs oldest first \u{00b7} an edited prompt keeps its turn's mode and scoped rules.", width -| 2, theme.key_hint);
+}
+
+/// Read-only viewer for a paste pill body. Only the visible hard lines are
+/// painted, so a big paste costs a window, not a re-wrap of the whole body
+/// every frame.
+pub fn drawPillView(p: *Painter, width: u16, height: u16, self: *const Model) void {
+    if (!self.pill_view_active) return;
+    if (self.pill_view_idx >= self.paste_blocks.items.len) return;
+    const b = self.paste_blocks.items[self.pill_view_idx];
+    var r: u16 = 0;
+    while (r < height) : (r += 1) p.fillRange(0, width, r, " ", theme.code_bg);
+    if (width < 20 or height < 6) {
+        paintNeedsSize(p, width, "preview", 20, 6);
+        return;
+    }
+
+    p.fillRange(0, width, 0, " ", .{ .bg = theme.brand_faint.fg });
+    var hb: [96]u8 = undefined;
+    const title = std.mem.print(&hb, "PASTED #{d} \u{00b7} {d} lines \u{00b7} {d} bytes", .{ b.id, b.lines, b.text.len }) catch "PASTED";
+    _ = p.putText(1, 0, title, theme.brand_hi);
+    var pb: [40]u8 = undefined;
+    const pos = std.mem.print(&pb, "{d}/{d}", .{ self.pill_view_top + 1, self.pill_view_lines }) catch "";
+    if (pos.len + 2 < width) {
+        _ = p.putClipped(width -| (@as(u16, @intCast(pos.len)) + 1), 0, pos, width, theme.ink2);
+    }
+    _ = p.putClipped(1, 1, "\u{2191}\u{2193}/jk scroll \u{00b7} PgUp/PgDn page \u{00b7} g/G ends \u{00b7} q/Esc close \u{00b7} read-only", width -| 2, theme.key_hint);
+
+    const rows: u16 = height - 2;
+    // The page size for PgUp/PgDn is decided by the frame that just painted.
+    @constCast(self).pill_view_rows = rows;
+    var it = std.mem.splitScalar(u8, b.text, '\n');
+    var line: usize = 0;
+    var painted: u16 = 0;
+    while (it.next()) |ln| : (line += 1) {
+        if (line < self.pill_view_top) continue;
+        if (painted >= rows) break;
+        _ = p.putClipped(1, 2 + painted, ln, width -| 2, theme.ink);
+        painted += 1;
+    }
 }
 
 pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) void {
