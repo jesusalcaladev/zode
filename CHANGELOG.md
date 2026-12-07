@@ -37,7 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - honest file board, permission navigation and regex editor search (tui) [`afd83be6`](https://github.com/jesusalcaladev/zode/commit/afd83be6)
 - level up the composer (tui) [`fcff8ab3`](https://github.com/jesusalcaladev/zode/commit/fcff8ab3)
 - make paste pills first-class and add /queue (tui) [`5eb7a193`](https://github.com/jesusalcaladev/zode/commit/5eb7a193)
-- find highlighting and composer affordances (tui) [`a9b3f976`](https://github.com/jesusalcaladev/zode/commit/a9b3f976)
+- find highlighting and composer affordances (tui) [`0241e049`](https://github.com/jesusalcaladev/zode/commit/0241e049)
+- page through long drafts and jump the whole buffer (tui) [`583049f0`](https://github.com/jesusalcaladev/zode/commit/583049f0)
 
 ### Bug Fixes
 

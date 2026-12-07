@@ -329,6 +329,20 @@ pub const Editor = struct {
         self.cursor = prev_start + @min(col, prev_len);
     }
 
+    /// Moves the caret `rows` logical lines up (PgUp in a multiline draft).
+    /// The view is bottom-anchored to the caret, so moving it IS scrolling
+    /// the composer; no separate composer viewport offset is needed.
+    pub fn movePageUp(self: *Editor, n: usize) void {
+        var i: usize = 0;
+        while (i < n) : (i += 1) self.moveUp();
+    }
+
+    /// Moves the caret `rows` logical lines down (PgDn).
+    pub fn movePageDown(self: *Editor, n: usize) void {
+        var i: usize = 0;
+        while (i < n) : (i += 1) self.moveDown();
+    }
+
     /// Moves the cursor down by one logical line, keeping the column when possible.
     pub fn moveDown(self: *Editor) void {
         const s = self.buf.items;
@@ -1622,4 +1636,19 @@ test "fuzz: random edits keep the text valid UTF-8 and the cursor on a boundary"
             try std.testing.expect((e.text()[e.cursor] & 0xC0) != 0x80);
         }
     }
+}
+
+test "page movement walks logical lines and keeps the column" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("l0\nl1\nl2\nl3\nl4");
+    e.moveToEnd();
+    try std.testing.expectEqual(@as(usize, 4), e.cursorLine());
+    e.movePageUp(2);
+    try std.testing.expectEqual(@as(usize, 2), e.cursorLine());
+    e.movePageDown(2);
+    try std.testing.expectEqual(@as(usize, 4), e.cursorLine());
+    // More lines than exist: stops at the first, never underflows.
+    e.movePageUp(100);
+    try std.testing.expectEqual(@as(usize, 0), e.cursorLine());
 }

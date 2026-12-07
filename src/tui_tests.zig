@@ -9297,3 +9297,31 @@ test "paste: the rule advertises alt+e only while the caret is inside a pill" {
     const outside = try drawTest(&m, arena2.allocator(), 60, 14);
     try std.testing.expect(findRow(outside, "alt+e expand") == null);
 }
+
+test "input: PgUp/PgDn page a multiline draft and Ctrl+Home/End jump the buffer" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    try m.ed.insert("a\nb\nc\nd\ne\nf");
+    m.ed.moveToEnd();
+    m.input_rows = 2;
+    m.follow_bottom = false;
+    m.anchor = 7;
+
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.page_up } });
+    // The draft owns the key: the transcript did not move…
+    try std.testing.expectEqual(@as(usize, 7), m.anchor);
+    // …and the caret went up a page.
+    try std.testing.expect(m.ed.cursorLine() < 5);
+
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.home, .mods = .{ .ctrl = true } } });
+    try std.testing.expectEqual(@as(usize, 0), m.ed.cursor);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.end, .mods = .{ .ctrl = true } } });
+    try std.testing.expectEqual(m.ed.text().len, m.ed.cursor);
+}

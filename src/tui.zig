@@ -9226,6 +9226,30 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
         ctx.redraw = true;
         return true;
     }
+    // Ctrl+Home/End: the whole buffer, not the logical line.
+    if (k.matches(vaxis.Key.home, .{ .ctrl = true })) {
+        self.ed.moveToStart();
+        ctx.redraw = true;
+        return true;
+    }
+    if (k.matches(vaxis.Key.end, .{ .ctrl = true })) {
+        self.ed.moveToEnd();
+        ctx.redraw = true;
+        return true;
+    }
+    // PgUp/PgDn inside a multiline draft (the global scroll branch leaves
+    // them here). The composer window is bottom-anchored to the caret, so
+    // paging the caret is paging the view.
+    if (k.matches(vaxis.Key.page_up, .{})) {
+        self.ed.movePageUp(@max(1, self.input_rows));
+        ctx.redraw = true;
+        return true;
+    }
+    if (k.matches(vaxis.Key.page_down, .{})) {
+        self.ed.movePageDown(@max(1, self.input_rows));
+        ctx.redraw = true;
+        return true;
+    }
 
     // Whole-line deletion
     if (k.matches('u', .{ .ctrl = true })) {

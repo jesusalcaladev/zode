@@ -693,7 +693,12 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             const page: usize = @max(3, self.hist_rows -| 1);
             const half: usize = @max(2, self.hist_rows / 2);
             const editing = !self.ed.isEmpty();
-            if (k.matches(vaxis.Key.page_up, .{}) or
+            // A MULTILINE draft owns PgUp/PgDn: the composer window shows at
+            // most eight rows, so a long draft that could only be walked one
+            // arrow at a time was the one place paging was missing. With an
+            // empty or single-line box the keys keep scrolling the transcript.
+            const paging_draft = editing and self.ed.visual_lines > 1;
+            if ((k.matches(vaxis.Key.page_up, .{}) and !paging_draft) or
                 (k.codepoint == 'k' and k.mods.shift) or
                 (k.matches('u', .{ .ctrl = true }) and !editing))
             {
@@ -703,7 +708,7 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 try self.armTick(ctx);
                 return;
             }
-            if (k.matches(vaxis.Key.page_down, .{}) or k.codepoint == 6 or
+            if ((k.matches(vaxis.Key.page_down, .{}) and !paging_draft) or k.codepoint == 6 or
                 (k.codepoint == 'j' and k.mods.shift) or
                 (k.matches('d', .{ .ctrl = true }) and !editing))
             {
