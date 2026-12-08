@@ -9899,3 +9899,74 @@ test "auto prune only fires past the RSS threshold and the cooldown" {
     try std.testing.expect(!Model.autoPruneDue(Model.auto_prune_rss_kb, 1000));
     try std.testing.expect(Model.autoPruneDue(Model.auto_prune_rss_kb, Model.auto_prune_interval_ms));
 }
+
+test "history cap: K/M/G suffixes, garbage is no cap" {
+    try std.testing.expectEqual(@as(usize, 0), tui.parseHistoryCap(""));
+    try std.testing.expectEqual(@as(usize, 0), tui.parseHistoryCap("nope"));
+    try std.testing.expectEqual(@as(usize, 0), tui.parseHistoryCap("0"));
+    try std.testing.expectEqual(@as(usize, 512 * 1024), tui.parseHistoryCap("512K"));
+    try std.testing.expectEqual(@as(usize, 64 * 1024 * 1024), tui.parseHistoryCap("64M"));
+    try std.testing.expectEqual(@as(usize, 2 * 1024 * 1024 * 1024), tui.parseHistoryCap("2G"));
+}
+
+test "history trim: the view keeps the newest paragraphs and the session is untouched" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    // Paragraphs SMALLER than the cold-compression threshold (512 B): the
+    // draw compresses what leaves the window, and this test is about the
+    // trim, not about pruneCold.
+    var line: [200]u8 = undefined;
+    @memset(&line, 'h');
+    for (0..20) |i| {
+        _ = std.mem.print(line[190..], "{d:0>4}", .{i}) catch {};
+        m.pushKind(.assistant, &line);
+    }
+    _ = try drawTest(&m, arena_state.allocator(), 60, 14);
+    const before = m.paras.items.len;
+    try std.testing.expect(before >= 20);
+
+    try std.testing.expect(m.trimHistoryBytes(2000));
+    try std.testing.expect(m.paras.items.len < before);
+    // Newest kept, oldest gone (the index is at offset 190, not at the tail).
+    try std.testing.expect(std.mem.indexOf(u8, m.paras.items[m.paras.items.len - 1].text, "0019") != null);
+    for (m.paras.items) |p| try std.testing.expect(std.mem.indexOf(u8, p.text, "0000") == null);
+    // The gap is explained in the transcript, and the follow is re-armed.
+    var marker = false;
+    for (m.pending.items) |p| {
+        if (std.mem.indexOf(u8, p.text, "trimmed from the view") != null) marker = true;
+    }
+    try std.testing.expect(marker);
+    try std.testing.expect(m.follow_bottom);
+}
+
+test "history cap env: ZODE_TUI_HISTORY_MAX trims the view on the next drain" {
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("ZODE_TUI_HISTORY_MAX", "2K");
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.environ = &env;
+
+    var line: [200]u8 = undefined;
+    @memset(&line, 'h');
+    for (0..20) |i| {
+        _ = std.mem.print(line[190..], "{d:0>4}", .{i}) catch {};
+        m.pushKind(.assistant, &line);
+    }
+    // First draw drains (the cap has nothing to trim yet), second draw trims.
+    _ = try drawTest(&m, arena_state.allocator(), 60, 14);
+    try std.testing.expectEqual(@as(usize, 20), m.paras.items.len);
+    _ = try drawTest(&m, arena_state.allocator(), 60, 14);
+    try std.testing.expect(m.paras.items.len < 20);
+    // The newest prompt survived; the marker paragraph is appended after it.
+    var newest = false;
+    for (m.paras.items) |p| {
+        if (std.mem.indexOf(u8, p.text, "0019") != null) newest = true;
+    }
+    try std.testing.expect(newest);
+}

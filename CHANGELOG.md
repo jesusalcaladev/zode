@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - mouse ownership, pill find, and double-click selection (tui) [`c3ea5070`](https://github.com/jesusalcaladev/zode/commit/c3ea5070)
 - turn the repo into a plugin workspace (plugins) [`29740a63`](https://github.com/jesusalcaladev/zode/commit/29740a63)
 - keyword marketplace in the TUI and a real plugin CLI (plugins) [`56532136`](https://github.com/jesusalcaladev/zode/commit/56532136)
+- opt-in cap for the in-memory transcript (tui) [`e2035927`](https://github.com/jesusalcaladev/zode/commit/e2035927)
 
 ### Bug Fixes
 
@@ -126,7 +127,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - fast TUI gates using the installed ui_frame binary (tools) [`4ca01872`](https://github.com/jesusalcaladev/zode/commit/4ca01872)
 - smaller release binary and bounded memory for long sessions (tui) [`f519fb79`](https://github.com/jesusalcaladev/zode/commit/f519fb79)
-- drop unwinding tables from the release binary (build) [`2ae25802`](https://github.com/jesusalcaladev/zode/commit/2ae25802)
+- drop unwinding tables from the release binary (build) [`dd8351a6`](https://github.com/jesusalcaladev/zode/commit/dd8351a6)
 
 ### Tests
 

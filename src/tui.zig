@@ -457,6 +457,31 @@ fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     return textcase.contains(haystack, needle);
 }
 
+/// `ZODE_TUI_HISTORY_MAX`: a byte size with an optional K/M/G suffix. Junk
+/// and 0 mean "no cap", so a typo can never throw the transcript away.
+pub fn parseHistoryCap(raw: []const u8) usize {
+    if (raw.len == 0) return 0;
+    var mult: usize = 1;
+    var digits = raw;
+    switch (std.ascii.toLower(raw[raw.len - 1])) {
+        'k' => {
+            mult = 1024;
+            digits = raw[0 .. raw.len - 1];
+        },
+        'm' => {
+            mult = 1024 * 1024;
+            digits = raw[0 .. raw.len - 1];
+        },
+        'g' => {
+            mult = 1024 * 1024 * 1024;
+            digits = raw[0 .. raw.len - 1];
+        },
+        else => {},
+    }
+    const n = std.fmt.parseInt(usize, digits, 10) catch return 0;
+    return n *| mult;
+}
+
 /// Compact terminal workspace: scrollable history, contextual work indicators,
 /// a borderless multiline prompt, and the composer's footer — the mascot, its
 /// legend and the session's numbers, all inside the prompt's own surface.
@@ -1288,6 +1313,12 @@ pub const Model = struct {
     /// When the automatic cache prune last ran (ms clock), so a big RSS does
     /// not re-clear the render cache on every tick.
     last_prune_ms: u64 = 0,
+    /// `ZODE_TUI_HISTORY_MAX` (bytes, 0 = keep everything). The in-memory
+    /// transcript is the one thing that grows with the SESSION, not with the
+    /// draft, so a very long session can opt into dropping its oldest
+    /// paragraphs from the VIEW while the session file keeps every byte.
+    history_cap: usize = 0,
+    history_cap_resolved: bool = false,
 
     /// Spinner (counters, no alloc).
     busy: bool = false,
@@ -8129,9 +8160,59 @@ pub const Model = struct {
     /// Moves `pending` to `paras`. Called by draw; `pub` so the tests can check
     /// what got enqueued without setting up an `Io` (draw needs one).
     pub fn drainPending(self: *Model) void {
+        // Before the lock: the trim resets through `clearHistory`, which locks.
+        self.maybeTrimHistory();
         self.lock();
         defer self.unlock();
         self.drainPendingLocked();
+    }
+
+    /// Applies `ZODE_TUI_HISTORY_MAX` when the reader is at the bottom (never
+    /// move what they are reading). The environment is read once.
+    fn maybeTrimHistory(self: *Model) void {
+        if (!self.history_cap_resolved) {
+            const env = self.environ orelse return;
+            self.history_cap_resolved = true;
+            self.history_cap = if (env.get("ZODE_TUI_HISTORY_MAX")) |raw| parseHistoryCap(raw) else 0;
+        }
+        if (self.history_cap == 0 or !self.follow_bottom) return;
+        _ = self.trimHistoryBytes(self.history_cap);
+    }
+
+    /// Drops the OLDEST paragraphs from the in-memory transcript until it
+    /// fits `cap` bytes. The session file keeps everything: this is the
+    /// view's memory, not the conversation.
+    ///
+    /// It resets through `clearHistory` (the one place that knows every
+    /// index-bearing structure) after moving the kept tail out, so no stale
+    /// paragraph index can survive the shift.
+    pub fn trimHistoryBytes(self: *Model, cap: usize) bool {
+        if (cap == 0 or self.paras.items.len == 0) return false;
+        var total: usize = 0;
+        for (self.paras.items) |p| total += p.text.len;
+        if (total <= cap) return false;
+        var k: usize = 0;
+        while (k < self.paras.items.len and total > cap) : (k += 1) {
+            total -= self.paras.items[k].text.len;
+        }
+        // Never trim everything: the newest paragraphs are what is being read.
+        if (k >= self.paras.items.len) k = self.paras.items.len - 1;
+        if (k == 0) return false;
+
+        var keep: std.ArrayList(Para) = .empty;
+        defer keep.deinit(self.allocator);
+        keep.appendSlice(self.allocator, self.paras.items[k..]) catch return false;
+        // Hand the tail to `keep` BEFORE the reset frees `paras`.
+        self.paras.items.len = k;
+        self.clearHistory();
+        self.paras.appendSlice(self.allocator, keep.items) catch {
+            for (keep.items) |p| freePara(self.allocator, p);
+            keep.clearRetainingCapacity();
+            return false;
+        };
+        keep.clearRetainingCapacity(); // the texts belong to `paras` now
+        self.pushInfoFmt("\u{2026} {d} older entries trimmed from the view (the session file keeps them)", .{k});
+        return true;
     }
 
     /// Takes the finished `!` commands out of the queue and hands them to the
