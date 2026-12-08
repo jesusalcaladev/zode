@@ -209,6 +209,14 @@ Project-level `zig build test` is the primary gate (the full test suite); `tools
 - `/free-auto` — rotate between free models of providers that have a key; quotas cause rotation.
 - `/skills` / `/skill <name>` — list and load skills from `.zode/skills/<name>/SKILL.md` (project) or `~/.config/zode/skills/<name>/SKILL.md` (personal). Only name + description enter the prompt (budget = 1 % of `ZODE_CONTEXT_LIMIT`). Project overrides global; no merge.
 
+## 10. Plugins
+
+Plugins are declarative: a `plugin.json` contributes instructions to the system prompt and a tool allowlist hint. They never execute code.
+
+- `/plugin list | search <q> | info <name>` — what is bundled and what is installed.
+- `/plugin install <name>` / `remove <name>` / `enable <name>` / `disable <name>`.
+- The repo is a workspace: each bundled plugin is its own package under `plugins/<name>/`, and `zig build plugin-check` fails if the workspace and the catalog in `src/lib/plugins.zig` disagree. See `plugins/README.md` to add one.
+
 ## Where each doc lives
 
 | File | For |

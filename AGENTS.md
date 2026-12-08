@@ -101,6 +101,16 @@ zig test src/chat.zig            # SSE parser tests
 - `ZODE_REMOTE_URL` / `ZODE_REMOTE_TOKEN`: remote session endpoint for `/remote` (Phase 13). The token is only sent as a Bearer header, never printed.
 - `ZODE_RESUME=1` / `ZODE_DBG_ERR=1`
 
+## Workspace layout
+
+The repo is a workspace: the app is the root module (`src/`), and every bundled
+plugin is its own package under `plugins/<name>/` (`plugin.json` + `README.md`,
+contract in `plugins/schema/plugin.schema.json`). The catalog that ships inside
+the binary lives in `src/lib/plugins.zig`, and `zig build plugin-check` (also in
+`rc-check`) fails if a package has no catalog entry or the reverse. The app is
+not moved under `apps/`: a Zig module cannot import outside its root directory,
+so re-rooting `src/` would rewrite `build.zig`, every tool and CI in one step.
+
 ## Architecture map
 
 ```

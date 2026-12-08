@@ -268,3 +268,42 @@ test "plugins: a parsed manifest owns its strings" {
     try std.testing.expectEqualStrings("2.0", m.version);
     try std.testing.expectEqualStrings("read", m.tools[0]);
 }
+
+test "plugins: the workspace packages match the bundled catalog" {
+    // The repo is a workspace: `plugins/<name>/plugin.json` is the package,
+    // and the catalog in this file is what ships in the binary. They must not
+    // drift: adding a package without its catalog entry (or the reverse) is a
+    // plugin that exists in one place only.
+    const io = std.testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    var dir = std.Io.Dir.cwd().openDir(io, "plugins", .{ .iterate = true }) catch
+        return error.TestUnexpectedResult;
+    defer dir.close(io);
+    var it = dir.iterate();
+    var seen: [catalog.len]bool = @splat(false);
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .directory) continue;
+        const path = try std.fmt.allocPrint(a, "plugins/{s}/plugin.json", .{entry.name});
+        const data = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 * 1024)) catch |err| switch (err) {
+            // schema/ and friends are not plugin packages.
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        const m = try parse(a, data);
+        const cat = findInCatalog(m.name) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqualStrings(entry.name, m.name);
+        try std.testing.expectEqualStrings(cat.description, m.description);
+        try std.testing.expectEqualStrings(cat.version, m.version);
+        try std.testing.expectEqualStrings(cat.instructions, m.instructions);
+        try std.testing.expectEqual(cat.tools.len, m.tools.len);
+        for (cat.tools, m.tools) |x, y| try std.testing.expectEqualStrings(x, y);
+        for (catalog, 0..) |c, i| {
+            if (std.mem.eql(u8, c.name, m.name)) seen[i] = true;
+        }
+    }
+    // And the other direction: every catalog entry has its package folder.
+    for (seen) |s| try std.testing.expect(s);
+}

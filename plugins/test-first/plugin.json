@@ -1,0 +1,8 @@
+{
+  "name": "test-first",
+  "description": "Add a failing test before implementing a behavior",
+  "version": "1.0.0",
+  "instructions": "For every new behavior, write a test that fails first, then implement until it passes. Name tests for the behavior they pin.",
+  "tools": ["read", "bash"],
+  "enabled": true
+}

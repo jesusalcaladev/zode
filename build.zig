@@ -331,6 +331,18 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_tests.step);
 
+    // The plugins workspace is its own package tree: `plugins/<name>/plugin.json`
+    // is the source of truth for a bundled plugin, and the catalog in
+    // `src/lib/plugins.zig` is what ships in the binary. This step runs the one
+    // test that keeps both directions in sync, without the whole suite.
+    const plugin_tests = b.addTest(.{
+        .root_module = test_mod,
+        .filters = &.{"workspace packages"},
+    });
+    const run_plugin_tests = b.addRunArtifact(plugin_tests);
+    const plugin_check_step = b.step("plugin-check", "Validate the plugins workspace against the bundled catalog");
+    plugin_check_step.dependOn(&run_plugin_tests.step);
+
     // ── the design harness ────────────────────────────────────────────
     //
     // Renders scripted scenes of the TUI and prints them as ANSI text:

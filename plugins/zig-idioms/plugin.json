@@ -1,0 +1,8 @@
+{
+  "name": "zig-idioms",
+  "description": "Zig 0.17 idioms: explicit allocators, error unions, no C deps",
+  "version": "1.0.0",
+  "instructions": "When writing Zig, use explicit allocators, prefer error unions over exceptions, and never add a C dependency. Keep modules pure and testable.",
+  "tools": ["bash"],
+  "enabled": true
+}

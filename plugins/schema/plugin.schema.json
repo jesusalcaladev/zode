@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zode.dev/plugin.schema.json",
+  "title": "zode plugin manifest",
+  "description": "A declarative plugin: it contributes instructions to the system prompt and a tool allowlist hint. It never executes code.",
+  "type": "object",
+  "required": ["name", "description"],
+  "additionalProperties": true,
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$",
+      "description": "Must match the folder name. Lowercase letters, digits and dashes."
+    },
+    "description": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "default": "1.0.0" },
+    "instructions": {
+      "type": "string",
+      "maxLength": 16384,
+      "description": "Appended to the system prompt while the plugin is enabled."
+    },
+    "tools": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Tool names the plugin says it needs. A routing hint, not a grant."
+    },
+    "enabled": { "type": "boolean", "default": true }
+  }
+}

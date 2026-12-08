@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the pill viewer can copy and expand (tui) [`a37c5458`](https://github.com/jesusalcaladev/zode/commit/a37c5458)
 - the prompt rail is on by default (tui) [`dafe0b43`](https://github.com/jesusalcaladev/zode/commit/dafe0b43)
 - mouse ownership, pill find, and double-click selection (tui) [`c3ea5070`](https://github.com/jesusalcaladev/zode/commit/c3ea5070)
+- turn the repo into a plugin workspace (plugins) [`abe4a07d`](https://github.com/jesusalcaladev/zode/commit/abe4a07d)
 
 ### Bug Fixes
 
@@ -60,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Escape keeps the autocomplete popup closed (tui) [`df456932`](https://github.com/jesusalcaladev/zode/commit/df456932)
 - point the ASCII banner guard at tui_banner.zig (tools) [`6bff9172`](https://github.com/jesusalcaladev/zode/commit/6bff9172)
 - memory ownership and bounded hook input (hooks,plugins) [`2ad69f83`](https://github.com/jesusalcaladev/zode/commit/2ad69f83)
-- own the plugin cache, remote index and session search scratch (memory) [`84ec1cb5`](https://github.com/jesusalcaladev/zode/commit/84ec1cb5)
+- own the plugin cache, remote index and session search scratch (memory) [`ee9d1a1a`](https://github.com/jesusalcaladev/zode/commit/ee9d1a1a)
 
 ### Chores
 
