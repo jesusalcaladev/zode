@@ -14,12 +14,13 @@ pub fn build(b: *std.Build) void {
     // (nm/llvm-size on the unstripped binary, and tools/measure.py in a pty):
     //
     //   ReleaseSafe + strip   4.87 MB   (5,105,384 bytes, re-measured on 0.17)
-    //   ReleaseSmall + strip  3.00 MB   (3,149,152 bytes)   <--
+    //   ReleaseSmall + strip  2.85 MB   (2,990,584 bytes)   <--
     //
     // The 2.20/1.34 MB figures this table used to carry were from the 0.16
     // tree. On 0.17 the codegen and the features added since nearly tripled
-    // it; the last 127 KB came from no longer forcing stack tracing into a
-    // stripped binary (see `std_options` in main.zig).
+    // it; the last 285 KB came from two cuts that lose nothing: no stack
+    // tracing in a stripped binary (127 KB, see `std_options` in main.zig)
+    // and no unwind tables (158 KB, see `exe_mod.unwind_tables` below).
     //
     // And it costs no speed, at least in what is visible at startup: measure.py
     // gives 11 ms / 6.22 MB RSS with ReleaseSafe against 6 ms / 5.79 MB with
@@ -125,6 +126,11 @@ pub fn build(b: *std.Build) void {
     // `-Dstrip=false` as a no-op, and the binary came out stripped anyway.
     // `false` has to be written down for it to mean anything.
     exe_mod.strip = strip;
+    // No unwinding happens in this binary: Zig panics abort, and the signal
+    // handler explicitly does not unwind. The .eh_frame tables were 158 KB
+    // of pure weight (measured: 3,149,152 -> 2,990,584 bytes); the debug
+    // build keeps its defaults so real crash analysis still works there.
+    exe_mod.unwind_tables = .none;
     const exe = b.addExecutable(.{
         .name = "zode",
         .root_module = exe_mod,

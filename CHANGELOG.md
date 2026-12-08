@@ -125,7 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Performance
 
 - fast TUI gates using the installed ui_frame binary (tools) [`4ca01872`](https://github.com/jesusalcaladev/zode/commit/4ca01872)
-- smaller release binary and bounded memory for long sessions (tui) [`d1580b01`](https://github.com/jesusalcaladev/zode/commit/d1580b01)
+- smaller release binary and bounded memory for long sessions (tui) [`f519fb79`](https://github.com/jesusalcaladev/zode/commit/f519fb79)
+- drop unwinding tables from the release binary (build) [`2ae25802`](https://github.com/jesusalcaladev/zode/commit/2ae25802)
 
 ### Tests
 
