@@ -36,6 +36,7 @@ const kittyKeyboardPop = @import("lib/termseq.zig").kittyKeyboardPop;
 const termseq = @import("lib/termseq.zig");
 const skills = @import("lib/skills.zig");
 const ask = @import("lib/ask.zig");
+const plugin_cli = @import("plugin_cli.zig");
 const lsp_manager = @import("lsp/manager.zig");
 const mcp_manager = @import("mcp/manager.zig");
 const theme = @import("lib/theme.zig");
@@ -717,6 +718,11 @@ pub fn main(init: std.process.Init) !u8 {
         }
         if (std.mem.eql(u8, arg0, "--models")) {
             return runModels(init.gpa, init.io, init.environ_map);
+        }
+        // `zode plugin …` is the headless marketplace: no TTY, and the same
+        // core the TUI picker uses.
+        if (std.mem.eql(u8, arg0, "plugin") or std.mem.eql(u8, arg0, "plugins")) {
+            return plugin_cli.run(init.gpa, init.io, init.environ_map, &it);
         }
         if (std.mem.eql(u8, arg0, "acp") or std.mem.eql(u8, arg0, "--acp")) {
             return acp_server.run(init.gpa, init.io, init.environ_map);

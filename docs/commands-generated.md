@@ -41,7 +41,7 @@ Do not edit by hand — the table there is the one the TUI uses.
 | `/add-dir` | add/list additional directories for this session: /add-dir [path] | `[path]` |
 | `/vim` | toggle vim keybindings for the input editor | — |
 | `/keybinds` | custom key bindings: list \| set <key> <command> \| reset | — |
-| `/plugin` | plugin marketplace: list \| search <q> \| install\|remove\|info\|enable\|disable <name> | — |
+| `/plugin` | plugin marketplace: (no args) picker \| list \| search <q> \| install\|remove\|info\|enable\|disable <name> | — |
 | `/remote` | remote sessions: status \| list \| pull <id> \| push <id> \| sync [local\|remote] | — |
 | `/ticks` | toggle periodic check-ins while a turn is parked (off by default) | — |
 | `/bg` | background commands: list \| kill <id> \| killall | — |

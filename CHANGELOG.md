@@ -46,7 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the pill viewer can copy and expand (tui) [`a37c5458`](https://github.com/jesusalcaladev/zode/commit/a37c5458)
 - the prompt rail is on by default (tui) [`dafe0b43`](https://github.com/jesusalcaladev/zode/commit/dafe0b43)
 - mouse ownership, pill find, and double-click selection (tui) [`c3ea5070`](https://github.com/jesusalcaladev/zode/commit/c3ea5070)
-- turn the repo into a plugin workspace (plugins) [`abe4a07d`](https://github.com/jesusalcaladev/zode/commit/abe4a07d)
+- turn the repo into a plugin workspace (plugins) [`29740a63`](https://github.com/jesusalcaladev/zode/commit/29740a63)
+- keyword marketplace in the TUI and a real plugin CLI (plugins) [`e79a7961`](https://github.com/jesusalcaladev/zode/commit/e79a7961)
 
 ### Bug Fixes
 

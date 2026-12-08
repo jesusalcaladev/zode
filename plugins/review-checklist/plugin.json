@@ -3,6 +3,16 @@
   "description": "Structured code review with severity lines and evidence",
   "version": "1.0.0",
   "instructions": "When reviewing code, report findings as SEVERITY: high|medium|low with a file:line and the concrete risk. Never invent a result you did not check.",
-  "tools": ["read", "grep", "bash"],
+  "tools": [
+    "read",
+    "grep",
+    "bash"
+  ],
+  "tags": [
+    "review",
+    "security",
+    "quality",
+    "checklist"
+  ],
   "enabled": true
 }

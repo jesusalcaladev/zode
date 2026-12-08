@@ -583,7 +583,12 @@ pub fn cmdPlugin(m: *tui.Model, arg: ?[]const u8) void {
     const a = m.allocator;
     const root = agent.project_info.root() orelse agent.project_info.cwd();
     var it = std.mem.tokenizeScalar(u8, arg orelse "", ' ');
-    const op = it.next() orelse "list";
+    const op = it.next() orelse {
+        // Bare `/plugin`: the interactive marketplace. `list` stays the
+        // scriptable text form.
+        openPluginPicker(m);
+        return;
+    };
     const name = it.next();
 
     if (std.mem.eql(u8, op, "search")) {
@@ -667,6 +672,81 @@ pub fn cmdPlugin(m: *tui.Model, arg: ?[]const u8) void {
         return;
     }
     m.pushInfoFmt("plugin: unknown operation '{s}'", .{op});
+}
+
+/// Tag of the plugin marketplace picker. It has no special refilter branch:
+/// the default one reads the label, which carries the tags.
+const plugin_picker_tag: u32 = 0x504C4747; // "PLGG"
+
+fn findInstalledPlugin(installed: []const pluginstore.Installed, name: []const u8) ?pluginstore.Installed {
+    for (installed) |it| {
+        if (std.mem.eql(u8, it.name, name)) return it;
+    }
+    return null;
+}
+
+fn joinTags(tags: []const []const u8, buf: []u8) []const u8 {
+    var n: usize = 0;
+    for (tags, 0..) |t, i| {
+        if (i > 0 and n < buf.len) {
+            buf[n] = ' ';
+            n += 1;
+        }
+        const take = @min(t.len, buf.len - n);
+        @memcpy(buf[n..][0..take], t[0..take]);
+        n += take;
+    }
+    return buf[0..n];
+}
+
+/// The interactive marketplace: one row per bundled plugin, filtered by the
+/// picker's own box (name + tags), Enter installs. The installed state is read
+/// ONCE here; the filter never touches the disk.
+pub fn openPluginPicker(m: *tui.Model) void {
+    const gpa = m.allocator;
+    const root = agent.project_info.root() orelse agent.project_info.cwd();
+    const installed: []pluginstore.Installed = if (m.io_ready)
+        pluginstore.discover(gpa, m.io, m.environ, root) catch &.{}
+    else
+        &.{};
+    defer if (installed.len > 0) pluginstore.freeInstalled(gpa, installed);
+
+    const items = gpa.alloc(tui.PickerItem, plugins_mod.catalog.len) catch return;
+    for (plugins_mod.catalog, 0..) |e, i| {
+        var tag_buf: [160]u8 = undefined;
+        const tags = joinTags(e.tags, &tag_buf);
+        const state: []const u8 = if (findInstalledPlugin(installed, e.name)) |inst|
+            (if (inst.manifest.enabled) "installed \u{00b7} enabled" else "installed \u{00b7} disabled")
+        else
+            "available";
+        items[i] = .{
+            .label = std.fmt.allocPrint(gpa, "{s}  {s}", .{ e.name, tags }) catch "",
+            .desc = std.fmt.allocPrint(gpa, "{s} \u{00b7} {s}", .{ state, e.description }) catch "",
+        };
+    }
+    m.openPickerIdx(plugin_picker_tag, "Plugins \u{00b7} Enter installs \u{00b7} Esc closes", items, onPluginPick, null);
+}
+
+fn onPluginPick(m: *tui.Model, _: u32, index: usize) void {
+    if (index >= plugins_mod.catalog.len) return;
+    const e = plugins_mod.catalog[index];
+    if (!m.io_ready) {
+        m.pushInfoFmt("plugin: installing {s} needs a live terminal IO", .{e.name});
+        return;
+    }
+    const root = agent.project_info.root() orelse agent.project_info.cwd();
+    const path = pluginstore.install(m.allocator, m.io, root, e.name) catch |err| {
+        switch (err) {
+            error.AlreadyInstalled => m.pushInfoFmt("plugin: {s} is already installed", .{e.name}),
+            else => m.pushInfoFmt("plugin: install {s} failed ({t})", .{ e.name, err }),
+        }
+        return;
+    };
+    m.allocator.free(path);
+    // The system prompt is composed from the cached list: dropping it is what
+    // makes the instructions apply on the NEXT turn, no restart.
+    pluginstore.invalidate();
+    m.pushFeedbackFmt("plugin: installed {s} \u{00b7} instructions apply from the next turn", .{e.name});
 }
 
 /// `/keybinds`: list, set or reset the user's custom key -> command map.
@@ -2960,7 +3040,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/add-dir", .desc = "add/list additional directories for this session: /add-dir [path]", .key_hint = "[path]" },
     .{ .key = "/vim", .desc = "toggle vim keybindings for the input editor" },
     .{ .key = "/keybinds", .desc = "custom key bindings: list | set <key> <command> | reset" },
-    .{ .key = "/plugin", .desc = "plugin marketplace: list | search <q> | install|remove|info|enable|disable <name>" },
+    .{ .key = "/plugin", .desc = "plugin marketplace: (no args) picker | list | search <q> | install|remove|info|enable|disable <name>" },
     .{ .key = "/remote", .desc = "remote sessions: status | list | pull <id> | push <id> | sync [local|remote]" },
     .{ .key = "/ticks", .desc = "toggle periodic check-ins while a turn is parked (off by default)" },
     .{ .key = "/bg", .desc = "background commands: list | kill <id> | killall", .palette_visible = false },

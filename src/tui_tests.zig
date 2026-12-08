@@ -9828,3 +9828,31 @@ test "transcript: double click selects the word under the pointer" {
     try std.testing.expectEqual(@as(u16, 0), m.selection_start.?.col);
     try std.testing.expectEqual(m.selectable_width - 1, m.selection_end.?.col);
 }
+
+test "plugin picker: a tag filters to its row and Enter keeps the original index" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+
+    commands_mod.openPluginPicker(&m);
+    try std.testing.expect(m.pickerActive());
+
+    // "tdd" is a TAG only: neither the name nor the description of test-first
+    // says it. Typing it must still find the row.
+    for ("tdd") |c| {
+        const one = [_]u8{c};
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = c, .text = &one } });
+    }
+    try std.testing.expectEqual(@as(usize, 1), m.picker_filtered.items.len);
+
+    // Enter runs the callback with the ORIGINAL catalog index, not the
+    // position in the filtered list. With no live IO it reports instead of
+    // installing (the message names the row it resolved).
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.enter } });
+    var found = false;
+    for (m.pending.items) |p| {
+        if (std.mem.indexOf(u8, p.text, "installing test-first") != null) found = true;
+    }
+    try std.testing.expect(found);
+}

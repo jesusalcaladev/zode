@@ -21,9 +21,11 @@ plugins/
    digits or `-`, and must match the folder).
 2. Add the same entry to the bundled catalog in `src/lib/plugins.zig`, or the
    test `plugins: the workspace packages match the bundled catalog` fails.
-3. `zig build test` validates it: the manifest is parsed by the same code the
+3. Write `tags`: they are the keywords `zode plugin search` and the `/plugin`
+   picker filter on, so a plugin is findable by concept and not only by name.
+4. `zig build test` validates it: the manifest is parsed by the same code the
    app uses, and the catalog and the workspace must agree on name,
-   description, version, instructions and tools.
+   description, version, instructions, tools and tags.
 
 ## Why the app is not under `apps/`
 

@@ -213,8 +213,9 @@ Project-level `zig build test` is the primary gate (the full test suite); `tools
 
 Plugins are declarative: a `plugin.json` contributes instructions to the system prompt and a tool allowlist hint. They never execute code.
 
-- `/plugin list | search <q> | info <name>` — what is bundled and what is installed.
-- `/plugin install <name>` / `remove <name>` / `enable <name>` / `disable <name>`.
+- `/plugin` (no arguments) opens the marketplace picker: every bundled plugin with its tags, filtered as you type (name AND tags), `Enter` installs.
+- `/plugin list | search <q> | info <name>` — the text forms; `install <name>`, `remove <name>`, `enable <name>`, `disable <name>` change the project's copy.
+- Headless, for scripts: `zode plugin list | search <keywords> [--json] | info <name> | install <name> | remove <name> | enable <name> | disable <name>`. Search is ANDed: every word must match the name, a tag or the description, ranked name > tag > description > fuzzy.
 - The repo is a workspace: each bundled plugin is its own package under `plugins/<name>/`, and `zig build plugin-check` fails if the workspace and the catalog in `src/lib/plugins.zig` disagree. See `plugins/README.md` to add one.
 
 ## Where each doc lives

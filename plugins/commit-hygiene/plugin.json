@@ -3,6 +3,15 @@
   "description": "Conventional commits and small, test-backed changes",
   "version": "1.0.0",
   "instructions": "Write conventional commit messages (feat|fix|docs|test|refactor|chore). Keep each change small and back it with a passing test.",
-  "tools": ["bash", "read"],
+  "tools": [
+    "bash",
+    "read"
+  ],
+  "tags": [
+    "git",
+    "commit",
+    "workflow",
+    "conventions"
+  ],
   "enabled": true
 }
