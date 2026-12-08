@@ -1851,6 +1851,13 @@ pub fn cmdSecurityReview(m: *tui.Model, arg: ?[]const u8) void {
 }
 
 /// `/context`: gauge of context used against the limit and the budget.
+/// `/prune`: release memory that can be rebuilt. It never touches the
+/// transcript, the session file or the draft's text.
+pub fn cmdPrune(m: *tui.Model) void {
+    const r = m.pruneMemory(true);
+    m.pushInfoFmt("pruned: {d} cached paragraphs, {d} undo snapshots \u{00b7} transcript and session untouched", .{ r.segs, r.undo });
+}
+
 pub fn cmdContext(m: *tui.Model) void {
     _ = agent.ensureSession(m, m.allocator);
     var astate = std.heap.ArenaAllocator.init(m.allocator);
@@ -3048,6 +3055,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/branch", .desc = "fork the current session into a new branch", .key_hint = "[title]" },
     .{ .key = "/resume", .desc = "resume the last session" },
     .{ .key = "/context", .desc = "tokens used vs budget, and what compaction will do" },
+    .{ .key = "/prune", .desc = "release rebuildable memory now (render cache, undo snapshots, old prompt history)" },
     .{ .key = "/inspect", .desc = "workbench inspector (runtime-truth): overview | context|git|session", .key_hint = "context|git|session", .palette_visible = true },
     .{ .key = "/tasks", .desc = "task panel with blockers and priorities (task graph)", .palette_visible = true },
     .{ .key = "/view", .desc = "workbench view mode (presentation only): normal|focus|flow|review", .key_hint = "normal|focus|flow|review", .palette_visible = true },

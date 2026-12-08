@@ -136,6 +136,8 @@ Two tiers, applied until the request is under budget:
 
 Check where you stand with `/context` (window, budget, source of the limit, compaction mode, elided count, verified facts).
 
+For the memory side of a long session: `/prune` releases what can be rebuilt (render cache, undo snapshots, old prompt history) without touching the transcript, the session file or your draft. It also runs by itself, shallow, when the process passes 1 GiB of RSS (at most once a minute). Undo snapshots and prompt history are also capped by bytes, so a huge draft cannot pin tens of megabytes.
+
 ### Facts and files
 
 Two things keep a long session honest that compaction alone cannot:

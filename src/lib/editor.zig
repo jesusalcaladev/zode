@@ -23,6 +23,13 @@ pub const max_bytes: usize = 256 * 1024;
 /// mutation sites and a cursor-recovery algorithm; snapshots are one code path
 /// and fit the "radical simplicity" rule.
 pub const max_undo: usize = 64;
+/// The count alone is not a bound: a snapshot is the WHOLE buffer, so 64 of
+/// them on a 256 KB draft is 16 MB held forever. The oldest snapshots go
+/// first, which is what a bounded undo is expected to forget.
+pub const max_undo_bytes: usize = 4 * 1024 * 1024;
+/// Prompt history is persisted to disk; 100 entries of a 256 KB prompt would
+/// be 25 MB of memory and file. Oldest entries go first.
+pub const max_history_bytes: usize = 1024 * 1024;
 
 const UndoEntry = struct {
     text: []u8,
@@ -63,6 +70,10 @@ pub const Editor = struct {
     visual_lines: usize = 1,
     undo_stack: std.ArrayList(UndoEntry) = .empty,
     redo_stack: std.ArrayList(UndoEntry) = .empty,
+    /// Bytes held by the two stacks, kept so the byte cap costs nothing per
+    /// keystroke (summing the snapshots on every edit would scan 16 MB).
+    undo_bytes: usize = 0,
+    redo_bytes: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator) Editor {
         return .{ .gpa = gpa };
@@ -86,6 +97,18 @@ pub const Editor = struct {
         self.undo_stack.clearRetainingCapacity();
         for (self.redo_stack.items) |e| self.gpa.free(e.text);
         self.redo_stack.clearRetainingCapacity();
+        self.undo_bytes = 0;
+        self.redo_bytes = 0;
+    }
+
+    /// Public face of the above, for `/prune`: the snapshots are rebuildable
+    /// (they only make undo possible), so releasing them is safe.
+    pub fn dropUndo(self: *Editor) void {
+        self.clearUndoStacks();
+    }
+
+    pub fn undoDepth(self: *const Editor) usize {
+        return self.undo_stack.items.len;
     }
 
     /// Snapshot the text BEFORE a mutation. `single` marks a one-grapheme edit
@@ -115,12 +138,20 @@ pub const Editor = struct {
             self.gpa.free(copy);
             return;
         };
+        self.undo_bytes += copy.len;
+        // Byte cap: the OLDEST snapshot is the farthest undo, so it goes first.
+        while (self.undo_stack.items.len > 1 and self.undo_bytes > max_undo_bytes) {
+            const old = self.undo_stack.orderedRemove(0);
+            self.undo_bytes -= old.text.len;
+            self.gpa.free(old.text);
+        }
         self.clearRedo();
     }
 
     fn clearRedo(self: *Editor) void {
         for (self.redo_stack.items) |e| self.gpa.free(e.text);
         self.redo_stack.clearRetainingCapacity();
+        self.redo_bytes = 0;
     }
 
     fn pushRedo(self: *Editor) void {
@@ -130,7 +161,16 @@ pub const Editor = struct {
             .cursor = self.cursor,
             .end_cursor = self.cursor,
             .single = false,
-        }) catch self.gpa.free(copy);
+        }) catch {
+            self.gpa.free(copy);
+            return;
+        };
+        self.redo_bytes += copy.len;
+        while (self.redo_stack.items.len > 1 and self.redo_bytes > max_undo_bytes) {
+            const old = self.redo_stack.orderedRemove(0);
+            self.redo_bytes -= old.text.len;
+            self.gpa.free(old.text);
+        }
     }
 
     fn restoreEntry(self: *Editor, e: UndoEntry) void {
@@ -148,6 +188,7 @@ pub const Editor = struct {
     pub fn undo(self: *Editor) bool {
         if (self.undo_stack.items.len == 0) return false;
         const snap = self.undo_stack.orderedRemove(self.undo_stack.items.len - 1);
+        self.undo_bytes -= snap.text.len;
         self.pushRedo();
         self.restoreEntry(snap);
         return true;
@@ -157,6 +198,7 @@ pub const Editor = struct {
     pub fn redo(self: *Editor) bool {
         if (self.redo_stack.items.len == 0) return false;
         const snap = self.redo_stack.orderedRemove(self.redo_stack.items.len - 1);
+        self.redo_bytes -= snap.text.len;
         // The inverse of an undo goes back on the undo stack. It is not an
         // independent edit, so it must never be grouped with typing.
         const copy = self.gpa.dupe(u8, self.buf.items) catch return false;
@@ -169,6 +211,8 @@ pub const Editor = struct {
             self.gpa.free(copy);
             return false;
         };
+        // No trim here: the undo we just consumed freed at least this much.
+        self.undo_bytes += copy.len;
         self.restoreEntry(snap);
         return true;
     }
@@ -211,10 +255,7 @@ pub const Editor = struct {
         self.clear();
         try self.insert(s);
         self.cursor = 0;
-        for (self.undo_stack.items) |e| self.gpa.free(e.text);
-        self.undo_stack.clearRetainingCapacity();
-        for (self.redo_stack.items) |e| self.gpa.free(e.text);
-        self.redo_stack.clearRetainingCapacity();
+        self.clearUndoStacks();
     }
 
     pub fn insertChar(self: *Editor, c: u8) !void {
@@ -702,7 +743,21 @@ pub const Editor = struct {
                 self.gpa.free(copy);
             }
         }
+        self.trimHistory();
         self.clear();
+    }
+
+    /// Drops the oldest history entries until the byte cap holds. Cheap
+    /// enough to run on every commit (the history is short) and from
+    /// `/prune`.
+    pub fn trimHistory(self: *Editor) void {
+        var total: usize = 0;
+        for (self.history.items) |h| total += h.len;
+        while (self.history.items.len > 1 and total > max_history_bytes) {
+            const old = self.history.orderedRemove(0);
+            total -= old.len;
+            self.gpa.free(old);
+        }
     }
 
     /// ↑: previous prompt. Returns false if there is no more.
@@ -1932,4 +1987,42 @@ test "selection: double click selects a word, triple click a line" {
     try e.load("a\u{00f1}b cd");
     e.selectWordAt(1);
     try std.testing.expectEqualStrings("a\u{00f1}b", e.selectedText());
+}
+
+test "undo: the byte cap evicts the oldest snapshots" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    var chunk: [16 * 1024]u8 = undefined;
+    @memset(&chunk, 'a');
+    var i: usize = 0;
+    while (i < 12) : (i += 1) try e.insert(&chunk); // 192 KB
+
+    // Each pair makes two full-size snapshots (~192 KB): the count stays
+    // low while the BYTES would pass 4 MB without the cap.
+    i = 0;
+    while (i < 20) : (i += 1) {
+        e.deleteWordBefore();
+        try e.insert(&chunk);
+    }
+    try std.testing.expect(e.undo_bytes <= max_undo_bytes);
+    try std.testing.expect(e.undo_stack.items.len < max_undo);
+    try std.testing.expect(e.undo());
+}
+
+test "history: the byte cap keeps the newest prompts" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    var chunk: [100 * 1024]u8 = undefined;
+    @memset(&chunk, 'h');
+    var i: usize = 0;
+    while (i < 12) : (i += 1) {
+        chunk[0] = 'a' + @as(u8, @intCast(i)); // distinct, so no dedupe
+        try e.insert(&chunk);
+        e.commit();
+    }
+    var total: usize = 0;
+    for (e.history.items) |h| total += h.len;
+    try std.testing.expect(total <= max_history_bytes);
+    try std.testing.expect(e.history.items.len < 12);
+    try std.testing.expect(e.history.items.len > 0);
 }

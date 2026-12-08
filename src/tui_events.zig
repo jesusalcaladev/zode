@@ -782,6 +782,14 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 var s = diag_mod.sample(self.io);
                 s.seq = self.diag_seq;
                 self.diag_monitor.push(s);
+                // Long sessions: a big RSS at this point is the render cache
+                // doing its job, not a crash about to happen. Drop what is
+                // rebuilt anyway, at most once a minute.
+                const now = clickNowMs(ctx);
+                if (tui.Model.autoPruneDue(s.vm_rss_kb, now -| self.last_prune_ms)) {
+                    _ = self.pruneMemory(false);
+                    self.last_prune_ms = now;
+                }
             }
             // Phase 19: a parked turn may need a scheduled prompt or a periodic
             // check-in even when no model iteration is running. The same door

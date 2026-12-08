@@ -77,7 +77,12 @@ var child_env_live: bool = false;
 /// `runtime_safety`: a ReleaseFast build (and any build with safety off) had no
 /// handler at all, so a bad pointer took the process down without a word.
 pub const std_options: std.Options = .{
-    .allow_stack_tracing = true,
+    // Stack traces only exist where their data does: with debug info. Forcing
+    // them on in the stripped release cost 127 KB (measured: 3,278,808 vs
+    // 3,149,152 bytes) for frame ADDRESSES nobody can resolve. The crash log
+    // still gets the panic message and the faulting `pc:` (see handleSegfault),
+    // and `zig build debug` keeps full symbolized traces.
+    .allow_stack_tracing = !builtin.strip_debug_info,
     .enable_segfault_handler = true,
 };
 

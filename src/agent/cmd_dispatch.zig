@@ -121,6 +121,8 @@ pub fn submit(m: *tui.Model, input: []const u8, ctx: Ctx) !void {
         m.pushInfoFmt("· periodic check-ins {s}", .{if (m.tick_state.enabled) "on" else "off"});
     } else if (std.mem.eql(u8, cmd, "context")) {
         commands_mod.cmdContext(m);
+    } else if (std.mem.eql(u8, cmd, "prune")) {
+        commands_mod.cmdPrune(m);
     } else if (std.mem.eql(u8, cmd, "inspect")) {
         commands_mod.cmdInspect(m, arg);
     } else if (std.mem.eql(u8, cmd, "tasks")) {

@@ -538,6 +538,10 @@ pub const PasteBlock = struct {
 /// twelve short lines are still readable inline, 2 KB of one line is not.
 pub const paste_pill_min_lines: usize = 12;
 pub const paste_pill_min_bytes: usize = 2048;
+/// Total body bytes kept across all pills of the draft. More than this can
+/// never be sent as one prompt anyway (the send cap is the same), and an
+/// orphaned pill body would otherwise live until the next submit.
+pub const paste_blocks_max_bytes: usize = ed.max_bytes;
 
 /// The pill text for block `id`: `[Pasted #1 · 120 lines]`.
 pub fn pastePill(buf: []u8, id: u32, lines: usize) []const u8 {
@@ -1281,6 +1285,9 @@ pub const Model = struct {
     /// no allocator, so the UI thread can read while a worker pushes.
     diag_monitor: diag_mod.Monitor = .{},
     diag_seq: usize = 0,
+    /// When the automatic cache prune last ran (ms clock), so a big RSS does
+    /// not re-clear the render cache on every tick.
+    last_prune_ms: u64 = 0,
 
     /// Spinner (counters, no alloc).
     busy: bool = false,
@@ -8223,6 +8230,44 @@ pub const Model = struct {
         self.plan.clear();
     }
 
+    /// The RSS threshold and cooldown of the automatic prune. Pure so the
+    /// policy is testable without a process to measure.
+    pub const auto_prune_rss_kb: usize = 1024 * 1024; // 1 GiB
+    pub const auto_prune_interval_ms: u64 = 60_000;
+
+    pub fn autoPruneDue(rss_kb: usize, since_ms: u64) bool {
+        return rss_kb >= auto_prune_rss_kb and since_ms >= auto_prune_interval_ms;
+    }
+
+    /// Releases memory that can be REBUILT, without touching the transcript,
+    /// the session or the user's draft. `deep` also drops the undo snapshots
+    /// and trims the prompt history (both are recoverable: undo history is
+    /// not user data, and history is capped by bytes anyway).
+    ///
+    /// The tick calls it with `deep = false` when RSS crosses the threshold;
+    /// `/prune` is the manual door.
+    pub fn pruneMemory(self: *Model, deep: bool) struct { segs: usize, undo: usize } {
+        const segs = self.seg_cache.items.len;
+        self.clearSegCache();
+        self.cache_from = null;
+        // The live paragraph's lines point into this arena; forget them in
+        // the same breath or the next draw would reuse a dangling slice.
+        self.live_lines = &.{};
+        self.live_hash = 0;
+        if (self.live_inited) {
+            self.live_lines_arena.deinit();
+            self.live_lines_arena = .init(self.allocator);
+        }
+        var undo: usize = 0;
+        if (deep) {
+            undo = self.ed.undoDepth();
+            self.ed.dropUndo();
+            self.ed.trimHistory();
+        }
+        self.requestRedraw();
+        return .{ .segs = segs, .undo = undo };
+    }
+
     /// "There is work pending" snapshot under a single lock (the getters take
     /// the lock, so they cannot be called from inside).
     ///
@@ -10692,6 +10737,10 @@ fn storePasteBlock(self: *Model, data: []const u8) ?struct { id: u32, lines: usi
         if (c == '\n') lines += 1;
     }
     if (lines < paste_pill_min_lines) return null;
+    // The draft's pills together cannot exceed what one message could send.
+    var held: usize = 0;
+    for (self.paste_blocks.items) |b| held += b.text.len;
+    if (held + data.len > paste_blocks_max_bytes) return null;
     const copy = self.allocator.dupe(u8, data) catch return null;
     const id = self.paste_next_id;
     self.paste_blocks.append(self.allocator, .{ .id = id, .text = copy, .lines = lines }) catch {

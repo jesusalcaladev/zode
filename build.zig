@@ -13,8 +13,13 @@ pub fn build(b: *std.Build) void {
     // ReleaseSafe + strip, and now ReleaseSmall + strip. Measured on THIS tree
     // (nm/llvm-size on the unstripped binary, and tools/measure.py in a pty):
     //
-    //   ReleaseSafe + strip   2.20 MB   (.text 1.82 MB · .rodata 0.51 MB)
-    //   ReleaseSmall + strip  1.34 MB   (.text 0.86 MB · .rodata 0.38 MB)   <--
+    //   ReleaseSafe + strip   4.87 MB   (5,105,384 bytes, re-measured on 0.17)
+    //   ReleaseSmall + strip  3.00 MB   (3,149,152 bytes)   <--
+    //
+    // The 2.20/1.34 MB figures this table used to carry were from the 0.16
+    // tree. On 0.17 the codegen and the features added since nearly tripled
+    // it; the last 127 KB came from no longer forcing stack tracing into a
+    // stripped binary (see `std_options` in main.zig).
     //
     // And it costs no speed, at least in what is visible at startup: measure.py
     // gives 11 ms / 6.22 MB RSS with ReleaseSafe against 6 ms / 5.79 MB with

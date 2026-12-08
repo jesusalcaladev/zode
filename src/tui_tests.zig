@@ -9856,3 +9856,46 @@ test "plugin picker: a tag filters to its row and Enter keeps the original index
     }
     try std.testing.expect(found);
 }
+
+test "paste: the draft's pills together are capped by the send size" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    var big: [ed.max_bytes - 64]u8 = undefined;
+    for (&big, 0..) |*c, i| c.* = if (i % 100 == 99) '\n' else 'x';
+    tui.insertIntoInput(&m, &big);
+    try std.testing.expectEqual(@as(usize, 1), m.paste_blocks.items.len);
+
+    // A second pill would hold more than one message can ever send, so it
+    // goes inline: one block, and the text really grew by the whole paste.
+    tui.insertIntoInput(&m, &big);
+    try std.testing.expectEqual(@as(usize, 1), m.paste_blocks.items.len);
+    try std.testing.expect(m.ed.text().len > big.len);
+}
+
+test "prune: drops rebuildable caches and keeps the transcript and draft" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.pushKind(.user, "hello");
+    m.pushKind(.assistant, "world");
+    _ = try drawTest(&m, arena_state.allocator(), 60, 14);
+    // AFTER the draw: pushKind enqueues and the draw drains into `paras`.
+    const paras_before = m.paras.items.len;
+    try std.testing.expect(m.seg_cache.items.len > 0);
+    try m.ed.insert("draft");
+
+    const r = m.pruneMemory(true);
+    try std.testing.expect(r.segs > 0);
+    try std.testing.expectEqual(@as(usize, 0), m.seg_cache.items.len);
+    try std.testing.expectEqual(paras_before, m.paras.items.len);
+    try std.testing.expectEqualStrings("draft", m.ed.text());
+}
+
+test "auto prune only fires past the RSS threshold and the cooldown" {
+    try std.testing.expect(!Model.autoPruneDue(500 * 1024, 999_999));
+    try std.testing.expect(!Model.autoPruneDue(Model.auto_prune_rss_kb, 1000));
+    try std.testing.expect(Model.autoPruneDue(Model.auto_prune_rss_kb, Model.auto_prune_interval_ms));
+}
