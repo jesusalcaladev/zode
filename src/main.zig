@@ -534,6 +534,9 @@ fn runTui(init: std.process.Init) !u8 {
     defer agent.shutdownUserConfig();
     defer agent.shutdownBuffers(); // the 1 MiB body buffer (see `bodyBuf`)
     agent.loadUserConfig();
+    // The footer template is config, but the Model owns its copy (the command
+    // arena outlives the process, yet ownership in one place is simpler).
+    if (agent.user_config.settings.statusline) |fmt| model.setStatusline(fmt);
     // Phase 13.3: the user's keybinding map is loaded once at startup, from
     // the same config.json the Settings screen persists. A malformed entry is
     // skipped by the pure parser; the defaults stay in force for that key.

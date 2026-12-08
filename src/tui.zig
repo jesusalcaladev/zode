@@ -1493,6 +1493,9 @@ pub const Model = struct {
     /// "empty", because "not yet" is the one that should look up again.
     status_model_len: usize = 0,
     status_model_buf: [128]u8 = undefined,
+    /// The user's footer template (allocator-owned). Empty = the built-in
+    /// right group. `setStatusline` is the one door that changes it.
+    statusline_fmt: []u8 = &.{},
     /// Compact session cost for the footer, published by the worker at turn
     /// end. Computed ONCE from the cached price catalogue; the paint path only
     /// copies these bytes, so a 60 fps redraw never reads a file or races the
@@ -2009,6 +2012,7 @@ pub const Model = struct {
         for (self.queue_view_items.items) |it| self.allocator.free(it.text);
         self.queue_view_items.deinit(self.allocator);
         self.paste_buf.deinit(self.allocator);
+        if (self.statusline_fmt.len > 0) self.allocator.free(self.statusline_fmt);
         clearPasteBlocks(self);
         self.paste_blocks.deinit(self.allocator);
         for (self.stashed_paste_blocks.items) |b| self.allocator.free(b.text);
@@ -8482,6 +8486,15 @@ pub const Model = struct {
         self.redraw_requested.store(true, .seq_cst);
     }
 
+    /// Sets the footer template (empty restores the built-in right group).
+    /// The model owns the copy; `/statusline` is the live door and
+    /// `config.json` `settings.statusline` is the persistent one.
+    pub fn setStatusline(self: *Model, tmpl: []const u8) void {
+        if (self.statusline_fmt.len > 0) self.allocator.free(self.statusline_fmt);
+        self.statusline_fmt = self.allocator.dupe(u8, tmpl) catch &.{};
+        self.requestRedraw();
+    }
+
     /// Scrolls the history up (`n` > 0) or down, in display lines.
     ///
     /// The anchor is clamped to `[0, max_offset]` on EVERY call, and that clamp
@@ -13772,6 +13785,21 @@ pub fn drawStateFooter(
         rn += 1;
     }
 
+    // The user's own statusline, when configured, IS the right group. It is
+    // pre-clipped to the room so the tail-drop loop cannot remove it whole,
+    // and the built-in context fallback below stays off: the template decides
+    // what is shown.
+    const custom_line = renderStatusline(self, arena);
+    if (custom_line) |custom| {
+        const room: u16 = if (right_edge > left_core + 2) right_edge - left_core - 2 else 0;
+        var cbuf: [textcap.scratchFor(512)]u8 = undefined;
+        const shown = textcap.clipInto(custom, room, &cbuf);
+        right[0] = .{ .text = arena.dupe(u8, shown) catch "", .style = theme.ink2 };
+        rn = 1;
+        ctx_start = null;
+        latest_idx = null;
+    }
+
     // The right group gives up pieces, from the tail, until the state fits.
     //
     // The tail is the cost first, then the scroll hint, the throughput and the
@@ -13860,7 +13888,7 @@ pub fn drawStateFooter(
     // drops from the TAIL — so on a narrow terminal the gauge vanished exactly
     // when a long session made it most useful. Fall back to a compact form in
     // the left group, which is never reordered by the tail-drop loop.
-    if (!ctx_visible and (agent.ctx_used != 0 or agent.ctx_real)) {
+    if (custom_line == null and !ctx_visible and (agent.ctx_used != 0 or agent.ctx_real)) {
         var cb: [16]u8 = undefined;
         const txt = std.mem.print(&cb, "ctx {d}%", .{agent.ctx_pct}) catch "";
         var ctx_style = theme.status;
@@ -14174,6 +14202,101 @@ pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) voi
 
 /// A piece of the footer's right-hand group, with its style.
 pub const InfoSeg = struct { text: []const u8, style: vaxis.Style };
+
+/// Expands the user's statusline template. Returns null when none is set.
+///
+/// Placeholders: `{model}` `{mode}` `{context}` `{tokens}` `{limit}` `{queue}`
+/// `{session}` `{cwd}` `{view}` `{effort}`. `{{` and `}}` are literal braces,
+/// and an UNKNOWN placeholder stays literal: a typo must be visible, not
+/// silently empty.
+pub fn renderStatusline(m: *Model, arena: std.mem.Allocator) ?[]const u8 {
+    const fmt: []const u8 = m.statusline_fmt;
+    if (fmt.len == 0) return null;
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < fmt.len) {
+        if (fmt[i] == '{') {
+            if (i + 1 < fmt.len and fmt[i + 1] == '{') {
+                out.append(arena, '{') catch return null;
+                i += 2;
+                continue;
+            }
+            const close = std.mem.indexOfScalarPos(u8, fmt, i + 1, '}') orelse {
+                out.appendSlice(arena, fmt[i..]) catch return null;
+                break;
+            };
+            const key = fmt[i + 1 .. close];
+            if (statuslineValue(m, arena, key)) |v| {
+                out.appendSlice(arena, v) catch return null;
+            } else {
+                out.appendSlice(arena, fmt[i .. close + 1]) catch return null;
+            }
+            i = close + 1;
+            continue;
+        }
+        if (fmt[i] == '}' and i + 1 < fmt.len and fmt[i + 1] == '}') {
+            out.append(arena, '}') catch return null;
+            i += 2;
+            continue;
+        }
+        out.append(arena, fmt[i]) catch return null;
+        i += 1;
+    }
+    return out.items;
+}
+
+/// One placeholder's value, or null when the name is unknown (the caller
+/// keeps it literal). A KNOWN placeholder with nothing to say is "".
+fn statuslineValue(m: *Model, arena: std.mem.Allocator, key: []const u8) ?[]const u8 {
+    var num: [24]u8 = undefined;
+    if (std.mem.eql(u8, key, "model")) {
+        const model = agent.curAnswering();
+        if (model.len > 0) return model;
+        if (m.status_model_len > 0) return m.status_model_buf[0..m.status_model_len];
+        const def = agent.activeProviderDef(m.environ orelse agent.environ_global);
+        return if (def.default_model.len > 0) def.default_model else null;
+    }
+    if (std.mem.eql(u8, key, "mode")) {
+        return switch (agent.currentPermMode()) {
+            .default => "build",
+            .accept_edits => "accept-edits",
+            .read_only => "plan",
+            .bypass => "bypass",
+        };
+    }
+    if (std.mem.eql(u8, key, "context")) {
+        if (agent.ctx_used == 0 and !agent.ctx_real) return "";
+        return arena.dupe(u8, std.mem.print(&num, "{d}%", .{agent.ctx_pct}) catch "") catch null;
+    }
+    if (std.mem.eql(u8, key, "tokens")) {
+        const used: u64 = if (agent.ctx_used > 0) @intCast(agent.ctx_used) else 0;
+        return arena.dupe(u8, shortCount(&num, used)) catch null;
+    }
+    if (std.mem.eql(u8, key, "limit")) {
+        const lim = compaction.contextLimit(m.environ orelse agent.environ_global);
+        return arena.dupe(u8, shortCount(&num, if (lim > 0) @intCast(lim) else 0)) catch null;
+    }
+    if (std.mem.eql(u8, key, "queue")) {
+        return arena.dupe(u8, std.mem.print(&num, "{d}", .{m.queuedCount()}) catch "") catch null;
+    }
+    if (std.mem.eql(u8, key, "session")) {
+        const s = m.session orelse return "";
+        return arena.dupe(u8, &s.id) catch null;
+    }
+    if (std.mem.eql(u8, key, "cwd")) return agent.project_info.cwd();
+    if (std.mem.eql(u8, key, "view")) return m.view_mode.name();
+    if (std.mem.eql(u8, key, "effort")) return agent.effectiveEffort().label();
+    return null;
+}
+
+/// `54000` -> `54.0k`, `1300000` -> `1.3M`. One decimal reads a gauge; the
+/// exact number is what `/context` is for.
+fn shortCount(buf: []u8, n: u64) []const u8 {
+    const f: f64 = @floatFromInt(n);
+    if (n >= 1_000_000) return std.mem.print(buf, "{d:.1}M", .{f / 1_000_000.0}) catch "";
+    if (n >= 1_000) return std.mem.print(buf, "{d:.1}k", .{f / 1_000.0}) catch "";
+    return std.mem.print(buf, "{d}", .{n}) catch "";
+}
 
 /// The RIGHT zone of the footer: the model name.
 ///

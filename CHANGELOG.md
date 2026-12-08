@@ -48,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - mouse ownership, pill find, and double-click selection (tui) [`c3ea5070`](https://github.com/jesusalcaladev/zode/commit/c3ea5070)
 - turn the repo into a plugin workspace (plugins) [`29740a63`](https://github.com/jesusalcaladev/zode/commit/29740a63)
 - keyword marketplace in the TUI and a real plugin CLI (plugins) [`56532136`](https://github.com/jesusalcaladev/zode/commit/56532136)
-- opt-in cap for the in-memory transcript (tui) [`e2035927`](https://github.com/jesusalcaladev/zode/commit/e2035927)
+- opt-in cap for the in-memory transcript (tui) [`c8cd3907`](https://github.com/jesusalcaladev/zode/commit/c8cd3907)
+- a personal statusline (tui) [`7870328e`](https://github.com/jesusalcaladev/zode/commit/7870328e)
 
 ### Bug Fixes
 

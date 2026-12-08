@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · statusline · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -98,6 +98,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "pillfind", .fill = scenePillFind },
         .{ .name = "select", .fill = sceneSelect },
         .{ .name = "dragsel", .fill = sceneDragSel },
+        .{ .name = "statusline", .fill = sceneStatusline },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -481,6 +482,13 @@ fn scenePillFind(m: *tui.Model) void {
     tui.insertIntoInput(m, &log);
     _ = m.openPillView(0);
     _ = m.pillViewSearchSet("xxx");
+}
+
+/// The user's own footer line: the right group is the expanded template.
+fn sceneStatusline(m: *tui.Model) void {
+    m.pushKind(.user, "make the footer mine");
+    m.pushKind(.assistant, "Done: the right side is the template now.");
+    m.setStatusline("{model} \u{00b7} {mode} \u{00b7} {queue}q \u{00b7} {view}");
 }
 
 /// A range selected in the composer: the next key replaces it.

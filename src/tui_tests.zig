@@ -9970,3 +9970,45 @@ test "history cap env: ZODE_TUI_HISTORY_MAX trims the view on the next drain" {
     }
     try std.testing.expect(newest);
 }
+
+test "statusline: placeholders expand, unknown ones stay literal, braces escape" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    tui.setStatusModel(&m, "kimi-k2.6");
+
+    m.setStatusline("{model} \u{00b7} {mode} \u{00b7} q{queue} \u{00b7} {nope} \u{00b7} {{lit}}");
+    const line = tui.renderStatusline(&m, arena).?;
+    try std.testing.expect(std.mem.startsWith(u8, line, "kimi-k2.6 \u{00b7} "));
+    try std.testing.expect(std.mem.indexOf(u8, line, "{mode}") == null);
+    try std.testing.expect(std.mem.indexOf(u8, line, "q0") != null);
+    // A typo is visible, and the escape is a literal brace.
+    try std.testing.expect(std.mem.indexOf(u8, line, "{nope}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line, "{lit}") != null);
+
+    m.setStatusline("");
+    try std.testing.expect(tui.renderStatusline(&m, arena) == null);
+}
+
+test "statusline: a configured line is painted in the footer" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    tui.setStatusModel(&m, "kimi-k2.6");
+    m.setStatusline("{model} \u{00b7} {queue} queued \u{00b7} {cwd}");
+
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    try std.testing.expect(findRow(s, "0 queued") != null);
+}
+
+test "/statusline sets and clears the footer template" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    commands_mod.cmdStatusline(&m, "{model} {mode}");
+    try std.testing.expectEqualStrings("{model} {mode}", m.statusline_fmt);
+    commands_mod.cmdStatusline(&m, "off");
+    try std.testing.expectEqual(@as(usize, 0), m.statusline_fmt.len);
+}

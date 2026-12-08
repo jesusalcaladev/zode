@@ -207,6 +207,18 @@ Everything is optional; an empty `{}` is valid.
 
 The `settings` object also accepts `mode`: `interactive` (default) or `auto`.
 
+`settings.statusline` replaces the footer's right group with your own line:
+
+```json
+{ "settings": { "statusline": "{model} · ctx {context} · {queue}q · {cwd}" } }
+```
+
+Placeholders: `{model}` `{mode}` `{context}` `{tokens}` `{limit}` `{queue}`
+`{session}` `{cwd}` `{view}` `{effort}`. `{{` and `}}` are literal braces, and
+an unknown placeholder stays literal so a typo is visible. `/statusline
+<template>` sets it for the session and `/statusline off` restores the
+built-in segments.
+
 ```json
 {
   "provider": "my-vllm",

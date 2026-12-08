@@ -35,6 +35,10 @@ pub const Settings = struct {
     /// Agent mode: interactive (default) or auto.
     mode: ?[]const u8 = null,
     output_style: ?[]const u8 = null,
+    /// Custom footer line (right side), e.g. `"{model} · ctx {context} · {cwd}"`.
+    /// Empty/unset keeps the built-in segments. Placeholders are documented in
+    /// `docs/settings.md`; `/statusline` sets it live.
+    statusline: ?[]const u8 = null,
     effort: ?[]const u8 = null,
     permission_mode: ?[]const u8 = null,
     compaction: ?[]const u8 = null,
@@ -226,6 +230,9 @@ pub fn parse(arena: std.mem.Allocator, data: []const u8, path: []const u8) !Conf
             }
             if (so.get("output_style")) |v| {
                 if (v == .string) cfg.settings.output_style = try arena.dupe(u8, v.string);
+            }
+            if (so.get("statusline")) |v| {
+                if (v == .string) cfg.settings.statusline = try arena.dupe(u8, v.string);
             }
             if (so.get("effort")) |v| {
                 if (v == .string) cfg.settings.effort = try arena.dupe(u8, v.string);

@@ -1851,6 +1851,29 @@ pub fn cmdSecurityReview(m: *tui.Model, arg: ?[]const u8) void {
 }
 
 /// `/context`: gauge of context used against the limit and the budget.
+/// `/statusline`: the personal footer line. Placeholders are expanded by the
+/// TUI; `off` restores the built-in segments. The setting is per-session here;
+/// `settings.statusline` in config.json makes it stick.
+pub fn cmdStatusline(m: *tui.Model, arg: ?[]const u8) void {
+    const raw = std.mem.trim(u8, arg orelse "", " \t\r\n");
+    if (raw.len == 0) {
+        if (m.statusline_fmt.len == 0) {
+            m.pushInfo("statusline: built-in (set one with /statusline <template>)");
+        } else {
+            m.pushInfoFmt("statusline: {s}", .{m.statusline_fmt});
+        }
+        m.pushInfo("placeholders: {model} {mode} {context} {tokens} {limit} {queue} {session} {cwd} {view} {effort} \u{00b7} off clears");
+        return;
+    }
+    if (std.ascii.eqlIgnoreCase(raw, "off") or std.ascii.eqlIgnoreCase(raw, "clear")) {
+        m.setStatusline("");
+        m.pushFeedback("statusline: built-in");
+        return;
+    }
+    m.setStatusline(raw);
+    m.pushFeedbackFmt("statusline set for this session (config.json keeps it): {s}", .{raw});
+}
+
 /// `/prune`: release memory that can be rebuilt. It never touches the
 /// transcript, the session file or the draft's text.
 pub fn cmdPrune(m: *tui.Model) void {
@@ -3056,6 +3079,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/resume", .desc = "resume the last session" },
     .{ .key = "/context", .desc = "tokens used vs budget, and what compaction will do" },
     .{ .key = "/prune", .desc = "release rebuildable memory now (render cache, undo snapshots, old prompt history)" },
+    .{ .key = "/statusline", .desc = "show or set the footer line: /statusline <template> | off" },
     .{ .key = "/inspect", .desc = "workbench inspector (runtime-truth): overview | context|git|session", .key_hint = "context|git|session", .palette_visible = true },
     .{ .key = "/tasks", .desc = "task panel with blockers and priorities (task graph)", .palette_visible = true },
     .{ .key = "/view", .desc = "workbench view mode (presentation only): normal|focus|flow|review", .key_hint = "normal|focus|flow|review", .palette_visible = true },

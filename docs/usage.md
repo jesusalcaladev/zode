@@ -136,7 +136,7 @@ Two tiers, applied until the request is under budget:
 
 Check where you stand with `/context` (window, budget, source of the limit, compaction mode, elided count, verified facts).
 
-For the memory side of a long session: `/prune` releases what can be rebuilt (render cache, undo snapshots, old prompt history) without touching the transcript, the session file or your draft. It also runs by itself, shallow, when the process passes 1 GiB of RSS (at most once a minute). Undo snapshots and prompt history are also capped by bytes, so a huge draft cannot pin tens of megabytes.
+For the memory side of a long session: `/prune` releases what can be rebuilt (render cache, undo snapshots, old prompt history) without touching the transcript, the session file or your draft. It also runs by itself, shallow, when the process passes 1 GiB of RSS (at most once a minute). Undo snapshots and prompt history are also capped by bytes, so a huge draft cannot pin tens of megabytes. With `ZODE_TUI_HISTORY_MAX=<bytes>` the view also drops its oldest paragraphs (the session file keeps them).
 
 ### Facts and files
 
@@ -219,6 +219,12 @@ Plugins are declarative: a `plugin.json` contributes instructions to the system 
 - `/plugin list | search <q> | info <name>` — the text forms; `install <name>`, `remove <name>`, `enable <name>`, `disable <name>` change the project's copy.
 - Headless, for scripts: `zode plugin list | search <keywords> [--json] | info <name> | install <name> | remove <name> | enable <name> | disable <name>`. Search is ANDed: every word must match the name, a tag or the description, ranked name > tag > description > fuzzy.
 - The repo is a workspace: each bundled plugin is its own package under `plugins/<name>/`, and `zig build plugin-check` fails if the workspace and the catalog in `src/lib/plugins.zig` disagree. See `plugins/README.md` to add one.
+
+## 11. Make it yours
+
+- `/statusline "<template>"` (or `settings.statusline` in `config.json`) replaces the footer's right side. Placeholders: `{model} {mode} {context} {tokens} {limit} {queue} {session} {cwd} {view} {effort}`; `{{`/`}}` are literal braces; `/statusline off` restores the built-in segments.
+- `/keybinds`, `/style`, `/output`, `/dots`, `/diff-color`, `/vim`: keys, output style, transcript density, prompt rail, diff palette and modal editing.
+- `ZODE_NO_ANIMATION=1` / `ZODE_REDUCED_MOTION=1` calm the mascot; `NO_COLOR` drops colour.
 
 ## Where each doc lives
 
