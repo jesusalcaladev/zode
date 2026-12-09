@@ -4600,30 +4600,7 @@ pub fn cmdRewind(m: *tui.Model, arg: ?[]const u8) void {
     }
 
     if (n_turns == 0) {
-        const count = m.checkpoints.len;
-        if (count == 0) {
-            m.pushInfo("nothing to rewind: no turn has changed any file yet");
-            return;
-        }
-        var buf: [2048]u8 = undefined;
-        var w: std.Io.Writer = .fixed(&buf);
-        w.print("checkpoints (most recent first):\n", .{}) catch {};
-        var i: usize = count;
-        var shown: usize = 0;
-        while (i > 0 and shown < 20) {
-            i -= 1;
-            const cp = &m.checkpoints.items[i];
-            shown += 1;
-            w.print("  {d}. {s} ({d} file{s}, {d} undoable)\n", .{
-                shown,
-                cp.labelOf(),
-                cp.fileCount(),
-                if (cp.fileCount() == 1) "" else "s",
-                cp.undoable(),
-            }) catch {};
-        }
-        w.print("use /rewind N to undo the last N turns", .{}) catch {};
-        m.pushInfo(w.buffered());
+        openRewindPicker(m);
         return;
     }
 
@@ -4698,6 +4675,50 @@ pub fn cmdRewind(m: *tui.Model, arg: ?[]const u8) void {
         m.pushInfoFmt("{d} skipped, {d} failed", .{ total_skipped, total_failed });
     }
     if (total_undone > 0) agent.setStatusWithZo(m, .done, "Rewound");
+}
+
+/// Tag of the rewind picker (no special refilter branch).
+const rewind_tag: u32 = 0x52574E44; // "RWND"
+
+/// The checkpoints as a picker, newest first. Picking does NOT apply it: it
+/// loads the confirmed command (`/rewind N yes`) into the composer, so the
+/// existing dry-run gate and the chance to change N survive one Enter.
+fn openRewindPicker(m: *tui.Model) void {
+    const n = m.checkpoints.len;
+    if (n == 0) {
+        m.pushInfo("nothing to rewind: no turn has changed any file yet");
+        return;
+    }
+    const gpa = m.allocator;
+    const items = gpa.alloc(tui.PickerItem, n) catch return;
+    // The checkpoint stack is already newest-first (index 0 is the last turn).
+    var shown: usize = 0;
+    while (shown < n) : (shown += 1) {
+        const cp = &m.checkpoints.items[shown];
+        const files: usize = cp.fileCount();
+        items[shown] = .{
+            .label = std.fmt.allocPrint(gpa, "{d}. {s} \u{00b7} {d} file{s}", .{
+                shown + 1,
+                cp.labelOf(),
+                files,
+                if (files == 1) "" else "s",
+            }) catch "",
+            .desc = std.fmt.allocPrint(gpa, "{d} undoable \u{00b7} /rewind {d} yes", .{ cp.undoable(), shown + 1 }) catch "",
+        };
+    }
+    m.openPickerIdx(rewind_tag, "Rewind \u{00b7} Enter loads /rewind N yes \u{00b7} Esc closes", items, onRewindPick, null);
+}
+
+fn onRewindPick(m: *tui.Model, _: u32, index: usize) void {
+    if (m.hasDraft()) {
+        m.pushInfo("rewind: clear the input first (Ctrl+C), then pick again");
+        return;
+    }
+    var buf: [48]u8 = undefined;
+    const cmd = std.mem.print(&buf, "/rewind {d} yes", .{index + 1}) catch return;
+    m.ed.load(cmd) catch return;
+    m.ed.moveToEnd();
+    m.pushInfo("Enter applies it: those turns' file changes come back");
 }
 
 /// `/iter [n]`: set or show per-session iteration budget.

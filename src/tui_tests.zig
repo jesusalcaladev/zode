@@ -10049,3 +10049,25 @@ test "notify: only an unfocused window gets the turn-end notification" {
         }
     }
 }
+
+test "rewind picker: checkpoints newest first, picking loads the confirmed command" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+
+    m.beginCheckpoint("turn one");
+    m.snapshotFile("a.txt", "v1", true);
+    m.beginCheckpoint("turn two");
+    m.snapshotFile("b.txt", "v2", true);
+
+    commands_mod.cmdRewind(&m, null);
+    try std.testing.expect(m.pickerActive());
+    try std.testing.expectEqual(@as(usize, 2), m.picker_items.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, m.picker_items.items[0].label, "turn two") != null);
+
+    // Arrow to the OLDER checkpoint and pick it: the composer gets N=2.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.down } });
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.enter } });
+    try std.testing.expectEqualStrings("/rewind 2 yes", m.ed.text());
+}

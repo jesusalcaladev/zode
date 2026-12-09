@@ -50,7 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - keyword marketplace in the TUI and a real plugin CLI (plugins) [`56532136`](https://github.com/jesusalcaladev/zode/commit/56532136)
 - opt-in cap for the in-memory transcript (tui) [`c8cd3907`](https://github.com/jesusalcaladev/zode/commit/c8cd3907)
 - a personal statusline (tui) [`a2facaad`](https://github.com/jesusalcaladev/zode/commit/a2facaad)
-- notify when a turn ends while unfocused (tui) [`24444681`](https://github.com/jesusalcaladev/zode/commit/24444681)
+- notify when a turn ends while unfocused (tui) [`f270dcb9`](https://github.com/jesusalcaladev/zode/commit/f270dcb9)
+- a rewind picker (tui) [`a4d04b7a`](https://github.com/jesusalcaladev/zode/commit/a4d04b7a)
 
 ### Bug Fixes
 
