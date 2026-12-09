@@ -123,6 +123,8 @@ pub fn submit(m: *tui.Model, input: []const u8, ctx: Ctx) !void {
         commands_mod.cmdContext(m);
     } else if (std.mem.eql(u8, cmd, "prune")) {
         commands_mod.cmdPrune(m);
+    } else if (std.mem.eql(u8, cmd, "dashboard")) {
+        m.openDashboard();
     } else if (std.mem.eql(u8, cmd, "statusline")) {
         commands_mod.cmdStatusline(m, arg);
     } else if (std.mem.eql(u8, cmd, "inspect")) {

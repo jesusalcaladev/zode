@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · toolclick · toolread · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · statusline · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · toolclick · toolread · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · statusline · dashboard · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -101,6 +101,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "select", .fill = sceneSelect },
         .{ .name = "dragsel", .fill = sceneDragSel },
         .{ .name = "statusline", .fill = sceneStatusline },
+        .{ .name = "dashboard", .fill = sceneDashboard },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -491,6 +492,23 @@ fn sceneStatusline(m: *tui.Model) void {
     m.pushKind(.user, "make the footer mine");
     m.pushKind(.assistant, "Done: the right side is the template now.");
     m.setStatusline("{model} \u{00b7} {mode} \u{00b7} {queue}q \u{00b7} {view}");
+}
+
+/// The command center: every structured state on one screen.
+fn sceneDashboard(m: *tui.Model) void {
+    m.pushKind(.user, "where is everything?");
+    m.pushKind(.assistant, "One screen: here.");
+    var items: [plan_mod.max_items]plan_mod.Item = undefined;
+    const texts = [_][]const u8{ "read the state", "draw the cards", "ship it" };
+    for (0..3) |i| {
+        var it = plan_mod.Item{ .status = if (i == 0) .done else if (i == 1) .in_progress else .pending };
+        @memcpy(it.text[0..texts[i].len], texts[i]);
+        it.len = @intCast(texts[i].len);
+        items[i] = it;
+    }
+    _ = m.applyPlan(&items, 3);
+    _ = m.enqueueTurn(.{ .text = m.allocator.dupe(u8, "run the suite after this") catch return });
+    m.openDashboard();
 }
 
 /// A range selected in the composer: the next key replaces it.

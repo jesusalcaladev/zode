@@ -3080,6 +3080,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/context", .desc = "tokens used vs budget, and what compaction will do" },
     .{ .key = "/prune", .desc = "release rebuildable memory now (render cache, undo snapshots, old prompt history)" },
     .{ .key = "/statusline", .desc = "show or set the footer line: /statusline <template> | off" },
+    .{ .key = "/dashboard", .desc = "command center: turn, context, plan, queue, background, memory, session" },
     .{ .key = "/inspect", .desc = "workbench inspector (runtime-truth): overview | context|git|session", .key_hint = "context|git|session", .palette_visible = true },
     .{ .key = "/tasks", .desc = "task panel with blockers and priorities (task graph)", .palette_visible = true },
     .{ .key = "/view", .desc = "workbench view mode (presentation only): normal|focus|flow|review", .key_hint = "normal|focus|flow|review", .palette_visible = true },

@@ -546,6 +546,9 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     if (self.queue_view_active) {
         tui.drawQueueView(&p, width, height, self);
     }
+    if (self.dash_active) {
+        tui.drawDashboard(&p, width, height, self);
+    }
     // 51.9: the in-TUI file editor is topmost. It does not suspend the tty.
     if (self.file_ed_active) {
         tui.drawFileEditor(&p, width, height, self);

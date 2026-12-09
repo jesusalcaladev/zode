@@ -51,6 +51,7 @@ Do not edit by hand — the table there is the one the TUI uses.
 | `/context` | tokens used vs budget, and what compaction will do | — |
 | `/prune` | release rebuildable memory now (render cache, undo snapshots, old prompt history) | — |
 | `/statusline` | show or set the footer line: /statusline <template> \| off | — |
+| `/dashboard` | command center: turn, context, plan, queue, background, memory, session | — |
 | `/inspect` | workbench inspector (runtime-truth): overview \| context\|git\|session | `context\|git\|session` |
 | `/tasks` | task panel with blockers and priorities (task graph) | — |
 | `/view` | workbench view mode (presentation only): normal\|focus\|flow\|review | `normal\|focus\|flow\|review` |

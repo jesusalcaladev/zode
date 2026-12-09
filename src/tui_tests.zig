@@ -9989,7 +9989,12 @@ test "statusline: placeholders expand, unknown ones stay literal, braces escape"
 
     m.setStatusline("{model} \u{00b7} {mode} \u{00b7} q{queue} \u{00b7} {nope} \u{00b7} {{lit}}");
     const line = tui.renderStatusline(&m, arena).?;
-    try std.testing.expect(std.mem.startsWith(u8, line, "kimi-k2.6 \u{00b7} "));
+    // {model} expands to whatever the runtime says is answering (a global the
+    // other tests can leave set), so the assertion is that it EXPANDED to a
+    // non-empty value, not which name won.
+    try std.testing.expect(std.mem.indexOf(u8, line, "{model}") == null);
+    const first_sep = std.mem.indexOf(u8, line, " \u{00b7} ") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(first_sep > 0);
     try std.testing.expect(std.mem.indexOf(u8, line, "{mode}") == null);
     try std.testing.expect(std.mem.indexOf(u8, line, "q0") != null);
     // A typo is visible, and the escape is a literal brace.
@@ -10170,4 +10175,45 @@ test "tool result: an expanded file read is highlighted as a code block" {
     defer arena3.deinit();
     const s3 = try drawTest(&m, arena3.allocator(), 100, 30);
     try std.testing.expect(findRow(s3, "def main") == null);
+}
+
+test "dashboard: one screen shows the live state and any key closes it" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    tui.setStatusModel(&m, "kimi-k2.6");
+
+    var items: [plan_mod.max_items]plan_mod.Item = undefined;
+    for (0..4) |i| {
+        var it = plan_mod.Item{ .status = if (i < 2) .done else .pending };
+        it.text[0] = 'a' + @as(u8, @intCast(i));
+        it.len = 1;
+        items[i] = it;
+    }
+    _ = m.applyPlan(&items, 4);
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "queued prompt") });
+
+    m.openDashboard();
+    const s = try drawTest(&m, arena_state.allocator(), 100, 30);
+    try std.testing.expect(findRow(s, "DASHBOARD") != null);
+    try std.testing.expect(findRow(s, "TURN") != null);
+    try std.testing.expect(findRow(s, "CONTEXT") != null);
+    try std.testing.expect(findRow(s, "PLAN") != null);
+    try std.testing.expect(findRow(s, "2/4 (50%)") != null);
+    try std.testing.expect(findRow(s, "QUEUE") != null);
+    try std.testing.expect(findRow(s, "queued prompt") != null);
+    try std.testing.expect(findRow(s, "MEMORY") != null);
+    try std.testing.expect(findRow(s, "SESSION") != null);
+
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+    try m.ed.insert("draft");
+    // Any key is consumed by the panel: it never edits the hidden draft.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'x', .text = "x" } });
+    try std.testing.expectEqualStrings("draft", m.ed.text());
+    try std.testing.expect(m.dash_active);
+    // q closes it.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'q', .text = "q" } });
+    try std.testing.expect(!m.dash_active);
 }

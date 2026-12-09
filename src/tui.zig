@@ -779,6 +779,9 @@ pub const Model = struct {
     /// an owned snapshot so the draw never holds the queue lock.
     queue_view_active: bool = false,
     queue_view_sel: usize = 0,
+    /// The command center: one live screen with every piece of structured
+    /// state (turn, context, plan, queue, background, memory, session).
+    dash_active: bool = false,
     queue_view_items: std.ArrayList(QueueViewItem) = .empty,
     /// Context of the queued prompt currently loaded in the composer (see
     /// `QueuedEditCtx`). Cleared when the draft is sent or discarded.
@@ -6237,6 +6240,31 @@ pub const Model = struct {
         self.queue_view_active = false;
         self.freeQueueViewItems();
         self.requestRedraw();
+    }
+
+    /// Opens the dashboard. It is a full-surface view, so the others close:
+    /// two full-surface views at once would only fight over the frame.
+    pub fn openDashboard(self: *Model) void {
+        if (self.file_ed_active) self.closeFileEditor();
+        if (self.file_board_active) self.closeFileBoard();
+        if (self.listening_active) self.closeListening();
+        if (self.queue_view_active) self.closeQueueView();
+        if (self.pill_view_active) self.closePillView();
+        self.dash_active = true;
+        self.requestRedraw();
+    }
+
+    pub fn closeDashboard(self: *Model) void {
+        self.dash_active = false;
+        self.requestRedraw();
+    }
+
+    /// Keys while the dashboard is open. It has nothing to edit: q/Esc close,
+    /// everything else is consumed so a stray key cannot edit the hidden draft.
+    pub fn dashboardHandleKey(self: *Model, key: vaxis.Key) bool {
+        if (!self.dash_active) return false;
+        if (key.matches(vaxis.Key.escape, .{}) or key.matches('q', .{})) self.closeDashboard();
+        return true;
     }
 
     fn queueDropAt(self: *Model, idx: usize) void {
@@ -13539,6 +13567,192 @@ pub fn drawPillView(p: *Painter, width: u16, height: u16, self: *const Model) vo
     }
 }
 
+/// One column of the dashboard: a cursor that stops at `bottom` instead of
+/// painting past the panel.
+const DashCol = struct {
+    p: *Painter,
+    x: u16,
+    y: u16,
+    w: u16,
+    bottom: u16,
+
+    fn section(self: *DashCol, title: []const u8) void {
+        if (self.y + 1 >= self.bottom) return;
+        _ = self.p.putClipped(self.x, self.y, title, self.w, theme.brand_hi);
+        self.y += 1;
+    }
+
+    fn kv(self: *DashCol, label: []const u8, value: []const u8) void {
+        if (self.y >= self.bottom or value.len == 0) return;
+        var lb: [64]u8 = undefined;
+        const lab = std.mem.print(&lb, "{s: <12}", .{label}) catch label;
+        const x = self.p.putClipped(self.x, self.y, lab, self.w, theme.ink3);
+        _ = self.p.putClipped(x, self.y, value, self.w -| (x - self.x), theme.ink);
+        self.y += 1;
+    }
+};
+
+/// The model name the footer shows: the answering one, else the last
+/// resolved catalogue name, else the provider default.
+pub fn shownModelName(m: *Model) []const u8 {
+    if (m.status_model_len == 0 and !m.status_model_tried) resolveStatusModel(m);
+    const model = agent.curAnswering();
+    if (model.len > 0) return model;
+    if (m.status_model_len > 0) return m.status_model_buf[0..m.status_model_len];
+    return agent.activeProviderDef(m.environ orelse agent.environ_global).default_model;
+}
+
+/// The permission mode as a word, for the statusline and the dashboard.
+pub fn permModeWord() []const u8 {
+    return switch (agent.currentPermMode()) {
+        .default => "build",
+        .accept_edits => "accept-edits",
+        .read_only => "plan",
+        .bypass => "bypass",
+    };
+}
+
+fn dashTurn(m: *Model, c: *DashCol) void {
+    c.section("TURN");
+    const act = m.activity();
+    const phase: []const u8 = if (act.perm) "permission" else if (act.ask) "question" else if (act.busy) "working" else "idle";
+    c.kv("phase", phase);
+    var db: [24]u8 = undefined;
+    c.kv("elapsed", duration.format(&db, m.busyMillis()));
+    c.kv("model", shownModelName(m));
+    c.kv("mode", permModeWord());
+    c.kv("effort", agent.effectiveEffort().label());
+    c.kv("view", m.view_mode.name());
+}
+
+fn dashContext(m: *Model, c: *DashCol) void {
+    c.section("CONTEXT");
+    var ub: [16]u8 = undefined;
+    var lb: [16]u8 = undefined;
+    var b: [64]u8 = undefined;
+    const limit = compaction.contextLimit(m.environ orelse agent.environ_global);
+    const used: u64 = if (agent.ctx_used > 0) @intCast(agent.ctx_used) else 0;
+    const lim: u64 = if (limit > 0) @intCast(limit) else 0;
+    c.kv("used", std.mem.print(&b, "{s} / {s} ({d}%{s})", .{
+        shortCount(&ub, used),
+        shortCount(&lb, lim),
+        agent.ctx_pct,
+        if (agent.ctx_real) @as([]const u8, "") else " est",
+    }) catch "");
+    const cs = cacheStats();
+    if (cs.requests >= 2) {
+        var cb: [32]u8 = undefined;
+        c.kv("cache", std.mem.print(&cb, "{d:.0}% of {d} requests", .{ cs.hitRatePct(), cs.requests }) catch "");
+    }
+    c.kv("compaction", @tagName(compaction.mode(m.environ orelse agent.environ_global)));
+}
+
+fn dashPlan(m: *Model, c: *DashCol) void {
+    c.section("PLAN");
+    const pl = m.planCopy();
+    if (pl.isEmpty()) {
+        c.kv("status", "none");
+        return;
+    }
+    const done = pl.doneCount();
+    const pct: usize = if (pl.len == 0) 0 else @as(usize, done) * 100 / pl.len;
+    var b: [48]u8 = undefined;
+    c.kv("progress", std.mem.print(&b, "{d}/{d} ({d}%)", .{ done, pl.len, pct }) catch "");
+    if (pl.currentIndex()) |i| c.kv("current", pl.items[@as(usize, i)].textOf());
+    var ob: [16]u8 = undefined;
+    c.kv("open", std.mem.print(&ob, "{d}", .{pl.openCount()}) catch "");
+}
+
+fn dashQueue(m: *Model, c: *DashCol) void {
+    c.section("QUEUE");
+    var b: [16]u8 = undefined;
+    c.kv("waiting", std.mem.print(&b, "{d}", .{m.queuedCount()}) catch "");
+    if (m.queuedNext()) |next| {
+        // The slice belongs to the queue: clip it into our own buffer now.
+        var cap: [72]u8 = undefined;
+        const one = textcap.clipInto(std.mem.trim(u8, next, " \t\r\n"), 60, &cap);
+        c.kv("next", one);
+    }
+}
+
+fn dashBackground(m: *Model, c: *DashCol) void {
+    c.section("BACKGROUND");
+    var b: [48]u8 = undefined;
+    c.kv("listening", std.mem.print(&b, "{d}", .{m.listening.count()}) catch "");
+    var bb: [32]u8 = undefined;
+    c.kv("jobs", m.bg.statusLine(&bb));
+    const act = m.activity();
+    if (act.subagent_total > 0) {
+        var sb: [32]u8 = undefined;
+        c.kv("subagents", std.mem.print(&sb, "{d}/{d}", .{ act.subagent_completed, act.subagent_total }) catch "");
+    }
+}
+
+fn dashMemory(m: *Model, c: *DashCol) void {
+    c.section("MEMORY");
+    var b: [48]u8 = undefined;
+    if (m.diag_monitor.last()) |smp| {
+        c.kv("rss", std.mem.print(&b, "{d:.0} MiB", .{@as(f64, @floatFromInt(smp.vm_rss_kb)) / 1024.0}) catch "");
+    }
+    c.kv("transcript", std.mem.print(&b, "{d} paragraphs \u{00b7} {d} cached", .{ m.paras.items.len, m.seg_cache.items.len }) catch "");
+    c.kv("workers", std.mem.print(&b, "{d}", .{m.workers.load(.seq_cst)}) catch "");
+}
+
+fn dashSession(m: *Model, c: *DashCol) void {
+    c.section("SESSION");
+    if (m.session) |s| c.kv("id", &s.id);
+    if (m.status_cost_len > 0) c.kv("cost", m.status_cost_buf[0..m.status_cost_len]);
+    const om: []const u8 = switch (m.outputMode()) {
+        .compact => "compact",
+        .clean => "clean",
+        .verbose => "verbose",
+    };
+    c.kv("output", om);
+    if (agent.freeAutoOn()) c.kv("free-auto", agent.freeAutoLabel(c.p.arena));
+}
+
+/// The command center: every piece of structured state on one live screen.
+/// Two columns when there is width, one otherwise; nothing here invents a
+/// number, and nothing is parsed back out of rendered text.
+pub fn drawDashboard(p: *Painter, width: u16, height: u16, self: *Model) void {
+    if (!self.dash_active) return;
+    var r: u16 = 0;
+    while (r < height) : (r += 1) p.fillRange(0, width, r, " ", theme.code_bg);
+    if (width < 30 or height < 10) {
+        paintNeedsSize(p, width, "dashboard", 30, 10);
+        return;
+    }
+
+    p.fillRange(0, width, 0, " ", .{ .bg = theme.brand_faint.fg });
+    _ = p.putText(1, 0, "DASHBOARD", theme.brand_hi);
+    _ = p.putClipped(1, 1, "live structured state \u{00b7} q/Esc close", width -| 2, theme.key_hint);
+
+    if (width >= 80) {
+        const col_w: u16 = (width - 4) / 2;
+        var left = DashCol{ .p = p, .x = 1, .y = 3, .w = col_w, .bottom = height - 1 };
+        var right = DashCol{ .p = p, .x = col_w + 3, .y = 3, .w = col_w, .bottom = height - 1 };
+        dashTurn(self, &left);
+        dashContext(self, &left);
+        dashPlan(self, &left);
+        dashQueue(self, &right);
+        dashBackground(self, &right);
+        dashMemory(self, &right);
+        dashSession(self, &right);
+    } else {
+        var one = DashCol{ .p = p, .x = 1, .y = 3, .w = width -| 2, .bottom = height - 1 };
+        dashTurn(self, &one);
+        dashContext(self, &one);
+        dashPlan(self, &one);
+        dashQueue(self, &one);
+        dashBackground(self, &one);
+        dashMemory(self, &one);
+        dashSession(self, &one);
+    }
+
+    p.fillRange(0, width, height - 1, " ", .{ .bg = theme.brand_faint.fg });
+    _ = p.putClipped(1, height - 1, "Every value is structured runtime state \u{00b7} the same numbers /context, /diag and the footer read", width -| 2, theme.key_hint);
+}
+
 pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) void {
     if (!self.file_ed_active) return;
     if (width < 30 or height < 10) {
@@ -14447,20 +14661,10 @@ pub fn renderStatusline(m: *Model, arena: std.mem.Allocator) ?[]const u8 {
 fn statuslineValue(m: *Model, arena: std.mem.Allocator, key: []const u8) ?[]const u8 {
     var num: [24]u8 = undefined;
     if (std.mem.eql(u8, key, "model")) {
-        const model = agent.curAnswering();
-        if (model.len > 0) return model;
-        if (m.status_model_len > 0) return m.status_model_buf[0..m.status_model_len];
-        const def = agent.activeProviderDef(m.environ orelse agent.environ_global);
-        return if (def.default_model.len > 0) def.default_model else null;
+        const name = shownModelName(m);
+        return if (name.len > 0) name else null;
     }
-    if (std.mem.eql(u8, key, "mode")) {
-        return switch (agent.currentPermMode()) {
-            .default => "build",
-            .accept_edits => "accept-edits",
-            .read_only => "plan",
-            .bypass => "bypass",
-        };
-    }
+    if (std.mem.eql(u8, key, "mode")) return permModeWord();
     if (std.mem.eql(u8, key, "context")) {
         if (agent.ctx_used == 0 and !agent.ctx_real) return "";
         return arena.dupe(u8, std.mem.print(&num, "{d}%", .{agent.ctx_pct}) catch "") catch null;
@@ -14504,16 +14708,7 @@ pub fn sessionInfo(m: *Model, arena: std.mem.Allocator) ?[]const InfoSeg {
     var out: std.ArrayList(InfoSeg) = .empty;
 
     // The model that will answer.
-    if (m.status_model_len == 0 and !m.status_model_tried) resolveStatusModel(m);
-    const model = agent.curAnswering();
-    const shown_model = if (model.len > 0)
-        model
-    else if (m.status_model_len > 0)
-        m.status_model_buf[0..m.status_model_len]
-    else if (agent.activeProviderDef(m.environ orelse agent.environ_global).default_model.len > 0)
-        agent.activeProviderDef(m.environ orelse agent.environ_global).default_model
-    else
-        "";
+    const shown_model = shownModelName(m);
 
     if (shown_model.len > 0) {
         out.append(arena, .{ .text = shown_model, .style = theme.ink2 }) catch return null;

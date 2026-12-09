@@ -136,6 +136,13 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     return;
                 }
             }
+            if (self.dash_active) {
+                if (self.dashboardHandleKey(key)) {
+                    ctx.redraw = true;
+                    try self.armTick(ctx);
+                    return;
+                }
+            }
             if (self.pill_view_active) {
                 if (self.pillViewHandleKey(ctx, key)) {
                     ctx.redraw = true;
