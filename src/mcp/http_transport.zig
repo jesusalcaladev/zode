@@ -52,9 +52,15 @@ fn readSome(ctxp: *anyopaque, buf: []u8, timeout_ms: i64) anyerror!usize {
                 lines.appendSlice(ctx.gpa, std.mem.trimStart(u8, trimmed[5..], " ")) catch {};
                 lines.append(ctx.gpa, '\n') catch {};
             }
-            if (lines.toOwnedSlice(ctx.gpa) catch null) |extracted| {
+            // On OOM the list still owns its buffer: deinit it instead of
+            // dropping it (the old `catch null` leaked it).
+            const extracted: ?[]u8 = lines.toOwnedSlice(ctx.gpa) catch blk: {
+                lines.deinit(ctx.gpa);
+                break :blk null;
+            };
+            if (extracted) |ex| {
                 ctx.gpa.free(result.body);
-                ctx.response = extracted;
+                ctx.response = ex;
             } else {
                 ctx.response = result.body;
             }

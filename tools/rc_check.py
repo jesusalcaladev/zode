@@ -22,6 +22,9 @@ GATES = [
     ("pty smokes", ["zig", "build", "pty-check"]),
     ("headless smokes (hooks/background/permissions)", ["zig", "build", "hooks-check"]),
     ("remote smoke", ["zig", "build", "remote-check"]),
+    # The ACP handshake/lifecycle probe was runnable by hand but not gated, so
+    # an ACP regression could ship. It needs no provider.
+    ("ACP smoke", ["python3", "tools/acp_smoke.py"]),
     ("import seam", ["zig", "build", "cycle-check"]),
     ("memory auditor", ["zig", "build", "memaudit"]),
     ("language rule", ["python3", "tools/lang_check.py"]),

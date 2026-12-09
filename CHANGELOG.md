@@ -52,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a personal statusline (tui) [`a2facaad`](https://github.com/jesusalcaladev/zode/commit/a2facaad)
 - notify when a turn ends while unfocused (tui) [`f270dcb9`](https://github.com/jesusalcaladev/zode/commit/f270dcb9)
 - a rewind picker (tui) [`99033e46`](https://github.com/jesusalcaladev/zode/commit/99033e46)
-- personal prompt snippets (composer) [`310a8cdf`](https://github.com/jesusalcaladev/zode/commit/310a8cdf)
+- personal prompt snippets (composer) [`1b025e21`](https://github.com/jesusalcaladev/zode/commit/1b025e21)
 
 ### Bug Fixes
 
@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - point the ASCII banner guard at tui_banner.zig (tools) [`6bff9172`](https://github.com/jesusalcaladev/zode/commit/6bff9172)
 - memory ownership and bounded hook input (hooks,plugins) [`2ad69f83`](https://github.com/jesusalcaladev/zode/commit/2ad69f83)
 - own the plugin cache, remote index and session search scratch (memory) [`ee9d1a1a`](https://github.com/jesusalcaladev/zode/commit/ee9d1a1a)
+- transport ownership and a gated ACP smoke (mcp,acp) [`b445835f`](https://github.com/jesusalcaladev/zode/commit/b445835f)
 
 ### Chores
 

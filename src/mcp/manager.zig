@@ -521,6 +521,9 @@ fn ensureLocked(spec: servers.Server, err_out: *ErrText) !Entry {
         };
         hc.* = .{ .gpa = gpa, .io = io_g, .url = spec.url };
         http_ctx = hc;
+        // Released on every error path below (the client's destroy closes the
+        // transport but does not own this allocation).
+        errdefer gpa.destroy(hc);
         transport = http_transport.transport(hc);
     } else if (spec.command.len > 0) {
         transport = process.spawn(gpa, io_g, spec.command, buildEnvLocked(spec)) catch |err| switch (err) {
@@ -539,8 +542,10 @@ fn ensureLocked(spec: servers.Server, err_out: *ErrText) !Entry {
     }
 
     const c = client.Client.create(gpa, io_g, transport) catch |err| {
+        // The transport has no Client to close it now; the http context is
+        // released by the errdefer above (destroying it here too was a double
+        // free on the OOM path).
         transport.close();
-        if (http_ctx) |hc| gpa.destroy(hc);
         err_out.set("out of memory starting the MCP server `{s}`", .{spec.name});
         return err;
     };
