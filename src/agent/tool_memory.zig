@@ -152,8 +152,17 @@ pub fn memoryCall(m: *tui.Model, s: *session_mod.Session, call: Call, _arena: st
                         n += 1;
                     }
                     if (n == 0) list.appendSlice(gpa, "(no pending proposals)\n") catch {};
-                    out = list.toOwnedSlice(gpa) catch @constCast("(could not list pending proposals)");
-                    owned = true;
+                    // `owned` only for a REAL allocation: the old code marked
+                    // the fallback literal as owned and the caller freed it
+                    // (an invalid free) when the slice step failed.
+                    if (list.toOwnedSlice(gpa)) |owned_out| {
+                        out = owned_out;
+                        owned = true;
+                    } else |_| {
+                        list.deinit(gpa);
+                        out = @constCast("(could not list pending proposals)");
+                        owned = false;
+                    }
                 } else {
                     out = @constCast("[Pending memory proposals]\n(no pending proposals)\n");
                 }

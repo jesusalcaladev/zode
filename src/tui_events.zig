@@ -826,7 +826,9 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             // animates toward the target like the tps rolling window.
             const verify_moved = self.verify_counter.tick();
             if (verify_moved) self.dirty = true;
-            if (asked or a.busy or a.dirty or a.perm or a.picker or self.pal.active or mascot_moved or verify_moved) {
+            // The dashboard is LIVE: its clock, queue and memory numbers are
+            // only true if the frame follows the tick.
+            if (asked or a.busy or a.dirty or a.perm or a.picker or self.pal.active or mascot_moved or verify_moved or self.dash_active) {
                 ctx.redraw = true;
             }
             // The queue is drained here and not by the worker: `startChat`

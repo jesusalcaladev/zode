@@ -53,8 +53,11 @@ pub fn ensureAgentDefs(
 
     for (roots.items) |root| scanRoot(gpa, io, root, project_cwd, &entries, &seen);
 
-    agent_defs_cache = entries.toOwnedSlice(gpa) catch null;
-    return agent_defs_cache.?;
+    // OOM answers "no agent definitions" instead of panicking on `.?` (the
+    // defer still releases the list buffer).
+    const owned = entries.toOwnedSlice(gpa) catch return &.{};
+    agent_defs_cache = owned;
+    return owned;
 }
 
 /// Scans one root for both layouts. The directory layout is visited first so

@@ -338,7 +338,11 @@ pub fn stalenessNote(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, repo_r
     }
     if (n_missing == 0) return "";
     if (missing.items.len == 0) return gpa.dupe(u8, "evidence paths missing") catch "";
-    return missing.toOwnedSlice(gpa) catch "";
+    return missing.toOwnedSlice(gpa) catch {
+        // On OOM the list still owns its buffer: release it, do not leak it.
+        missing.deinit(gpa);
+        return "";
+    };
 }
 
 fn pathExists(io: std.Io, cwd: []const u8, repo_root: ?[]const u8, path: []const u8) bool {

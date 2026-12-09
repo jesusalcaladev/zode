@@ -130,7 +130,11 @@ pub const Store = struct {
                 if (out.items.len + n.len <= auto_budget) out.appendSlice(gpa, n) catch {};
             } else |_| {}
         }
-        return out.toOwnedSlice(gpa) catch "";
+        return out.toOwnedSlice(gpa) catch {
+            // On OOM the list still owns its buffer: release it, do not leak it.
+            out.deinit(gpa);
+            return "";
+        };
     }
 
     pub fn entriesPath(self: *const Store, buf: []u8) ?[]const u8 {

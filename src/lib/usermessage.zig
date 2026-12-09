@@ -86,6 +86,8 @@ pub fn parse(gpa: std.mem.Allocator, obj: std.json.ObjectMap) Error!Message {
         if (av != .array) return error.BadAttachment;
         if (av.array.items.len > max_attachments) return error.TooManyAttachments;
         var list: std.ArrayList(Attachment) = .empty;
+        // Every early return below (bad entry, OOM) releases it.
+        errdefer list.deinit(gpa);
         for (av.array.items) |item| {
             if (item != .object) return error.BadAttachment;
             const path_v = item.object.get("path") orelse return error.BadAttachment;

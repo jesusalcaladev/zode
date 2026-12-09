@@ -56,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the plan block shows progress at a glance (tui) [`a5190bc2`](https://github.com/jesusalcaladev/zode/commit/a5190bc2)
 - click a tool result to expand it (tui) [`fd38013f`](https://github.com/jesusalcaladev/zode/commit/fd38013f)
 - highlight expanded tool results by language (tui) [`23d35d18`](https://github.com/jesusalcaladev/zode/commit/23d35d18)
-- a command-center dashboard (tui) [`ae399776`](https://github.com/jesusalcaladev/zode/commit/ae399776)
+- a command-center dashboard (tui) [`4de74745`](https://github.com/jesusalcaladev/zode/commit/4de74745)
 
 ### Bug Fixes
 
@@ -74,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - own the plugin cache, remote index and session search scratch (memory) [`ee9d1a1a`](https://github.com/jesusalcaladev/zode/commit/ee9d1a1a)
 - transport ownership and a gated ACP smoke (mcp,acp) [`9e43228d`](https://github.com/jesusalcaladev/zode/commit/9e43228d)
 - answer a server ping with an empty result (mcp) [`907fb1d8`](https://github.com/jesusalcaladev/zode/commit/907fb1d8)
+- release lists on OOM and stop the discovery panic (memory) [`862fd1ae`](https://github.com/jesusalcaladev/zode/commit/862fd1ae)
 
 ### Chores
 
