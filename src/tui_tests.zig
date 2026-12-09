@@ -5922,7 +5922,7 @@ test "plan summary: progress and current step are visible without repeating the 
     try std.testing.expect(m.activity().dirty);
 
     const s = try drawTest(&m, arena, 100, 30);
-    const r_cur = findRow(s, "Plan 1/3 · 2 open · implementar la tool") orelse return error.TestUnexpectedResult;
+    const r_cur = findRow(s, "Plan 1/3") orelse return error.TestUnexpectedResult;
     try std.testing.expect(findRow(s, "leer el roadmap") == null);
     try std.testing.expect(findRow(s, "escribir los tests") == null);
 
@@ -5942,7 +5942,9 @@ test "plan summary: progress and current step are visible without repeating the 
     try std.testing.expectEqualStrings("\u{25d0}", cur_cell.char.grapheme);
     try std.testing.expect(cur_cell.style.fg.eql(theme.brand.fg) or cur_cell.style.fg.eql(theme.brand_hi.fg));
     try std.testing.expect(cur_cell.style.bold);
-    _ = plan_row;
+    // The bar summary carries the percentage and the step, in one row.
+    try std.testing.expect(std.mem.indexOf(u8, plan_row, "33%") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plan_row, "implementar la tool") != null);
 }
 
 test "the plan summary sits above the input and uses one row" {
@@ -6007,7 +6009,8 @@ test "a finished plan is drawn in ONE line" {
     _ = m.applyPlan(&items, 8);
 
     const s = try drawTest(&m, arena, 100, 30);
-    _ = findRow(s, "Plan 8/8 · Complete") orelse return error.TestUnexpectedResult;
+    _ = findRow(s, "Plan 8/8") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(findRow(s, "100% \u{00b7} Complete") != null);
     // CAREFUL: the summary's check is "☑ all...", so searching for "☑ a" would
     // match the summary itself. What is searched for is each step's NUMBER,
     // which only shows up when the list is painted whole.
@@ -6036,13 +6039,18 @@ test "a long plan summary keeps the open count visible" {
         it.len = 1;
         items[i] = it;
     }
-    items[0].status = .done;
+    for (0..10) |i| items[i].status = .done;
     _ = m.applyPlan(&items, 20);
 
     const s = try drawTest(&m, arena, 120, 44);
-    const r = findRow(s, "Plan 1/20 · 19 open") orelse return error.TestUnexpectedResult;
+    const r = findRow(s, "Plan 10/20") orelse return error.TestUnexpectedResult;
     var buf: [128]u8 = undefined;
-    try std.testing.expect(std.mem.indexOf(u8, rowText(s, r, &buf), "· b") != null);
+    const row = rowText(s, r, &buf);
+    // The bar summary carries the percentage, the open count and the item.
+    try std.testing.expect(std.mem.indexOf(u8, row, "50%") != null);
+    try std.testing.expect(std.mem.indexOf(u8, row, "10 open") != null);
+    try std.testing.expect(std.mem.indexOf(u8, row, "· k") != null);
+    try std.testing.expect(std.mem.indexOf(u8, row, "\u{2588}") != null);
     try std.testing.expect(findRow(s, "1. a") == null);
 }
 

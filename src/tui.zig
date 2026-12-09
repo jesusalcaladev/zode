@@ -12602,25 +12602,57 @@ pub fn drawPlanBlock(p: *Painter, top: u16, width: u16, pl: plan_mod.Plan) void 
     // spot that there is a todo list and to see which step is active.
     const frame = if (pl.allDone()) "┌─" else "├─";
     _ = p.putStable(0, top, frame, 2, theme.rule);
+    const done = pl.doneCount();
+    const pct: usize = if (pl.len == 0) 0 else @as(usize, done) * 100 / pl.len;
     if (pl.allDone()) {
         var buf: [64]u8 = undefined;
-        const txt = std.mem.print(&buf, "☑ Plan {d}/{d} · Complete", .{ pl.len, pl.len }) catch "☑ Plan complete";
-        _ = p.putClipped(1, top, txt, width -| 1, theme.ok);
+        const txt = std.mem.print(&buf, "☑ Plan {d}/{d} ", .{ pl.len, pl.len }) catch "☑ Plan";
+        var col = p.putText(1, top, txt, theme.ok);
+        if (width >= 56) {
+            col = paintPlanBar(p, col, top, pl.len, pl.len);
+            _ = p.putClipped(col, top, " 100% \u{00b7} Complete", width -| col, theme.ok);
+        } else {
+            _ = p.putClipped(col, top, " \u{00b7} Complete", width -| col, theme.ok);
+        }
         return;
     }
 
     const i = pl.currentIndex() orelse return;
     const item = pl.items[i];
-    var buf: [64]u8 = undefined;
-    const prefix = std.mem.print(&buf, "{s} Plan {d}/{d} · {d} open · ", .{
-        item.status.glyph(),
-        pl.doneCount(),
-        pl.len,
-        pl.openCount(),
-    }) catch return;
     const style: vaxis.Style = if (item.status == .in_progress) theme.brand_bold else theme.brand_soft;
-    const col = p.putText(1, top, prefix, style);
+    var hb: [64]u8 = undefined;
+    const head = std.mem.print(&hb, "{s} Plan {d}/{d}", .{ item.status.glyph(), done, pl.len }) catch return;
+    var col = p.putText(1, top, head, style);
+    // The bar is the "how far" at a glance; the exact numbers never leave the
+    // row. Narrow terminals drop the bar before the counts.
+    if (width >= 72) {
+        col = p.putText(col, top, " ", style);
+        col = paintPlanBar(p, col, top, done, pl.len);
+        var mb: [48]u8 = undefined;
+        const mid = std.mem.print(&mb, " {d}% \u{00b7} {d} open \u{00b7} ", .{ pct, pl.openCount() }) catch " \u{00b7} ";
+        col = p.putText(col, top, mid, style);
+    } else if (width >= 40) {
+        var mb: [32]u8 = undefined;
+        const mid = std.mem.print(&mb, " \u{00b7} {d} open \u{00b7} ", .{pl.openCount()}) catch " \u{00b7} ";
+        col = p.putText(col, top, mid, style);
+    } else {
+        col = p.putText(col, top, " \u{00b7} ", style);
+    }
     _ = p.putClipped(col, top, item.textOf(), width -| col, style);
+}
+
+/// Eight cells of plan progress: filled = done. The exact count stays in the
+/// `d/N` next to it; the bar is what makes "almost there" visible at a glance.
+fn paintPlanBar(p: *Painter, col: u16, row: u16, done: usize, total: usize) u16 {
+    const cells: usize = 8;
+    const filled = if (total == 0) 0 else @min(cells, done * cells / total);
+    var x = col;
+    var i: usize = 0;
+    while (i < cells) : (i += 1) {
+        const on = i < filled;
+        x = p.putText(x, row, if (on) "\u{2588}" else "\u{2591}", if (on) theme.ok else theme.line);
+    }
+    return x;
 }
 
 /// Picker callback for an `ask` menu.
