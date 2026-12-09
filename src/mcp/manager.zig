@@ -53,11 +53,26 @@ pub const ErrText = struct {
 };
 
 /// One running server and the tools it published.
+///
+/// OWNERSHIP: the entry owns the client (which owns the transport, and through
+/// it the child process or the HTTP context) and, for HTTP servers, the
+/// `http_ctx`. `tools` points into `cat_arena` and is NOT freed here: the arena
+/// lives until `shutdown` and outlives every entry.
+///
+/// `deinit` is the single place that releases it. The dead-server replacement
+/// and the shutdown path used to repeat the same frees by hand, which is how a
+/// double free appears the moment one of them changes.
 const Entry = struct {
     client: *client.Client,
     tools: []const search.Entry,
     /// Set only for HTTP servers; freed when the entry is stopped.
     http_ctx: ?*http_transport.Ctx = null,
+
+    fn deinit(self: *Entry, g: std.mem.Allocator) void {
+        self.client.destroy();
+        if (self.http_ctx) |hc| g.destroy(hc);
+        self.* = undefined;
+    }
 };
 
 var lock: std.atomic.Mutex = .unlocked;
@@ -165,8 +180,7 @@ fn stopAllLocked() void {
     var it = entries.iterator();
     while (it.next()) |e| {
         gpa.free(e.key_ptr.*);
-        e.value_ptr.*.client.destroy();
-        if (e.value_ptr.*.http_ctx) |hc| gpa.destroy(hc);
+        e.value_ptr.deinit(gpa);
     }
     entries.deinit(gpa);
     entries = .empty;
@@ -504,9 +518,12 @@ fn ensureLocked(spec: servers.Server, err_out: *ErrText) !Entry {
         if (!e.client.dead) return e;
         // The server is GONE (its pipe closed). Handing out this client again
         // would answer every question with `ServerClosed`, so it is replaced.
-        if (entries.fetchRemove(spec.name)) |kv| gpa.free(kv.key);
-        e.client.destroy();
-        if (e.http_ctx) |hc| gpa.destroy(hc);
+        // The map owns the key; the entry owns the client and the context.
+        if (entries.fetchRemove(spec.name)) |kv| {
+            gpa.free(kv.key);
+            var dead = kv.value;
+            dead.deinit(gpa);
+        }
     }
 
     // 50.3: an HTTP server needs no child process. The transport vtable hides
