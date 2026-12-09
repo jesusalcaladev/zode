@@ -10238,3 +10238,29 @@ test "dashboard: the memory trend draws a sparkline from the real samples" {
     try std.testing.expect(std.mem.indexOf(u8, row, "\u{2588}") != null);
     try std.testing.expect(std.mem.indexOf(u8, row, "\u{2584}") != null);
 }
+
+test "welcome: the hero is dropped when the conversation starts, notices stay" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.pushHeader(.idle);
+    m.pushKind(.user, "first question");
+    m.drainPending();
+    var banners: usize = 0;
+    for (m.paras.items) |p| {
+        if (p.kind == .banner) banners += 1;
+    }
+    try std.testing.expect(banners > 0);
+
+    m.dropWelcomeHero();
+    banners = 0;
+    var users: usize = 0;
+    for (m.paras.items) |p| {
+        if (p.kind == .banner) banners += 1;
+        if (p.kind == .user) users += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), banners);
+    try std.testing.expectEqual(@as(usize, 1), users);
+    // Nothing left to drop: a second call is a no-op.
+    m.dropWelcomeHero();
+    try std.testing.expectEqual(@as(usize, 1), m.paras.items.len);
+}

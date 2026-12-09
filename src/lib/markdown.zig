@@ -1416,22 +1416,23 @@ fn naturalWidths(arena: std.mem.Allocator, table: Table) ![]usize {
 ///
 /// The columns never go below `min_col_width`, and the caller has already
 /// checked that the budget is at least one column per column.
-fn shrinkColumns(widths: []usize, budget: usize) void {
+fn shrinkColumns(widths: []usize, budget: usize, mins: []const usize) void {
     var total: usize = 0;
     for (widths) |w| total += w;
     if (total <= budget) return;
 
-    for (widths) |*w| {
+    for (widths, 0..) |*w, k| {
         const scaled = (w.* * budget) / total;
-        w.* = @max(scaled, min_col_width);
+        w.* = @max(@max(scaled, min_col_width), mins[k]);
     }
     total = 0;
     for (widths) |w| total += w;
 
-    // The floor of the proportional step can leave it over the budget.
+    // The floor of the proportional step can leave it over the budget. Only
+    // the columns ABOVE their minimum give more: stopping at the first wide
+    // column that is already at its floor would leave the table too wide.
     while (total > budget) {
-        const k = widestColumn(widths);
-        if (widths[k] <= min_col_width) break;
+        const k = widestColumnAbove(widths, mins) orelse break;
         widths[k] -= 1;
         total -= 1;
     }
@@ -1441,6 +1442,36 @@ fn shrinkColumns(widths: []usize, budget: usize) void {
         widths[k] += 1;
         total += 1;
     }
+}
+
+/// The widest column that can still give up a column, or null when every
+/// column is at its own minimum.
+fn widestColumnAbove(widths: []const usize, mins: []const usize) ?usize {
+    var best: ?usize = null;
+    for (widths, 0..) |w, k| {
+        if (w <= mins[k]) continue;
+        if (best == null or w > widths[best.?]) best = k;
+    }
+    return best;
+}
+
+/// Per column, the width of its widest space-free token (header and cells):
+/// the narrowest the column can be without splitting a word.
+fn minWidths(arena: std.mem.Allocator, table: Table) ![]usize {
+    const mins = try arena.alloc(usize, table.ncols);
+    for (mins) |*x| x.* = 1;
+    for (table.headers, 0..) |c, k| mins[k] = @max(mins[k], longestToken(c));
+    for (table.rows) |row| {
+        for (row, 0..) |c, k| mins[k] = @max(mins[k], longestToken(c));
+    }
+    return mins;
+}
+
+fn longestToken(cell: []const u8) usize {
+    var best: usize = 0;
+    var it = std.mem.tokenizeAny(u8, cell, " \t");
+    while (it.next()) |tok| best = @max(best, textWidth(tok));
+    return best;
 }
 
 /// The index of the widest column (the leftmost one when they tie).
@@ -1471,7 +1502,17 @@ fn renderTable(
             return renderDegraded(arena, kind, base_override, mood_style, table);
         }
         const content = budget - tableOverhead(table.ncols);
-        shrinkColumns(widths, content);
+        // The real floor is not "one column per cell": a column narrower than
+        // its widest WORD splits that word (`10407` became `104` + `07`, and
+        // `lines` became `lin` + `es`). When that is unavoidable it is not a
+        // table any more, and the list form is the honest one.
+        const mins = try minWidths(arena, table);
+        var min_total: usize = 0;
+        for (mins) |x| min_total += x;
+        if (min_total > content) {
+            return renderDegraded(arena, kind, base_override, mood_style, table);
+        }
+        shrinkColumns(widths, content, mins);
     } else {
         // No width known: the columns keep their natural width, but a cell
         // wider than `default_cell_width` is wrapped onto more lines inside
@@ -2588,13 +2629,18 @@ test "a table wider than the width shrinks and never exceeds it" {
     const nat_lines = try blockLines(arena, natural[0]);
     try std.testing.expect(textWidth(nat_lines[0]) > 30);
 
+    // Its floor is the widest word of each column: at 39 there is exactly
+    // that, and it is still a table that never exceeds the width.
+    const fits = try parseLang(arena, .assistant, text, null, null, "", .{ .width = 39 });
+    const fit_lines = try blockLines(arena, fits[0]);
+    for (fit_lines) |l| try std.testing.expect(textWidth(l) <= 39);
+    try std.testing.expect(std.mem.startsWith(u8, fit_lines[0], "┌"));
+
+    // Below the floor it is a list, not a table with split words.
     const blocks = try parseLang(arena, .assistant, text, null, null, "", .{ .width = 30 });
     const lines = try blockLines(arena, blocks[0]);
-    for (lines) |l| {
-        try std.testing.expect(textWidth(l) <= 30);
-    }
-    // And it is still a table (the box is there).
-    try std.testing.expect(std.mem.startsWith(u8, lines[0], "┌"));
+    try std.testing.expect(!std.mem.startsWith(u8, lines[0], "┌"));
+    try std.testing.expect(std.mem.indexOf(u8, lines[0], "Model: claude-sonnet-4-5") != null);
 }
 
 test "a cell longer than its column wraps instead of being clipped" {
@@ -2869,4 +2915,43 @@ test "key hints: ^R^ renders as ^R in its own style" {
         }
     }
     try std.testing.expect(found);
+}
+
+test "a table that would split a word degrades instead" {
+    var a = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer a.deinit();
+    const arena = a.allocator();
+
+    const blocks = try parseLang(arena, .assistant,
+        \\| key | value |
+        \\|---|---|
+        \\| a | 123456789012345678901234567890 |
+    , null, null, "", .{ .width = 30 });
+    const lines = try blockLines(arena, blocks[0]);
+    // No box: a 30-column number cannot be shown whole in a table this narrow,
+    // and a number split across rows is a wrong number.
+    for (lines) |l| try std.testing.expect(std.mem.indexOf(u8, l, "┌") == null);
+    try std.testing.expect(std.mem.indexOf(u8, lines[0], "key: a") != null);
+}
+
+test "a table with wrappable prose is still a table" {
+    var a = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer a.deinit();
+    const arena = a.allocator();
+
+    const blocks = try parseLang(arena, .assistant,
+        \\| k | note |
+        \\|---|---|
+        \\| a | a long sentence that wraps inside its cell |
+    , null, null, "", .{ .width = 40 });
+    const lines = try blockLines(arena, blocks[0]);
+    var boxed = false;
+    var whole_word = false;
+    for (lines) |l| {
+        if (std.mem.indexOf(u8, l, "┌") != null) boxed = true;
+        if (std.mem.indexOf(u8, l, "sentence") != null) whole_word = true;
+    }
+    try std.testing.expect(boxed);
+    // It wraps at spaces, so no word is split.
+    try std.testing.expect(whole_word);
 }

@@ -8438,6 +8438,48 @@ pub const Model = struct {
         ctx.sendNotification("zode", "Turn finished") catch {};
     }
 
+    /// The welcome hero is a STARTUP screen. Once the first prompt is sent it
+    /// scrolls away, and on a short terminal what is left is a fragment (the
+    /// tail of its grid floating above the answer). Drop it whole instead.
+    ///
+    /// It keeps every non-banner paragraph: the update notice, a resumed
+    /// transcript, anything already said. Only the hero goes.
+    pub fn dropWelcomeHero(self: *Model) void {
+        var has = false;
+        for (self.paras.items) |p| {
+            if (p.kind == .banner) has = true;
+        }
+        if (!has) return;
+        // Tool memos and the last tool hold PARAGRAPH INDICES: shifting the
+        // list under them would make them point at the wrong row. The hero is
+        // only ever dropped at the start, where there is no tool yet; if there
+        // is, leave it (a stray hero is better than a wrong index).
+        if (self.tool_memos.items.len > 0 or self.last_tool != null) return;
+
+        var keep: std.ArrayList(Para) = .empty;
+        defer keep.deinit(self.allocator);
+        keep.ensureTotalCapacity(self.allocator, self.paras.items.len) catch return;
+        for (self.paras.items) |p| {
+            if (p.kind == .banner) {
+                freePara(self.allocator, p);
+                continue;
+            }
+            keep.appendAssumeCapacity(p);
+        }
+        self.paras.clearRetainingCapacity();
+        // The heights and the render cache index the OLD list.
+        self.clearSegCache();
+        self.cache_from = null;
+        self.anchor = 0;
+        self.anchor_para = 0;
+        self.anchor_off = 0;
+        self.follow_bottom = true;
+        for (keep.items) |p| {
+            self.paras.append(self.allocator, p) catch freePara(self.allocator, p);
+        }
+        self.requestRedraw();
+    }
+
     /// The RSS threshold and cooldown of the automatic prune. Pure so the
     /// policy is testable without a process to measure.
     pub const auto_prune_rss_kb: usize = 1024 * 1024; // 1 GiB
@@ -9513,6 +9555,9 @@ fn submitInput(self: *Model, ctx: *vxfw.EventContext) !void {
     const owned = ctx.alloc.dupe(u8, trimmed) catch return;
     defer ctx.alloc.free(owned);
 
+    // The welcome screen ends with the first prompt: keeping the hero around
+    // leaves fragments of it above the answer on short terminals.
+    self.dropWelcomeHero();
     // Echo of the user in the history, before dispatching.
     self.pushKind(.user, trimmed);
 

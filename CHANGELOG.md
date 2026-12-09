@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - highlight expanded tool results by language (tui) [`23d35d18`](https://github.com/jesusalcaladev/zode/commit/23d35d18)
 - a command-center dashboard (tui) [`4de74745`](https://github.com/jesusalcaladev/zode/commit/4de74745)
 - the dashboard's memory trend (tui) [`eec83be2`](https://github.com/jesusalcaladev/zode/commit/eec83be2)
+- retract the welcome hero and never split a table word (tui) [`55083327`](https://github.com/jesusalcaladev/zode/commit/55083327)
 
 ### Bug Fixes
 
@@ -80,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - bound a flooding server and release copy rows on OOM (mcp,commands) [`68d6ecb5`](https://github.com/jesusalcaladev/zode/commit/68d6ecb5)
 - four visible layout defects (tui) [`8ff79ef1`](https://github.com/jesusalcaladev/zode/commit/8ff79ef1)
 - listening and picker layout at narrow widths (tui) [`7b4eeedd`](https://github.com/jesusalcaladev/zode/commit/7b4eeedd)
-- keep every answer visible and clip columns to their box (tui) [`68330e85`](https://github.com/jesusalcaladev/zode/commit/68330e85)
+- keep every answer visible and clip columns to their box (tui) [`7a0242f7`](https://github.com/jesusalcaladev/zode/commit/7a0242f7)
 
 ### Chores
 
