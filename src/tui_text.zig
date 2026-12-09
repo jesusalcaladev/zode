@@ -68,6 +68,30 @@ pub fn fileQueryAt(text: []const u8, cursor: usize) ?struct { token_start: usize
 }
 
 
+/// The `:name` snippet token under the cursor: `token_start` is the ':' and
+/// `name` may be empty (a bare ':' lists them, like '@' does for files).
+///
+/// A ':' only starts a token at the START of a word (after whitespace or at
+/// the beginning of the text). That keeps "note: this" and a colon inside a
+/// path from opening the popup, which is what makes the trigger usable in
+/// ordinary prose.
+pub fn snippetQueryAt(text: []const u8, cursor: usize) ?struct { token_start: usize, name: []const u8 } {
+    if (cursor > text.len) return null;
+    var i = cursor;
+    while (i > 0) : (i -= 1) {
+        const c = text[i - 1];
+        if (c == ':') {
+            if (i >= 2) {
+                const prev = text[i - 2];
+                if (!(prev == ' ' or prev == '\n' or prev == '\t' or prev == '\r')) return null;
+            }
+            return .{ .token_start = i - 1, .name = text[i..cursor] };
+        }
+        if (c == ' ' or c == '\n' or c == '\t' or c == '\r') return null;
+    }
+    return null;
+}
+
 /// Does `haystack` start with `needle` (case-insensitive)?
 pub fn startsWithIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     if (needle.len > haystack.len) return false;
@@ -102,4 +126,16 @@ test "startsWithIgnoreCase and commandToken: command vocabulary" {
     try std.testing.expect(!startsWithIgnoreCase("ef", "effort"));
     try std.testing.expectEqualStrings("effort", commandToken("/effort high"));
     try std.testing.expectEqualStrings("model", commandToken("model"));
+}
+
+test "snippetQueryAt: word-start colon only, bare colon lists" {
+    const q = snippetQueryAt;
+    try std.testing.expectEqual(@as(usize, 0), q(":rev", 4).?.token_start);
+    try std.testing.expectEqualStrings("rev", q(":rev", 4).?.name);
+    try std.testing.expectEqual(@as(usize, 2), q("a :rev", 6).?.token_start);
+    try std.testing.expectEqualStrings("", q(":", 1).?.name);
+    try std.testing.expect(q("hi\n:x", 5) != null);
+    // A colon glued to a word, or after one, is prose, not a trigger.
+    try std.testing.expect(q("note: this", 10) == null);
+    try std.testing.expect(q("http://x", 8) == null);
 }

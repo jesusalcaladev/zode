@@ -195,6 +195,7 @@ Project-level `zig build test` is the primary gate (the full test suite); `tools
 | `Ctrl+/` | Inline reverse search of past prompts: type to filter, `Ctrl+/` again cycles older, `Enter` keeps it, `Esc` restores the draft (`/history` opens the full picker) |
 | `Ctrl+F` | With text in the input: find inside the draft (`Enter` next, `Shift+Enter` previous). Empty input: search the transcript |
 | `Ctrl+Q` | Queue editor: `↑↓` select, `Enter` edit, `d` drop, `J/K` reorder (`/queue` opens it too) |
+| `:name` | Expand a personal snippet (from `~/.config/zode/snippets.json` or `.zode/snippets.json`) with its autocomplete |
 | `Alt+E` | Expand the pasted pill at the caret (`Ctrl+Z` puts it back). When it cannot expand, a read-only viewer opens: `/` finds inside it, `y` copies the body, `e` expands it if it fits |
 | `Ctrl+S` | Stash the draft (text, images, queued-turn context); press again on an empty input to restore |
 | `Ctrl+O` | Transcript / history |

@@ -27,6 +27,7 @@ const listening = @import("lib/listening.zig");
 const textcap = @import("lib/textcap.zig");
 const duration = @import("lib/duration.zig");
 const prompthistory = @import("lib/prompthistory.zig");
+const snippets = @import("lib/snippets.zig");
 const typecheck_mod = @import("lib/typecheck.zig");
 const sleepz = @import("lib/sleep.zig");
 const taskstore = @import("lib/taskstore.zig");
@@ -723,6 +724,11 @@ pub const Model = struct {
     /// Bodies of the large pastes whose pills are in the editor. Owned here,
     /// expanded back into the text at submit time (see `PasteBlock`).
     paste_blocks: std.ArrayList(PasteBlock) = .empty,
+    /// `:name` snippets from the personal files, cached for a few seconds:
+    /// the files are small, but the lookup runs on every keystroke.
+    snippet_cache: snippets.List = .{},
+    snippet_cache_ready: bool = false,
+    snippet_cache_at: i64 = 0,
     /// Monotonic pill number. Never reused, so a pill restored from the stash
     /// cannot silently point at a different block.
     paste_next_id: u32 = 1,
@@ -1985,6 +1991,8 @@ pub const Model = struct {
         self.ac.cmd_keys.deinit(self.allocator);
         self.ac.arg_values.deinit(self.allocator);
         self.ac.arg_descs.deinit(self.allocator);
+        self.ac.snippet_matches.deinit(self.allocator);
+        self.snippet_cache.deinit(self.allocator);
         if (self.live_inited) self.live_lines_arena.deinit();
         // Custom keybindings are owned by the model's allocator.
         if (self.keybindings.len > 0) {
@@ -9274,7 +9282,7 @@ pub const Model = struct {
 
 /// State of the `/` command autocompletion.
 pub const Autocomplete = struct {
-    pub const Mode = enum { none, command, file, argument };
+    pub const Mode = enum { none, command, file, argument, snippet };
 
     /// The popup is open.
     active: bool = false,
@@ -9304,6 +9312,9 @@ pub const Autocomplete = struct {
     /// point at static tables or at the command table, so nothing is owned.
     arg_values: std.ArrayList([]const u8) = .empty,
     arg_descs: std.ArrayList([]const u8) = .empty,
+    /// SNIPPET mode: indices into `Model.snippet_cache`, best match first.
+    /// Indices, not copies: the cache owns the strings and outlives the popup.
+    snippet_matches: std.ArrayList(usize) = .empty,
     /// EVERY file of the project, walked once and kept (`filesearch.collect`).
     /// The popup is refiltered on every keystroke, so the disk is read once per
     /// `file_pool_ttl_s` and not once per character. A test Model has no `Io`,
@@ -9330,6 +9341,7 @@ const tui_text = @import("tui_text.zig");
 pub const allText = tui_text.allText;
 pub const rowText = tui_text.rowText;
 pub const fileQueryAt = tui_text.fileQueryAt;
+pub const snippetQueryAt = tui_text.snippetQueryAt;
 pub const startsWithIgnoreCase = tui_text.startsWithIgnoreCase;
 pub const commandToken = tui_text.commandToken;
 
@@ -9955,7 +9967,50 @@ pub fn syncAutocomplete(self: *Model) void {
         recomputeMatches(self);
         return;
     }
+    // `:name`: personal snippets. Last, so it never steals a `/` or `@` token.
+    if (snippetQueryAt(self.ed.text(), self.ed.cursor)) |q| {
+        refreshSnippetCache(self);
+        setAcMode(self, .snippet, q.token_start);
+        rebuildSnippetMatches(self, q.name);
+        recomputeMatches(self);
+        return;
+    }
     setAcMode(self, .none, 0);
+}
+
+/// How long the snippet files are trusted. Short on purpose: edit
+/// snippets.json, type again, and the change is there.
+const snippet_ttl_s: i64 = 5;
+
+fn refreshSnippetCache(self: *Model) void {
+    if (!self.io_ready) return;
+    const now = std.Io.Timestamp.now(self.io, .real).toSeconds();
+    if (self.snippet_cache_ready and now -| self.snippet_cache_at < snippet_ttl_s) return;
+    self.snippet_cache.deinit(self.allocator);
+    const root = agent.project_info.root() orelse agent.project_info.cwd();
+    self.snippet_cache = snippets.load(self.allocator, self.io, self.environ, root) catch .{};
+    self.snippet_cache_ready = true;
+    self.snippet_cache_at = now;
+}
+
+/// The popup list for `query`: names starting with it first, then the ones
+/// that merely contain it (the same ladder as the command popup).
+fn rebuildSnippetMatches(self: *Model, query: []const u8) void {
+    self.ac.snippet_matches.clearRetainingCapacity();
+    for (self.snippet_cache.items, 0..) |e, i| {
+        if (startsWithIgnoreCase(e.name, query)) self.ac.snippet_matches.append(self.allocator, i) catch {};
+    }
+    if (query.len == 0) return;
+    for (self.snippet_cache.items, 0..) |e, i| {
+        if (startsWithIgnoreCase(e.name, query)) continue;
+        if (containsIgnoreCase(e.name, query)) self.ac.snippet_matches.append(self.allocator, i) catch {};
+    }
+}
+
+/// First line of a snippet, for the popup's description column.
+fn snippetFirstLine(text: []const u8) []const u8 {
+    const end = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
+    return text[0..end];
 }
 
 /// A command argument being typed: `/mode pl` → cmd `/mode`, prefix `pl`,
@@ -10516,6 +10571,7 @@ pub fn resetAutocomplete(self: *Model) void {
     self.ac.cmd_cache_valid = false;
     self.ac.sel = 0;
     self.ac.first = 0;
+    self.ac.snippet_matches.clearRetainingCapacity();
 }
 
 /// How long the project file pool is trusted before it is walked again.
@@ -10619,6 +10675,12 @@ pub fn acPrefix(self: *const Model) ?[]const u8 {
             if (end <= self.ac.prefix_len) break :blk "";
             break :blk text[self.ac.prefix_len..end];
         },
+        // The name, without the ':'.
+        .snippet => blk: {
+            const end = @min(self.ed.cursor, text.len);
+            if (end <= self.ac.prefix_len + 1) break :blk "";
+            break :blk text[self.ac.prefix_len + 1 .. end];
+        },
         .none => null,
     };
 }
@@ -10693,6 +10755,7 @@ pub fn matchCount(self: *Model) usize {
         },
         .file => return self.ac.file_matches.items.len,
         .argument => return self.ac.arg_values.items.len,
+        .snippet => return self.ac.snippet_matches.items.len,
         .none => return 0,
     }
 }
@@ -10714,6 +10777,10 @@ pub fn matchLabel(self: *Model, n: usize) ?[]const u8 {
         .argument => blk: {
             if (n >= self.ac.arg_values.items.len) break :blk null;
             break :blk self.ac.arg_values.items[n];
+        },
+        .snippet => blk: {
+            if (n >= self.ac.snippet_matches.items.len) break :blk null;
+            break :blk self.snippet_cache.items[self.ac.snippet_matches.items[n]].name;
         },
         .none => null,
     };
@@ -10784,6 +10851,11 @@ pub fn acceptAutocomplete(self: *Model) bool {
         .argument => blk: {
             const value = matchLabel(self, self.ac.sel) orelse return false;
             break :blk std.fmt.allocPrint(self.allocator, "{s} ", .{value}) catch return false;
+        },
+        .snippet => blk: {
+            if (self.ac.sel >= self.ac.snippet_matches.items.len) return false;
+            const e = self.snippet_cache.items[self.ac.snippet_matches.items[self.ac.sel]];
+            break :blk std.fmt.allocPrint(self.allocator, "{s}", .{e.text}) catch return false;
         },
         .none => return false,
     };
@@ -11624,6 +11696,12 @@ pub fn drawAutocomplete(
             .argument => blk: {
                 const idx = first + i;
                 break :blk if (idx < self.ac.arg_descs.items.len) self.ac.arg_descs.items[idx] else "";
+            },
+            .snippet => blk: {
+                const idx = first + i;
+                if (idx >= self.ac.snippet_matches.items.len) break :blk "";
+                const e = self.snippet_cache.items[self.ac.snippet_matches.items[idx]];
+                break :blk snippetFirstLine(e.text);
             },
             else => "",
         };

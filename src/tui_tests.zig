@@ -10071,3 +10071,42 @@ test "rewind picker: checkpoints newest first, picking loads the confirmed comma
     try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.enter } });
     try std.testing.expectEqualStrings("/rewind 2 yes", m.ed.text());
 }
+
+test "snippets: :name completes from the personal files into the composer" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try tmp.dir.realPath(std.testing.io, &path_buf)];
+    try tmp.dir.createDirPath(std.testing.io, ".config/zode");
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = ".config/zode/snippets.json",
+        .data = "{\"review\":\"review the diff carefully\",\"commit\":\"write a conventional commit\"}",
+    });
+
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("HOME", root);
+
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.environ = &env;
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    m.attachIo(threaded.io());
+
+    try m.ed.insert("please :rev");
+    syncAutocomplete(&m);
+    try std.testing.expectEqual(Autocomplete.Mode.snippet, m.ac.mode);
+    try std.testing.expectEqual(@as(usize, 1), matchCount(&m));
+    try std.testing.expectEqualStrings("review", matchLabel(&m, 0).?);
+
+    // The popup really paints it above the input.
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const s = try drawTest(&m, arena_state.allocator(), 60, 14);
+    try std.testing.expect(findRow(s, ":rev") != null);
+    try std.testing.expect(findRow(s, "review the diff carefully") != null);
+
+    try std.testing.expect(acceptAutocomplete(&m));
+    try std.testing.expectEqualStrings("please review the diff carefully", m.ed.text());
+}

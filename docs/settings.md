@@ -26,6 +26,7 @@ set -a && source .env && set +a
 | Sessions | `./sessions/zode-<id>.jsonl` | Compressed JSONL, `drwx------` / `-rw-------` |
 | Skills | `.zode/skills/<name>/SKILL.md`, `.agents/skills/…`, `~/.config/zode/skills/…` | Project first, no merge |
 | Slash commands | `.zode/commands`, `~/.config/zode/commands` | Markdown files |
+| Prompt snippets | `.zode/snippets.json`, `~/.config/zode/snippets.json` | Flat `{ "name": "text" }`; the project file wins on a name clash; typed as `:name` in the composer |
 | Output styles | `.zode/output-styles/<name>.md` (or `<name>/OUTPUT_STYLE.md`), same under `~/.config/zode` | Selected with `/style <name>`; `default`, `explanatory` and `learning` ship built in |
 
 ---
