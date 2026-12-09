@@ -13442,7 +13442,11 @@ pub fn drawListening(p: *Painter, width: u16, height: u16, self: *const Model) v
     var head: [64]u8 = undefined;
     const title = std.mem.print(&head, "{d} task{s} watched", .{ n, if (n == 1) "" else "s" }) catch "";
     _ = p.putClipped(width -| (@as(u16, @intCast(title.len)) + 1), 0, title, width, theme.ink2);
-    _ = p.putClipped(1, 1, "The agent is waiting for these to finish, then continues automatically · q/Esc close", width -| 2, theme.key_hint);
+    {
+        var hb: [textcap.scratchFor(160)]u8 = undefined;
+        const gh = textcap.clipInto("The agent is waiting for these to finish, then continues automatically · q/Esc close", width -| 2, &hb);
+        _ = p.putClipped(1, 1, gh, width -| 2, theme.key_hint);
+    }
 
     const now_ms = @constCast(self).nowMs();
     var shown: usize = 0;
@@ -13453,20 +13457,32 @@ pub fn drawListening(p: *Painter, width: u16, height: u16, self: *const Model) v
         _ = p.putClipped(2, y, "◉", 1, theme.brand);
         var label: [160]u8 = undefined;
         const text = std.mem.print(&label, "{s} {d} · {s}", .{ w.kind.word(), w.id, w.labelOf() }) catch "";
-        _ = p.putClipped(4, y, text, width -| 26, theme.ink);
         var dur_buf: [24]u8 = undefined;
         const age: []const u8 = if (w.started_ms == 0)
             ""
         else
             duration.format(&dur_buf, now_ms -| w.started_ms);
+        // Reserve columns for the age ONLY when there is one: a fixed 26 made
+        // the label 14 columns wide at width 40 for nothing.
+        const age_w: u16 = @intCast(columnsOf(p, age));
+        const right_pad: u16 = if (age.len > 0) age_w + 2 else 1;
+        const label_x: u16 = 4;
+        const avail: u16 = if (width > label_x + right_pad) width - label_x - right_pad else 1;
+        var cbuf: [textcap.scratchFor(200)]u8 = undefined;
+        const clipped = textcap.clipInto(text, avail, &cbuf);
+        _ = p.putClipped(label_x, y, clipped, avail, theme.ink);
         if (age.len > 0) {
-            _ = p.putClipped(width -| (@as(u16, @intCast(age.len)) + 2), y, age, width, theme.hint);
+            _ = p.putClipped(width -| (age_w + 2), y, age, width, theme.hint);
         }
         shown += 1;
     }
     const foot = height - 1;
     p.fillRange(0, width, foot, " ", .{ .bg = theme.brand_faint.fg });
-    _ = p.putClipped(1, foot, "No polling needed: each completion is injected when it happens.", width -| 2, theme.key_hint);
+    {
+        var fb: [textcap.scratchFor(120)]u8 = undefined;
+        const gf = textcap.clipInto("No polling needed: each completion is injected when it happens.", width -| 2, &fb);
+        _ = p.putClipped(1, foot, gf, width -| 2, theme.key_hint);
+    }
 }
 
 /// Full-surface queue editor. Rows come from the owned snapshot, never from
@@ -15048,16 +15064,16 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
     // Bottom-anchored modal pane (33.5): keeps 2 transcript rows visible above a ▔ divider.
     const box_w: u16 = if (width > 2) width else 20;
     const desired_h: u16 = @as(u16, if (ps.preview) 20 else 13);
-    const max_h: u16 = if (height > 3) height - 2 else height; // leave >=2 transcript rows above divider
-    var box_h: u16 = @min(desired_h, max_h);
-    if (box_h < 7) box_h = @min(@as(u16, 7), height);
+    // The composer owns the last rows (rule, prompt, footer). The pane ends
+    // ABOVE them: bottom-anchored to the screen, its own footer row was
+    // painted under the input and never read. Two transcript rows stay
+    // visible above the divider when there is room for them.
+    const bottom: u16 = if (height > 4) height - 4 else height;
+    var box_h: u16 = @min(desired_h, bottom);
+    if (box_h < 7) box_h = @min(@as(u16, 7), bottom);
     if (box_w < 20 or box_h < 6 or height < 8) return;
 
-    var y0: u16 = if (height > box_h) height - box_h else 0;
-    if (y0 < 2) {
-        y0 = 2;
-        box_h = if (height > y0) height - y0 else box_h;
-    }
+    const y0: u16 = bottom - box_h;
     const x0: u16 = 0;
 
     var wr: u16 = 0;
@@ -15130,9 +15146,11 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
             }
             var hbuf: [64]u32 = undefined;
             const hn = fuzzy.highlightPositions(it.label, ps.query, &hbuf) orelse 0;
+            // One column for the marker ALWAYS, so `▸ label` and `  label`
+            // start at the same place.
             var after = putStyled(
                 p,
-                x0 + 2,
+                x0 + 3,
                 row,
                 it.label,
                 hbuf[0..hn],
@@ -15142,7 +15160,10 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
             );
             if (it.desc.len > 0) {
                 after = p.putText(after, row, "  ", if (is_sel) theme.selected else theme.dim);
-                _ = p.putClipped(after, row, it.desc, if (after < box_w - 2) box_w - 2 - after else 0, if (is_sel) theme.selected else theme.dim);
+                const avail: u16 = if (after < box_w - 2) box_w - 2 - after else 0;
+                var dbuf: [textcap.scratchFor(256)]u8 = undefined;
+                const shown = textcap.clipInto(it.desc, avail, &dbuf);
+                _ = p.putClipped(after, row, shown, avail, if (is_sel) theme.selected else theme.dim);
             }
         }
     }
@@ -15178,7 +15199,10 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
             .{ pos, ps.total },
         ) catch "";
     }
-    _ = p.putClipped(x0 + 2, footer_row, f1_text, box_w -| 4, theme.dim);
+    // Ellipsis, not a hard cut: "esc clo" is a half word that reads as a bug.
+    var ebuf: [textcap.scratchFor(220)]u8 = undefined;
+    const f1_shown = textcap.clipInto(f1_text, box_w -| 4, &ebuf);
+    _ = p.putClipped(x0 + 2, footer_row, f1_shown, box_w -| 4, theme.dim);
 }
 
 // ── render tests ──────────────────────────────────────────

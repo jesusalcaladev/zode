@@ -24,7 +24,7 @@
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
 /// Scenes: welcome · turn · tools · toolclick · toolread · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · statusline · dashboard · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
-///         palette · config · plan · long · all
+///         palette · picker · config · plan · long · all
 const std = @import("std");
 const vaxis = @import("vaxis");
 const vxfw = vaxis.vxfw;
@@ -115,6 +115,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "ask", .fill = sceneAsk },
         .{ .name = "perm", .fill = scenePerm },
         .{ .name = "palette", .fill = scenePalette },
+        .{ .name = "picker", .fill = scenePicker },
         .{ .name = "models", .fill = sceneModels },
         .{ .name = "config", .fill = sceneConfig },
         .{ .name = "config-style", .fill = sceneConfigStyle },
@@ -492,6 +493,28 @@ fn sceneStatusline(m: *tui.Model) void {
     m.pushKind(.user, "make the footer mine");
     m.pushKind(.assistant, "Done: the right side is the template now.");
     m.setStatusline("{model} \u{00b7} {mode} \u{00b7} {queue}q \u{00b7} {view}");
+}
+
+fn noopPick(_: *tui.Model, _: u32, _: usize) void {}
+
+/// The generic modal picker (the one `/session`, `/copy` and the rest use),
+/// with synthetic rows so the layout is what is being judged.
+fn scenePicker(m: *tui.Model) void {
+    const gpa = m.allocator;
+    const items = gpa.alloc(tui.PickerItem, 3) catch return;
+    items[0] = .{
+        .label = gpa.dupe(u8, "zode-9rws598v  (current)") catch "",
+        .desc = gpa.dupe(u8, "now · 42 KB · #tui · composer selection and pills") catch "",
+    };
+    items[1] = .{
+        .label = gpa.dupe(u8, "zode-e20k598v") catch "",
+        .desc = gpa.dupe(u8, "2h ago · 1.2 MB · #mcp · transport ownership refactor") catch "",
+    };
+    items[2] = .{
+        .label = gpa.dupe(u8, "zode-38p1cd8v") catch "",
+        .desc = gpa.dupe(u8, "3d ago · 180 KB · #docs · workspace layout") catch "",
+    };
+    m.openPickerIdx(0x1234, "Resume (3 sessions)", items, noopPick, null);
 }
 
 /// The command center: every structured state on one screen.

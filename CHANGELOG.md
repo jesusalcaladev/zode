@@ -78,7 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - release lists on OOM and stop the discovery panic (memory) [`edcb6758`](https://github.com/jesusalcaladev/zode/commit/edcb6758)
 - the prompt images are released with the job (acp) [`5bb666b3`](https://github.com/jesusalcaladev/zode/commit/5bb666b3)
 - bound a flooding server and release copy rows on OOM (mcp,commands) [`68d6ecb5`](https://github.com/jesusalcaladev/zode/commit/68d6ecb5)
-- four visible layout defects (tui) [`c7ef966c`](https://github.com/jesusalcaladev/zode/commit/c7ef966c)
+- four visible layout defects (tui) [`8ff79ef1`](https://github.com/jesusalcaladev/zode/commit/8ff79ef1)
+- listening and picker layout at narrow widths (tui) [`40b1dc71`](https://github.com/jesusalcaladev/zode/commit/40b1dc71)
 
 ### Chores
 
