@@ -4246,10 +4246,10 @@ fn buildCopyItems(m: *tui.Model, ctx: *const copytext.Ctx) []tui.PickerItem {
         copytext.countChars(ctx.full),
         copytext.countLines(ctx.full),
     );
-    const full_label = gpa.dupe(u8, full_text) catch return items.toOwnedSlice(gpa) catch return &.{};
+    const full_label = gpa.dupe(u8, full_text) catch return finishCopyItems(&items, gpa);
     items.append(gpa, .{ .label = full_label, .desc = "" }) catch {
         gpa.free(full_label);
-        return items.toOwnedSlice(gpa) catch return &.{};
+        return finishCopyItems(&items, gpa);
     };
 
     var label_buf: [copytext.label_buf_len]u8 = undefined;
@@ -4283,13 +4283,26 @@ fn buildCopyItems(m: *tui.Model, ctx: *const copytext.Ctx) []tui.PickerItem {
         };
     }
 
-    const always = gpa.dupe(u8, copytext.always_label) catch return items.toOwnedSlice(gpa) catch return &.{};
+    const always = gpa.dupe(u8, copytext.always_label) catch return finishCopyItems(&items, gpa);
     const always_desc = gpa.dupe(u8, copytext.always_desc) catch "";
     items.append(gpa, .{ .label = always, .desc = always_desc }) catch {
         gpa.free(always);
         if (always_desc.len > 0) gpa.free(always_desc);
     };
-    return items.toOwnedSlice(gpa) catch return &.{};
+    return finishCopyItems(&items, gpa);
+}
+
+/// Ends the copy rows: the owned slice, or (on OOM) frees every row and the
+/// list instead of leaking them. The second OOM used to drop everything.
+fn finishCopyItems(items: *std.ArrayList(tui.PickerItem), gpa: std.mem.Allocator) []tui.PickerItem {
+    return items.toOwnedSlice(gpa) catch {
+        for (items.items) |it| {
+            gpa.free(it.label);
+            if (it.desc.len > 0) gpa.free(it.desc);
+        }
+        items.deinit(gpa);
+        return &.{};
+    };
 }
 
 /// The picker chose a row.

@@ -60,7 +60,16 @@ pub const Error = error{
     ServerError,
     /// The server answered with something else entirely.
     UnexpectedAnswer,
+    /// The server kept sending notifications (or unrelated answers) without
+    /// ever answering the request. A server can do that forever; the turn
+    /// cannot.
+    TooManyMessages,
 };
+
+/// How many messages one request may read before the answer. Generous for a
+/// real server (which sends a handful of notifications at most) and finite
+/// for one that floods.
+pub const max_stray_messages: usize = 10_000;
 
 /// One MCP server.
 fn cursorParams(arena: std.mem.Allocator, cursor: ?[]const u8) ![]const u8 {
@@ -257,7 +266,13 @@ pub const Client = struct {
         const line = try protocol.requestLine(arena, id, method, params_json);
         try self.transport.writeAll(line);
 
+        var seen: usize = 0;
         while (true) {
+            // A server that never answers cannot keep the turn alive: every
+            // message that is not this request's answer counts, and the bound
+            // is far above any real notification traffic.
+            seen += 1;
+            if (seen > max_stray_messages) return Error.TooManyMessages;
             const msg = try self.readMessage(arena);
             if (msg.isServerRequest()) {
                 try self.answerServerRequest(arena, msg);
@@ -342,6 +357,9 @@ const Fake = struct {
     written: std.ArrayList(u8) = .empty,
     /// When the scripted answers run out: end of stream (0) or a timeout.
     eof: bool = false,
+    /// After the scripted answers: repeat this line forever (a server that
+    /// floods notifications and never answers).
+    flood: ?[]const u8 = null,
 
     fn transport(self: *Fake) Transport {
         return .{ .ctx = self, .vtable = &vtable };
@@ -362,6 +380,11 @@ const Fake = struct {
         const self: *Fake = @ptrCast(@alignCast(ctx));
         _ = timeout_ms;
         if (self.idx >= self.answers.len) {
+            if (self.flood) |line| {
+                const n = @min(buf.len, line.len);
+                @memcpy(buf[0..n], line[0..n]);
+                return n;
+            }
             if (self.eof) return 0;
             return error.Timeout;
         }
@@ -556,4 +579,22 @@ test "a message split across two reads is still one message" {
     const tools = try c.listTools(a);
     try t.expectEqual(@as(usize, 1), tools.len);
     try t.expectEqualStrings("split", tools[0].name);
+}
+
+test "a server that floods notifications without answering is cut off" {
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    var fake = Fake{
+        .gpa = t.allocator,
+        .answers = &.{},
+        // A valid notification, forever: never the answer.
+        .flood = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"level\":\"info\",\"data\":\"tick\"}}\n",
+    };
+    defer fake.deinit();
+
+    const c = try Client.create(t.allocator, std.testing.io, fake.transport());
+    defer c.destroy();
+    try t.expectError(Error.TooManyMessages, c.request(a, "tools/list", "{}"));
 }

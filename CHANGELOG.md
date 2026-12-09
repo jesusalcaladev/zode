@@ -57,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - click a tool result to expand it (tui) [`fd38013f`](https://github.com/jesusalcaladev/zode/commit/fd38013f)
 - highlight expanded tool results by language (tui) [`23d35d18`](https://github.com/jesusalcaladev/zode/commit/23d35d18)
 - a command-center dashboard (tui) [`4de74745`](https://github.com/jesusalcaladev/zode/commit/4de74745)
-- the dashboard's memory trend (tui) [`e363da5a`](https://github.com/jesusalcaladev/zode/commit/e363da5a)
+- the dashboard's memory trend (tui) [`eec83be2`](https://github.com/jesusalcaladev/zode/commit/eec83be2)
 
 ### Bug Fixes
 
@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - answer a server ping with an empty result (mcp) [`907fb1d8`](https://github.com/jesusalcaladev/zode/commit/907fb1d8)
 - release lists on OOM and stop the discovery panic (memory) [`edcb6758`](https://github.com/jesusalcaladev/zode/commit/edcb6758)
 - the prompt images are released with the job (acp) [`5bb666b3`](https://github.com/jesusalcaladev/zode/commit/5bb666b3)
+- bound a flooding server and release copy rows on OOM (mcp,commands) [`65ccb52a`](https://github.com/jesusalcaladev/zode/commit/65ccb52a)
 
 ### Chores
 
