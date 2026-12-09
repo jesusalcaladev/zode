@@ -1313,6 +1313,9 @@ pub const Model = struct {
     /// When the automatic cache prune last ran (ms clock), so a big RSS does
     /// not re-clear the render cache on every tick.
     last_prune_ms: u64 = 0,
+    /// A turn has run since the last notification: the tick fires one
+    /// notification when the work stops and nothing is queued behind it.
+    notify_armed: bool = false,
     /// `ZODE_TUI_HISTORY_MAX` (bytes, 0 = keep everything). The in-memory
     /// transcript is the one thing that grows with the SESSION, not with the
     /// draft, so a very long session can opt into dropping its oldest
@@ -8313,6 +8316,28 @@ pub const Model = struct {
         self.lock();
         defer self.unlock();
         self.plan.clear();
+    }
+
+    /// Whether the end of a turn deserves a notification: only when the
+    /// window does not have focus (you are not looking) and the user did not
+    /// turn it off. Pure so the policy is testable.
+    pub fn shouldNotifyTurnDone(focused: bool, disabled: bool) bool {
+        return !focused and !disabled;
+    }
+
+    /// Says a turn finished, through the terminal's notification channel.
+    /// Silent when the window is focused or `ZODE_NOTIFY=off`.
+    pub fn notifyTurnDone(self: *Model, ctx: *vxfw.EventContext) void {
+        var disabled = false;
+        if (self.environ) |env| {
+            if (env.get("ZODE_NOTIFY")) |v| {
+                disabled = std.ascii.eqlIgnoreCase(v, "off") or
+                    std.ascii.eqlIgnoreCase(v, "0") or
+                    std.ascii.eqlIgnoreCase(v, "false");
+            }
+        }
+        if (!shouldNotifyTurnDone(self.focused, disabled)) return;
+        ctx.sendNotification("zode", "Turn finished") catch {};
     }
 
     /// The RSS threshold and cooldown of the automatic prune. Pure so the

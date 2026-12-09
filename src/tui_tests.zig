@@ -10012,3 +10012,40 @@ test "/statusline sets and clears the footer template" {
     commands_mod.cmdStatusline(&m, "off");
     try std.testing.expectEqual(@as(usize, 0), m.statusline_fmt.len);
 }
+
+test "notify: only an unfocused window gets the turn-end notification" {
+    try std.testing.expect(!Model.shouldNotifyTurnDone(true, false));
+    try std.testing.expect(!Model.shouldNotifyTurnDone(false, true));
+    try std.testing.expect(Model.shouldNotifyTurnDone(false, false));
+
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    m.environ = &env;
+    m.focused = false;
+
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+
+    try env.put("ZODE_NOTIFY", "off");
+    m.notifyTurnDone(&ctx);
+    try std.testing.expectEqual(@as(usize, 0), ctx.cmds.items.len);
+
+    try env.put("ZODE_NOTIFY", "auto");
+    m.notifyTurnDone(&ctx);
+    try std.testing.expectEqual(@as(usize, 1), ctx.cmds.items.len);
+    try std.testing.expect(ctx.cmds.items[0] == .notify);
+
+    // Focused: nothing, even with notifications on.
+    m.focused = true;
+    m.notifyTurnDone(&ctx);
+    try std.testing.expectEqual(@as(usize, 1), ctx.cmds.items.len);
+
+    for (ctx.cmds.items) |cmd| {
+        if (cmd == .notify) {
+            if (cmd.notify.title) |t| ctx.alloc.free(t);
+            ctx.alloc.free(cmd.notify.body);
+        }
+    }
+}

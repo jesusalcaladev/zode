@@ -350,6 +350,8 @@ minimal `GET /sessions`, `GET /sessions/<id>`, `PUT /sessions/<id>` contract.
 | `ZODE_AUTO_UPDATE` | `0` | Install updates without asking |
 | `ZODE_UPDATE_CHANNEL` | `stable` | `beta` follows the newest prerelease; `stable` never installs one |
 | `ZODE_DALTONIZED` | `0` | Colour-blind-safe theme |
+| `ZODE_NOTIFY` | `auto` | Terminal notification when a turn ends while the window is unfocused; `off`/`0` disables it |
+| `ZODE_TUI_HISTORY_MAX` | *(unset)* | Byte cap (K/M/G) for the in-memory transcript; the oldest paragraphs leave the VIEW, the session file keeps them |
 | `ZODE_NERD_ICONS` | `auto` (on) | Nerd Font language icon in code block chips. The label is always shown; set `0`/`off` if your font lacks Nerd Font glyphs. |
 | `ZODE_LSP_TIMEOUT_MS` | built-in | LSP request timeout |
 | `ZODE_DBG_ERR` | `0` | Verbose error output |

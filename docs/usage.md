@@ -225,6 +225,7 @@ Plugins are declarative: a `plugin.json` contributes instructions to the system 
 - `/statusline "<template>"` (or `settings.statusline` in `config.json`) replaces the footer's right side. Placeholders: `{model} {mode} {context} {tokens} {limit} {queue} {session} {cwd} {view} {effort}`; `{{`/`}}` are literal braces; `/statusline off` restores the built-in segments.
 - `/keybinds`, `/style`, `/output`, `/dots`, `/diff-color`, `/vim`: keys, output style, transcript density, prompt rail, diff palette and modal editing.
 - `ZODE_NO_ANIMATION=1` / `ZODE_REDUCED_MOTION=1` calm the mascot; `NO_COLOR` drops colour.
+- A turn that ends while the window is unfocused notifies you through the terminal (OSC 777 / desktop notification where supported); `ZODE_NOTIFY=off` disables it.
 
 ## Where each doc lives
 

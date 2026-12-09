@@ -804,6 +804,15 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             // (blinks, exhale, yawn) was only ever painted when a key happened
             // to arrive — which is why it read as a frozen glyph.
             // Phase 4: mascot motion repaints are disabled by reduced/no animation.
+            // Turn-end notification: arm while work runs, fire once when it
+            // stops with nothing queued behind it. The window's focus decides
+            // (`notifyTurnDone`), so this costs nothing when you are watching.
+            if (a.busy) {
+                self.notify_armed = true;
+            } else if (self.notify_armed and self.queuedCount() == 0) {
+                self.notify_armed = false;
+                self.notifyTurnDone(ctx);
+            }
             const mascot_moved = self.mascotMoved();
             if (mascot_moved) self.mascot_motion_repaints +%= 1;
             // Phase 32.1: advance the three-way count pill by +1 per tick so it
