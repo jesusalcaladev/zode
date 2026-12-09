@@ -733,12 +733,26 @@ const Server = struct {
         // handler returns — the prompt thread outlives this arena.
         const src_images = extractPromptImages(arena, params) catch &.{};
         var owned_images: std.ArrayList(chat.Image) = .empty;
-        defer owned_images.deinit(self.gpa);
+        // Releases whatever is still in the list: the half-built images on any
+        // OOM below, and nothing after a successful `toOwnedSlice` (it empties
+        // the list; the job owns the slice from then on).
+        defer {
+            for (owned_images.items) |img| {
+                self.gpa.free(img.mime);
+                self.gpa.free(img.data_b64);
+            }
+            owned_images.deinit(self.gpa);
+        }
         for (src_images) |img| {
-            owned_images.append(self.gpa, .{
-                .mime = self.gpa.dupe(u8, img.mime) catch continue,
-                .data_b64 = self.gpa.dupe(u8, img.data_b64) catch continue,
-            }) catch {};
+            const mime = self.gpa.dupe(u8, img.mime) catch continue;
+            const data = self.gpa.dupe(u8, img.data_b64) catch {
+                self.gpa.free(mime);
+                continue;
+            };
+            owned_images.append(self.gpa, .{ .mime = mime, .data_b64 = data }) catch {
+                self.gpa.free(mime);
+                self.gpa.free(data);
+            };
         }
 
         // Find session and mark busy atomically enough for single-session prompt serialization.
@@ -800,6 +814,13 @@ const Server = struct {
         defer {
             ss.busy = false;
             self.gpa.free(job.prompt_text);
+            // The images were copied out of the request arena for this thread
+            // and nothing else frees them: the slice and every string in it.
+            for (job.images) |img| {
+                self.gpa.free(img.mime);
+                self.gpa.free(img.data_b64);
+            }
+            self.gpa.free(job.images);
             self.gpa.destroy(job);
         }
 

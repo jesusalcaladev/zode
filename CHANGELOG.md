@@ -74,7 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - own the plugin cache, remote index and session search scratch (memory) [`ee9d1a1a`](https://github.com/jesusalcaladev/zode/commit/ee9d1a1a)
 - transport ownership and a gated ACP smoke (mcp,acp) [`9e43228d`](https://github.com/jesusalcaladev/zode/commit/9e43228d)
 - answer a server ping with an empty result (mcp) [`907fb1d8`](https://github.com/jesusalcaladev/zode/commit/907fb1d8)
-- release lists on OOM and stop the discovery panic (memory) [`862fd1ae`](https://github.com/jesusalcaladev/zode/commit/862fd1ae)
+- release lists on OOM and stop the discovery panic (memory) [`edcb6758`](https://github.com/jesusalcaladev/zode/commit/edcb6758)
+- the prompt images are released with the job (acp) [`fe86749c`](https://github.com/jesusalcaladev/zode/commit/fe86749c)
 
 ### Chores
 
