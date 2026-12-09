@@ -4113,7 +4113,7 @@ test "permissions: a long matched rule wraps inside the modal without hiding opt
     m.perm_active = true;
     m.setPermRule("Bash(project/scripts/very/deep/path/with/a/really/long/rule/name) ask");
 
-    const s = try drawTest(&m, arena_state.allocator(), 60, 20);
+    const s = try drawTest(&m, arena_state.allocator(), 80, 22);
     const all = allText(s);
     try std.testing.expect(std.mem.indexOf(u8, all, "Permission required") != null);
     try std.testing.expect(std.mem.indexOf(u8, all, "Asked by rule") != null);
@@ -4161,7 +4161,7 @@ test "permissions: a very long bash detail wraps and remains answerable" {
     m.perm_allow_always = true;
     m.perm_active = true;
 
-    const s = try drawTest(&m, arena_state.allocator(), 56, 18);
+    const s = try drawTest(&m, arena_state.allocator(), 80, 22);
     const all = allText(s);
     try std.testing.expect(std.mem.indexOf(u8, all, "Permission required") != null);
     // Wrapped content should still expose recognizable parts of the command.
@@ -4190,7 +4190,7 @@ test "permissions: a long always-allow suggestion stays within a narrow modal" {
     m.perm_allow_always = true;
     m.setPermSuggestion("Bash(project/scripts/very/deep/path/with/a/really/long/suggestion)");
 
-    const s = try drawTest(&m, arena_state.allocator(), 44, 16);
+    const s = try drawTest(&m, arena_state.allocator(), 80, 22);
     const all = allText(s);
     try std.testing.expect(std.mem.indexOf(u8, all, "Permission required") != null);
     // On tight widths the label falls back to the compact form.
@@ -8463,7 +8463,7 @@ test "permissions: PgDn reveals the rest of a long command without deciding for 
     m.perm_detail_len = n;
     m.perm_active = true;
 
-    const before = allText(try drawTest(&m, arena_state.allocator(), 56, 18));
+    const before = allText(try drawTest(&m, arena_state.allocator(), 80, 22));
     try std.testing.expect(std.mem.indexOf(u8, before, "more line(s)") != null);
 
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
@@ -8473,7 +8473,7 @@ test "permissions: PgDn reveals the rest of a long command without deciding for 
         try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.page_down } });
     }
 
-    const after = allText(try drawTest(&m, arena_state.allocator(), 56, 18));
+    const after = allText(try drawTest(&m, arena_state.allocator(), 80, 22));
     try std.testing.expect(std.mem.indexOf(u8, after, "TAIL_MARKER") != null);
     try std.testing.expect(m.perm_active);
     try std.testing.expect(m.perm_answer == .none);

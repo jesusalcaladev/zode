@@ -79,7 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the prompt images are released with the job (acp) [`5bb666b3`](https://github.com/jesusalcaladev/zode/commit/5bb666b3)
 - bound a flooding server and release copy rows on OOM (mcp,commands) [`68d6ecb5`](https://github.com/jesusalcaladev/zode/commit/68d6ecb5)
 - four visible layout defects (tui) [`8ff79ef1`](https://github.com/jesusalcaladev/zode/commit/8ff79ef1)
-- listening and picker layout at narrow widths (tui) [`40b1dc71`](https://github.com/jesusalcaladev/zode/commit/40b1dc71)
+- listening and picker layout at narrow widths (tui) [`7b4eeedd`](https://github.com/jesusalcaladev/zode/commit/7b4eeedd)
+- keep every answer visible and clip columns to their box (tui) [`68330e85`](https://github.com/jesusalcaladev/zode/commit/68330e85)
 
 ### Chores
 

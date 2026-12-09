@@ -1,4 +1,5 @@
 const std = @import("std");
+const textcap = @import("lib/textcap.zig");
 const vaxis = @import("vaxis");
 const vxfw = vaxis.vxfw;
 
@@ -1065,7 +1066,11 @@ fn drawColumn(p: *Painter, pal: *Palette, box: Box, c: usize, x0: u16, w: u16, n
             .group => {
                 const gname = groupName(pal, r.group);
                 if (gname.len > 0 and w > 2) {
-                    _ = p.putText(x0 + 1, row, gname, theme.group);
+                    // Clip against the COLUMN, not the terminal: a group name
+                    // is data and used to run over the box's right border.
+                    var gbuf: [textcap.scratchFor(96)]u8 = undefined;
+                    const gshown = textcap.clipInto(gname, w -| 2, &gbuf);
+                    _ = p.putClipped(x0 + 1, row, gshown, w -| 2, theme.group);
                 }
             },
             .item => {
@@ -1081,11 +1086,16 @@ fn drawColumn(p: *Painter, pal: *Palette, box: Box, c: usize, x0: u16, w: u16, n
                 if (is_sel) _ = p.putText(x0, row, "\u{25b8}", if (focused) theme.brand_bold else theme.brand_soft);
                 // Two columns for the marker slot: `▸ help`, not `▸help`, and
                 // every row's label starts at the same column.
+                // The label is clipped to its column: `putText` inside the
+                // highlighter clips at the TERMINAL edge, so a long model id
+                // was painted past the box border and over whatever was there.
+                var lbuf: [textcap.scratchFor(160)]u8 = undefined;
+                const shown_label = textcap.clipInto(it.label, w -| 2, &lbuf);
                 putLabelHighlighted(
                     p,
                     x0 + 2,
                     row,
-                    it.label,
+                    shown_label,
                     pal.queryText(),
                     if (is_sel) theme.item_sel else if (focused) theme.item else theme.dim,
                     if (is_sel) theme.brand_bold else theme.brand,

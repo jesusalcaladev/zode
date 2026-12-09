@@ -12377,7 +12377,12 @@ pub fn drawPermissionModal(
     h = @min(h, height -| 2);
 
     // Too small for a readable box: compact form keeps the turn answerable.
-    if (w < 28 or height < 8 or h < 7) {
+    //
+    // The width bound is set by the OPTIONS row, which the full form paints on
+    // one line and the loop abandons when it runs out of columns: below ~72 the
+    // `N Deny` and `ESC Cancel` answers disappeared from a dialog that was
+    // still asking. The compact form packs whole labels across rows instead.
+    if (w < 72 or height < 8 or h < 7) {
         drawPermissionModalCompact(p, width, height, tool, detail, rule, allow_always, sandbox_note);
         return;
     }
@@ -12494,10 +12499,15 @@ pub fn drawPermissionModal(
         ox = key_x +| key_w +| 1;
         if (ox >= right_edge) break;
         var label: []const u8 = if (o.is_always and suggestion_label_text.len > 0) suggestion_label_text else o.label;
-        // Keep the suggestion label from blowing past the border on narrow/zoomed terminals.
-        if (o.is_always and suggestion_label_text.len > 0) {
-            const room: usize = @intCast(right_edge -| ox);
-            if (room < 18) label = "Always allow";
+        // A suggestion is a LABEL, and the row still owes space to the answers
+        // that come after it. A long rule text used to eat the rest of the row
+        // and push `N Deny` / `ESC Cancel` off the dialog: hide a key and the
+        // user cannot answer. Reserve the tail, then shorten the label.
+        if (o.is_always) {
+            const tail_w: u16 = 22; // " N Deny  ESC Cancel" roughly
+            const room: u16 = right_edge -| ox;
+            if (label.len + tail_w > room) label = "Always allow";
+            if (label.len + tail_w > room) label = "allow";
         }
         const label_style = if (focused)
             theme.brand
@@ -12970,16 +12980,23 @@ pub fn drawAskPanel(
     // These two rows were `brand_faint` (#3b4261) on #1a1b26, about 1.9:1: the
     // only text in the panel telling the user that the arrow keys do something,
     // drawn in the one tone of the palette that cannot be read.
-    var hb: [96]u8 = undefined;
-    const hint_txt: []const u8 = if (snap.typing)
+    // The full hint when it FITS, the key-only form otherwise: at 40 columns
+    // the long one was cut at "Esc:", which is the half that matters lost.
+    const hint_long: []const u8 = if (snap.typing)
         "Enter sends · Esc: You decide"
     else if (choice_rows > 0)
         "↑↓ choose · Enter answers · Esc: You decide"
     else
         "Type your answer below · Enter sends · Esc: You decide";
-    const ht = std.mem.print(&hb, "{s}", .{hint_txt}) catch hint_txt;
-    if (ht.len > 0 and row < last_row) {
-        _ = p.putClipped(inner_col, row, ht, inner_w, theme.hint);
+    const hint_short: []const u8 = if (snap.typing)
+        "Enter · Esc"
+    else if (choice_rows > 0)
+        "↑↓ · Enter · Esc"
+    else
+        "Type · Enter · Esc";
+    const hint_txt: []const u8 = if (columnsOf(p, hint_long) <= inner_w) hint_long else hint_short;
+    if (hint_txt.len > 0 and row < last_row) {
+        _ = p.putClipped(inner_col, row, hint_txt, inner_w, theme.hint);
     }
     row += 1;
 
