@@ -83,13 +83,27 @@ const SessionState = struct {
 
     fn deinit(self: *SessionState, gpa: std.mem.Allocator, io: std.Io) void {
         self.bg.deinit(io, gpa);
+        // The task store owns its items and its path; nobody else frees them.
+        self.tasks.deinit();
         if (self.zode_session) |s| {
             s.deinit();
             gpa.destroy(s);
         }
+        // `msgs` and its contents live in this arena, so it frees both.
         self.arena_state.deinit();
         gpa.free(self.id);
         gpa.free(self.cwd);
+    }
+
+    /// The one way a session ends: ask whatever it is running to stop,
+    /// release everything it owns, and free the struct itself.
+    ///
+    /// Close, delete and server shutdown used to repeat those three steps by
+    /// hand, which is how one of them ends up forgetting one.
+    fn destroy(self: *SessionState, gpa: std.mem.Allocator, io: std.Io) void {
+        self.cancel_requested.store(true, .release);
+        self.deinit(gpa, io);
+        gpa.destroy(self);
     }
 };
 
@@ -112,6 +126,14 @@ const PendingPermission = struct {
 
     fn deinit(self: *PendingPermission, gpa: std.mem.Allocator) void {
         if (self.option_id) |s| gpa.free(s);
+        self.option_id = null;
+    }
+
+    /// Release and free: the three teardown sites (server shutdown, a failed
+    /// append, the end of the wait) share it.
+    fn destroy(self: *PendingPermission, gpa: std.mem.Allocator) void {
+        self.deinit(gpa);
+        gpa.destroy(self);
     }
 };
 
@@ -144,15 +166,9 @@ const Server = struct {
 
     fn deinit(self: *Server) void {
         var it = self.sessions.iterator();
-        while (it.next()) |kv| {
-            kv.value_ptr.*.deinit(self.gpa, self.io);
-            self.gpa.destroy(kv.value_ptr.*);
-        }
+        while (it.next()) |kv| kv.value_ptr.*.destroy(self.gpa, self.io);
         self.sessions.deinit(self.gpa);
-        for (self.pending.items) |p| {
-            p.deinit(self.gpa);
-            self.gpa.destroy(p);
-        }
+        for (self.pending.items) |p| p.destroy(self.gpa);
         self.pending.deinit(self.gpa);
     }
 
@@ -618,11 +634,7 @@ const Server = struct {
         const session_id = protocol.paramStr(params, "sessionId") orelse {
             return self.sendError(arena, id, protocol.ErrorCode.invalid_params, "sessionId is required");
         };
-        if (self.removeSession(session_id)) |ss| {
-            ss.cancel_requested.store(true, .release);
-            ss.deinit(self.gpa, self.io);
-            self.gpa.destroy(ss);
-        }
+        if (self.removeSession(session_id)) |ss| ss.destroy(self.gpa, self.io);
         self.sendResponse(arena, id, .{});
     }
 
@@ -630,11 +642,7 @@ const Server = struct {
         const session_id = protocol.paramStr(params, "sessionId") orelse {
             return self.sendError(arena, id, protocol.ErrorCode.invalid_params, "sessionId is required");
         };
-        if (self.removeSession(session_id)) |ss| {
-            ss.cancel_requested.store(true, .release);
-            ss.deinit(self.gpa, self.io);
-            self.gpa.destroy(ss);
-        }
+        if (self.removeSession(session_id)) |ss| ss.destroy(self.gpa, self.io);
         if (self.resolveSessionPath(arena, session_id)) |path| {
             std.Io.Dir.cwd().deleteFile(self.io, path) catch {};
             inline for (.{ ".meta.json", ".caps.json", ".compact.json" }) |suf| {
@@ -1057,7 +1065,7 @@ const Server = struct {
         }
         self.pending.append(self.gpa, pending) catch {
             self.pending_mu.unlock();
-            pending.deinit(self.gpa); self.gpa.destroy(pending);
+            pending.destroy(self.gpa);
             return false;
         };
         self.pending_mu.unlock();
@@ -1069,8 +1077,7 @@ const Server = struct {
                 if (p == pending) { _ = self.pending.swapRemove(i); break; }
             }
             self.pending_mu.unlock();
-            pending.deinit(self.gpa);
-            self.gpa.destroy(pending);
+            pending.destroy(self.gpa);
         }
 
         const Option = struct { optionId: []const u8, name: []const u8, kind: []const u8 };
