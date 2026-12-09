@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - click a tool result to expand it (tui) [`fd38013f`](https://github.com/jesusalcaladev/zode/commit/fd38013f)
 - highlight expanded tool results by language (tui) [`23d35d18`](https://github.com/jesusalcaladev/zode/commit/23d35d18)
 - a command-center dashboard (tui) [`4de74745`](https://github.com/jesusalcaladev/zode/commit/4de74745)
+- the dashboard's memory trend (tui) [`e363da5a`](https://github.com/jesusalcaladev/zode/commit/e363da5a)
 
 ### Bug Fixes
 
@@ -75,7 +76,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - transport ownership and a gated ACP smoke (mcp,acp) [`9e43228d`](https://github.com/jesusalcaladev/zode/commit/9e43228d)
 - answer a server ping with an empty result (mcp) [`907fb1d8`](https://github.com/jesusalcaladev/zode/commit/907fb1d8)
 - release lists on OOM and stop the discovery panic (memory) [`edcb6758`](https://github.com/jesusalcaladev/zode/commit/edcb6758)
-- the prompt images are released with the job (acp) [`fe86749c`](https://github.com/jesusalcaladev/zode/commit/fe86749c)
+- the prompt images are released with the job (acp) [`5bb666b3`](https://github.com/jesusalcaladev/zode/commit/5bb666b3)
 
 ### Chores
 

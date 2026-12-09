@@ -13688,11 +13688,43 @@ fn dashBackground(m: *Model, c: *DashCol) void {
     }
 }
 
+/// A trend as block glyphs, oldest at the left: the shape is what matters,
+/// the exact number is on the row above.
+fn sparkline(buf: []u8, values: []const usize) []const u8 {
+    if (values.len == 0 or buf.len < 3) return "";
+    var lo = values[0];
+    var hi = values[0];
+    for (values[1..]) |v| {
+        lo = @min(lo, v);
+        hi = @max(hi, v);
+    }
+    const glyphs = [_][]const u8{ "\u{2581}", "\u{2582}", "\u{2583}", "\u{2584}", "\u{2585}", "\u{2586}", "\u{2587}", "\u{2588}" };
+    const n = @min(values.len, buf.len / 3);
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        const level: usize = if (hi == lo) 0 else (values[i] - lo) * 7 / (hi - lo);
+        @memcpy(buf[i * 3 ..][0..3], glyphs[@min(level, 7)]);
+    }
+    return buf[0 .. n * 3];
+}
+
 fn dashMemory(m: *Model, c: *DashCol) void {
     c.section("MEMORY");
     var b: [48]u8 = undefined;
     if (m.diag_monitor.last()) |smp| {
         c.kv("rss", std.mem.print(&b, "{d:.0} MiB", .{@as(f64, @floatFromInt(smp.vm_rss_kb)) / 1024.0}) catch "");
+    }
+    // The trend comes from the same samples /diag reads: no second source.
+    const mon = &m.diag_monitor;
+    if (mon.len > 0) {
+        var vals: [16]usize = undefined;
+        const take = @min(mon.len, vals.len);
+        for (0..take) |i| {
+            const smp = mon.at(mon.len - take + i) orelse continue;
+            vals[i] = smp.vm_rss_kb;
+        }
+        var sbuf: [16 * 3]u8 = undefined;
+        c.kv("trend", sparkline(&sbuf, vals[0..take]));
     }
     c.kv("transcript", std.mem.print(&b, "{d} paragraphs \u{00b7} {d} cached", .{ m.paras.items.len, m.seg_cache.items.len }) catch "");
     c.kv("workers", std.mem.print(&b, "{d}", .{m.workers.load(.seq_cst)}) catch "");

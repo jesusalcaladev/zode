@@ -10217,3 +10217,24 @@ test "dashboard: one screen shows the live state and any key closes it" {
     try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'q', .text = "q" } });
     try std.testing.expect(!m.dash_active);
 }
+
+test "dashboard: the memory trend draws a sparkline from the real samples" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.diag_monitor.push(.{ .vm_rss_kb = 1000, .seq = 0 });
+    m.diag_monitor.push(.{ .vm_rss_kb = 2000, .seq = 1 });
+    m.diag_monitor.push(.{ .vm_rss_kb = 1500, .seq = 2 });
+    m.openDashboard();
+
+    const s = try drawTest(&m, arena_state.allocator(), 100, 30);
+    const r = findRow(s, "trend") orelse return error.TestUnexpectedResult;
+    var buf: [256]u8 = undefined;
+    const row = rowText(s, r, &buf);
+    // 1000 -> lowest, 2000 -> highest, 1500 -> middle: the shape is there.
+    try std.testing.expect(std.mem.indexOf(u8, row, "\u{2581}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, row, "\u{2588}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, row, "\u{2584}") != null);
+}
