@@ -68,7 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - point the ASCII banner guard at tui_banner.zig (tools) [`6bff9172`](https://github.com/jesusalcaladev/zode/commit/6bff9172)
 - memory ownership and bounded hook input (hooks,plugins) [`2ad69f83`](https://github.com/jesusalcaladev/zode/commit/2ad69f83)
 - own the plugin cache, remote index and session search scratch (memory) [`ee9d1a1a`](https://github.com/jesusalcaladev/zode/commit/ee9d1a1a)
-- transport ownership and a gated ACP smoke (mcp,acp) [`b445835f`](https://github.com/jesusalcaladev/zode/commit/b445835f)
+- transport ownership and a gated ACP smoke (mcp,acp) [`9e43228d`](https://github.com/jesusalcaladev/zode/commit/9e43228d)
+- answer a server ping with an empty result (mcp) [`86c96172`](https://github.com/jesusalcaladev/zode/commit/86c96172)
 
 ### Chores
 

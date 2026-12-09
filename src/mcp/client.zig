@@ -290,13 +290,8 @@ pub const Client = struct {
     /// believes it has roots is a server that will look for files that are not
     /// there.
     fn answerServerRequest(self: *Client, arena: std.mem.Allocator, msg: protocol.Message) !void {
-        var aw = std.Io.Writer.Allocating.init(arena);
-        try aw.writer.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":{d},\"message\":\"zode does not implement {s}\"}}}}\n", .{
-            msg.id.?,
-            protocol.method_not_found,
-            msg.method orelse "this method",
-        });
-        self.transport.writeAll(aw.toArrayList().items) catch {};
+        const reply = protocol.serverRequestReply(arena, msg.id, msg.method orelse "this method") orelse return;
+        self.transport.writeAll(reply) catch {};
     }
 
     /// Reads the next message off the wire.

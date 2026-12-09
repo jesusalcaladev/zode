@@ -162,6 +162,25 @@ pub fn toolsCallParams(arena: std.mem.Allocator, name: []const u8, arguments_jso
     return aw.toArrayList().items;
 }
 
+/// The reply to a request the SERVER made (id present), or null when it is a
+/// notification.
+///
+/// `ping` MUST answer with an empty result: the spec says either side may
+/// send it as a liveness probe, and the old blanket "method not found" made a
+/// healthy client look dead. Everything else (roots/list, sampling/create)
+/// is honestly refused: answering with a null result would tell the server
+/// the call worked.
+pub fn serverRequestReply(arena: std.mem.Allocator, id: ?i64, method: []const u8) ?[]const u8 {
+    const rid = id orelse return null;
+    var aw = std.Io.Writer.Allocating.init(arena);
+    if (std.mem.eql(u8, method, "ping")) {
+        aw.writer.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{}}}}\n", .{rid}) catch return null;
+    } else {
+        aw.writer.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":{d},\"message\":\"zode does not implement {s}\"}}}}\n", .{ rid, method_not_found, method }) catch return null;
+    }
+    return aw.toArrayList().items;
+}
+
 /// Parses one line of the wire into a message.
 pub fn parseMessage(arena: std.mem.Allocator, line: []const u8) !Message {
     const v = std.json.parseFromSliceLeaky(std.json.Value, arena, line, .{}) catch
@@ -586,4 +605,23 @@ test "a resource block with text gives the text, one without gives the uri" {
         \\{"content":[{"type":"resource","resource":{"uri":"file:///x"}}]}
     , .{});
     try t.expectEqualStrings("[resource: file:///x]", (try parseCallResult(a, with_uri)).text);
+}
+
+test "server requests: ping answers an empty result, the rest is refused" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const ping = serverRequestReply(a, 7, "ping").?;
+    const p = try std.json.parseFromSliceLeaky(std.json.Value, a, ping, .{});
+    try std.testing.expectEqual(@as(i64, 7), p.object.get("id").?.integer);
+    try std.testing.expect(p.object.get("result").? == .object);
+
+    const roots = serverRequestReply(a, 8, "roots/list").?;
+    const r = try std.json.parseFromSliceLeaky(std.json.Value, a, roots, .{});
+    try std.testing.expectEqual(@as(i64, 8), r.object.get("id").?.integer);
+    try std.testing.expectEqual(method_not_found, r.object.get("error").?.object.get("code").?.integer);
+
+    // A notification gets no reply at all.
+    try std.testing.expect(serverRequestReply(a, null, "ping") == null);
 }
