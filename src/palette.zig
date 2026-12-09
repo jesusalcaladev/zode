@@ -1079,9 +1079,11 @@ fn drawColumn(p: *Painter, pal: *Palette, box: Box, c: usize, x0: u16, w: u16, n
                 const is_sel = r.item == pal.sel[c];
                 const focused = c == pal.column();
                 if (is_sel) _ = p.putText(x0, row, "\u{25b8}", if (focused) theme.brand_bold else theme.brand_soft);
+                // Two columns for the marker slot: `▸ help`, not `▸help`, and
+                // every row's label starts at the same column.
                 putLabelHighlighted(
                     p,
-                    x0 + 1,
+                    x0 + 2,
                     row,
                     it.label,
                     pal.queryText(),

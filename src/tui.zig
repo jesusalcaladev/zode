@@ -13363,17 +13363,27 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
             col = p.putClipped(col, y, chip.label, @intCast(@min(chip.label.len, 12)), theme.code_lang);
             col = p.putClipped(col, y, "]", 1, theme.code_lang) + 1;
         }
-        var path_buf: [200]u8 = undefined;
-        const shown_path = filechange.shortenPathInto(&path_buf, path, @intCast(width -| col -| 24));
-        const uri = if (std.mem.startsWith(u8, path, "/"))
-            std.fmt.allocPrint(p.arena, "file://{s}", .{path}) catch ""
-        else
-            std.fmt.allocPrint(p.arena, "file:{s}", .{path}) catch "";
-        putLinkedText(p, col, y, shown_path, if (selected) theme.selected else theme.ink, uri);
-
+        // The stats are placed first and the path gets only what is left:
+        // shortening to a guessed reserve let the name run INTO the numbers
+        // on a narrow board ("mentions.zig+61 -9").
         var stat_buf: [128]u8 = undefined;
         const stat = std.mem.print(&stat_buf, "+{d} -{d}", .{ e.added, e.removed }) catch "";
-        _ = p.putClipped(width -| (@as(u16, @intCast(stat.len)) + 2), y, stat, width, theme.diff_stat_add);
+        const stat_x: u16 = width -| (@as(u16, @intCast(stat.len)) + 2);
+        const path_room: u16 = if (stat_x > col + 1) stat_x - col - 1 else 0;
+        if (path_room >= 4) {
+            var path_buf: [200]u8 = undefined;
+            const shown_path = filechange.shortenPathInto(&path_buf, path, @intCast(path_room));
+            const uri = if (std.mem.startsWith(u8, path, "/"))
+                std.fmt.allocPrint(p.arena, "file://{s}", .{path}) catch ""
+            else
+                std.fmt.allocPrint(p.arena, "file:{s}", .{path}) catch "";
+            // Hard guarantee: whatever the shortener returns never crosses
+            // into the stats column.
+            var clip_buf: [200]u8 = undefined;
+            const clipped = textcap.clipInto(shown_path, path_room, &clip_buf);
+            putLinkedText(p, col, y, clipped, if (selected) theme.selected else theme.ink, uri);
+        }
+        _ = p.putClipped(stat_x, y, stat, width, theme.diff_stat_add);
 
         // Magnitude bar: proportional to the largest change in THIS board,
         // never an invented number or a fake percentage.
@@ -14902,10 +14912,15 @@ fn verifycountsCountdown(m: *Model, buf: []u8) []const u8 {
 }
 
 pub fn drawSettingsScreen(p: *Painter, m: *Model, width: u16, height: u16) void {
-    if (width < 40 or height < 12) {
-        if (width > 0 and height > 0) {
-            _ = p.putClipped(0, 0, "settings needs 40x12", width, theme.code_gutter);
-        }
+    // Two columns (sections | rows + value + saved) stop being readable below
+    // this: labels clip, the value column falls off the edge and `saved`
+    // lands on top of the label. An honest "needs" beats a broken screen.
+    if (width < 70 or height < 12) {
+        // A full-surface view owns the screen: clear it before the notice, or
+        // the notice paints on top of the welcome banner.
+        var row: u16 = 0;
+        while (row < height) : (row += 1) p.fillRow(row, " ", .{});
+        paintNeedsSize(p, width, "settings", 70, 12);
         return;
     }
     const secs = configmenu.all_sections;
@@ -14925,10 +14940,20 @@ pub fn drawSettingsScreen(p: *Painter, m: *Model, width: u16, height: u16) void 
     const bottom: u16 = height - 2;
 
     // Title and keyboard hints.
-    _ = p.putText(2, 0, "Settings · internal configuration", theme.brand_hi);
+    //
+    // The hint is placed by its COLUMN width, not its byte length: the arrows
+    // are 3 bytes each and the `·` two, so `width - hint.len` put it 11 columns
+    // too far left and it painted OVER the title ("configurTab column").
+    const title = "Settings · internal configuration";
+    _ = p.putText(2, 0, title, theme.brand_hi);
+    const title_end: u16 = 2 + @as(u16, @intCast(columnsOf(p, title)));
     const hint = "Tab column · ↑↓ move · ←→ value · Enter cycle · Esc back";
-    const hint_x: u16 = if (width > hint.len + 2) @intCast(width - hint.len - 2) else 2;
-    _ = p.putClipped(hint_x, 0, hint, width - hint_x - 1, theme.ink3);
+    const hint_cols: u16 = @intCast(columnsOf(p, hint));
+    const hint_x: u16 = if (width > hint_cols + 2 and width - hint_cols - 1 > title_end)
+        width - hint_cols - 1
+    else
+        title_end + 2;
+    if (hint_x < width) _ = p.putClipped(hint_x, 0, hint, width - hint_x - 1, theme.ink3);
     p.fillRange(0, width, 1, "─", theme.line_bright);
 
     // Vertical divider between columns.
@@ -14955,7 +14980,11 @@ pub fn drawSettingsScreen(p: *Painter, m: *Model, width: u16, height: u16) void 
     // controls, without opening a row.
     const hint_y = top + @as(u16, @intCast(secs.len)) + 2;
     if (hint_y < bottom) {
-        _ = p.putClipped(2, hint_y, sec.hint(), left_w - 2, theme.code_comment);
+        // With an ellipsis when it does not fit: a sentence cut mid-word reads
+        // as a rendering bug, not as a short column.
+        var hbuf: [textcap.scratchFor(160)]u8 = undefined;
+        const shown = textcap.clipInto(sec.hint(), left_w -| 2, &hbuf);
+        _ = p.putClipped(2, hint_y, shown, left_w -| 2, theme.code_comment);
     }
 
     // Right column: the selected section's rows and their current values.
@@ -14971,19 +15000,24 @@ pub fn drawSettingsScreen(p: *Painter, m: *Model, width: u16, height: u16) void 
         _ = p.putClipped(rx, y, s.label(), 24, if (chosen) theme.selected else theme.ink);
         var shown = value;
         if (shown.len == 0) shown = "(not set)";
-        if (shown.len > 28) shown = shown[0..28];
+        // Grapheme-safe cut, and NEVER under the `saved` marker on the right.
+        var vbuf: [textcap.scratchFor(96)]u8 = undefined;
+        const saved_w: u16 = if (s.persisted()) 8 else 0;
+        const val_x: u16 = rx + 25;
+        const val_cap: u16 = (width -| 1) -| val_x -| saved_w;
+        shown = textcap.clipInto(shown, @min(28, val_cap), &vbuf);
         if (s.kind() == .toggle) {
             const on = std.mem.eql(u8, shown, "on");
             var flag_buf: [32]u8 = undefined;
             const flag = std.mem.print(&flag_buf, "{s} {s}", .{
                 if (on) "●" else "○", shown,
             }) catch shown;
-            _ = p.putClipped(rx + 25, y, flag, rw - 25, if (on) theme.ok else theme.ink3);
+            _ = p.putClipped(val_x, y, flag, val_cap, if (on) theme.ok else theme.ink3);
         } else {
-            _ = p.putClipped(rx + 25, y, shown, rw - 25, if (chosen) theme.brand_hi else theme.ink2);
+            _ = p.putClipped(val_x, y, shown, val_cap, if (chosen) theme.brand_hi else theme.ink2);
         }
         if (s.persisted()) {
-            _ = p.putText(width - 10, y, "saved", theme.ok);
+            _ = p.putText(width - 8, y, "saved", theme.ok);
         }
         if (chosen and m.settings_col == 1) {
             p.putStable(rx - 1, y, "▸", 1, theme.brand);
@@ -14995,7 +15029,9 @@ pub fn drawSettingsScreen(p: *Painter, m: *Model, width: u16, height: u16) void 
     p.fillRange(rx - 1, width - 1, dtop - 1, "─", theme.line);
     if (m.settings_row < rows.len) {
         const s = rows[@min(m.settings_row, rows.len - 1)];
-        _ = p.putClipped(rx, dtop, s.description(), rw, theme.ink2);
+        var dbuf: [textcap.scratchFor(256)]u8 = undefined;
+        const dshown = textcap.clipInto(s.description(), rw, &dbuf);
+        _ = p.putClipped(rx, dtop, dshown, rw, theme.ink2);
         if (s == .output_style) {
             const body = agent.stylePreview(m.allocator, m.environ) catch "";
             defer if (body.len > 0) m.allocator.free(body);

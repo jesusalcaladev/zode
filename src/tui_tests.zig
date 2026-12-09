@@ -3768,7 +3768,7 @@ test "settings: the screen shows sections, hints and a visible tiny fallback" {
     var fallback = false;
     r = 0;
     while (r < tiny.size.height) : (r += 1) {
-        if (std.mem.indexOf(u8, rowText(tiny, r, &buf), "settings needs 40x12") != null) fallback = true;
+        if (std.mem.indexOf(u8, rowText(tiny, r, &buf), "settings needs 70x12") != null) fallback = true;
     }
     try std.testing.expect(fallback);
 }
