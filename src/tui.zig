@@ -1771,6 +1771,11 @@ pub const Model = struct {
         summary: []u8 = &.{},
         /// Already expanded.
         expanded: bool = false,
+        /// Language of the expanded result, in a fixed buffer: the memo
+        /// outlives the tool run (whose argument the language came from), so
+        /// a slice into that argument would dangle.
+        lang_buf: [16]u8 = undefined,
+        lang_len: u8 = 0,
 
         /// The diff this tool produced, when it was COLLAPSED into a preview.
         ///
@@ -1784,6 +1789,16 @@ pub const Model = struct {
         /// File path associated with the diff (when known). Honest metadata for
         /// navigation/review context; never inferred from rendered text.
         diff_path: []u8 = &.{},
+
+        fn lang(self: *const ToolMemo) []const u8 {
+            return self.lang_buf[0..self.lang_len];
+        }
+
+        fn setLang(self: *ToolMemo, l: []const u8) void {
+            const n = @min(l.len, self.lang_buf.len);
+            @memcpy(self.lang_buf[0..n], l[0..n]);
+            self.lang_len = @intCast(n);
+        }
 
         /// Collapsible diff (Ctrl+R toggles between short/full).
         pub fn hasDiff(self: *const ToolMemo) bool {
@@ -6829,6 +6844,40 @@ pub const Model = struct {
         self.redraw_requested.store(true, .seq_cst);
     }
 
+    /// Language of the running tool's result, copied into `buf`, or null when
+    /// the tool has none (a bash command is not a file). Read under the lock:
+    /// the argument it is derived from is freed by `toolRunEnd`.
+    pub fn toolRunLang(self: *Model, buf: []u8) ?[]const u8 {
+        self.lock();
+        defer self.unlock();
+        const tr = self.tool_run orelse return null;
+        if (!isFileTool(tr.name)) return null;
+        const lang = langFromPath(toolPath(tr.arg));
+        if (lang.len == 0 or lang.len > buf.len) return null;
+        for (lang, 0..) |c, i| buf[i] = std.ascii.toLower(c);
+        return buf[0..lang.len];
+    }
+
+    /// The tools whose result is FILE content (and therefore has a language).
+    fn isFileTool(name: []const u8) bool {
+        const file_tools = [_][]const u8{ "read", "write", "edit", "notebook_edit" };
+        for (file_tools) |t| {
+            if (std.ascii.eqlIgnoreCase(name, t)) return true;
+        }
+        return false;
+    }
+
+    /// The path at the start of a tool argument: up to a space, a tab or a
+    /// comma, and without a `:range` suffix (`a.zig:10-20`).
+    fn toolPath(arg: []const u8) []const u8 {
+        const end = std.mem.indexOfAny(u8, arg, " \t,") orelse arg.len;
+        const tok = arg[0..end];
+        if (std.mem.indexOfScalar(u8, tok, ':')) |c| {
+            if (c + 1 < tok.len and std.ascii.isDigit(tok[c + 1])) return tok[0..c];
+        }
+        return tok;
+    }
+
     /// Closes the "running" line (`pushToolDone` sets it).
     pub fn toolRunEnd(self: *Model) void {
         self.lock();
@@ -7003,6 +7052,10 @@ pub const Model = struct {
             self.allocator.free(full);
             return;
         };
+        // The language comes FROM the running tool (its argument), so it is
+        // read before the run is ended; the getter makes its own copy.
+        var lang_buf: [16]u8 = undefined;
+        const code_lang: []const u8 = self.toolRunLang(&lang_buf) orelse "";
         // Before the lock: `toolRunEnd` takes it on its own and `std.atomic.Mutex`
         // is not reentrant (deadlocking on it inside = the app hangs).
         self.toolRunEnd();
@@ -7028,12 +7081,14 @@ pub const Model = struct {
         self.dirty = true;
         // The paragraph index is fixed on drain; `pending` is not in `paras` yet.
         const para_idx = self.paras.items.len + self.pending.items.len - 1;
-        self.last_tool = .{
+        var last = ToolMemo{
             .para_idx = para_idx,
             .result = full,
             .summary = sum,
             .expanded = false,
         };
+        last.setLang(code_lang);
+        self.last_tool = last;
         // Independent copy for the per-call registry: `last_tool` owns the
         // strings above and is overwritten on the next tool. Cap the registry
         // so a long session does not keep every result's full text alive.
@@ -7045,6 +7100,7 @@ pub const Model = struct {
             .result = full_copy,
             .summary = sum_copy,
         };
+        memo.setLang(code_lang);
         if (self.tool_memos.items.len >= max_tool_memos) {
             var old = self.tool_memos.orderedRemove(0);
             old.deinit(self.allocator);
@@ -7822,7 +7878,7 @@ pub const Model = struct {
             return false;
         };
         if (lt.hasDiff()) {
-            const ok = toggleParagraph(self, lt.diff_para_idx.?, lt.diff_expanded, lt.diff_full, lt.diff_short);
+            const ok = toggleParagraph(self, lt.diff_para_idx.?, lt.diff_expanded, lt.diff_full, lt.diff_short, "");
             if (ok) {
                 lt.diff_expanded = !lt.diff_expanded;
                 self.last_tool = lt;
@@ -7831,7 +7887,7 @@ pub const Model = struct {
             return ok;
         }
         const idx = lt.para_idx;
-        const ok = toggleParagraph(self, idx, lt.expanded, lt.result, lt.summary);
+        const ok = toggleParagraph(self, idx, lt.expanded, lt.result, lt.summary, lt.lang());
         if (ok) {
             lt.expanded = !lt.expanded;
             self.last_tool = lt;
@@ -7846,7 +7902,7 @@ pub const Model = struct {
     pub fn toggleToolAt(self: *Model, para_idx: usize) bool {
         for (self.tool_memos.items) |*memo| {
             if (memo.para_idx != para_idx) continue;
-            const ok = toggleParagraph(self, para_idx, memo.expanded, memo.result, memo.summary);
+            const ok = toggleParagraph(self, para_idx, memo.expanded, memo.result, memo.summary, memo.lang());
             if (ok) memo.expanded = !memo.expanded;
             return ok;
         }
@@ -7881,6 +7937,7 @@ pub const Model = struct {
         expanded: bool,
         full: []const u8,
         short: []const u8,
+        lang: []const u8,
     ) bool {
         if (idx >= self.paras.items.len) return false;
         const want = if (expanded) short else full;
@@ -7892,6 +7949,11 @@ pub const Model = struct {
         self.allocator.free(p.text);
         p.text = copy;
         p.is_cold = false;
+        // The language follows the CONTENT: the summary is prose, the full
+        // result is code (the block renders as a highlighted code block).
+        // `Para.lang` is owned, so it is freed and copied, never borrowed.
+        if (p.lang.len > 0) self.allocator.free(p.lang);
+        p.lang = if (expanded or lang.len == 0) "" else (self.allocator.dupe(u8, lang) catch "");
         // Explicit expansion is a request to SEE this paragraph. In quiet
         // output it was folded; revealing it here keeps Ctrl+R and /diff
         // working without polluting the default transcript.

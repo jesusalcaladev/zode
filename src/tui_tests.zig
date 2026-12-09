@@ -10142,3 +10142,32 @@ test "mouse: a click on a tool result expands it, no chord needed" {
     const s2 = try drawTest(&m, arena2.allocator(), 100, 30);
     try std.testing.expect(findRow(s2, "line one") != null);
 }
+
+test "tool result: an expanded file read is highlighted as a code block" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.pushToolStart("read", "script.py");
+    m.pushToolDone("read", "Read 2 lines", 4, "def main():\n    return 1", true);
+    // Collapsed: the summary only, no code box.
+    const s1 = try drawTest(&m, arena_state.allocator(), 100, 30);
+    try std.testing.expect(findRow(s1, "\u{256d}") == null);
+    try std.testing.expect(findRow(s1, "def main") == null);
+
+    try std.testing.expect(m.toggleLastTool());
+    var arena2 = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena2.deinit();
+    const s2 = try drawTest(&m, arena2.allocator(), 100, 30);
+    // The full result is back, through the code-block path (rounded box).
+    try std.testing.expect(findRow(s2, "def main") != null);
+    try std.testing.expect(findRow(s2, "\u{256d}") != null);
+
+    // Collapsing returns to the summary and drops the language with it.
+    try std.testing.expect(m.toggleLastTool());
+    var arena3 = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena3.deinit();
+    const s3 = try drawTest(&m, arena3.allocator(), 100, 30);
+    try std.testing.expect(findRow(s3, "def main") == null);
+}

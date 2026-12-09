@@ -479,7 +479,19 @@ pub fn buildLinesBase(
         clean_text[0 .. std.mem.indexOfScalar(u8, clean_text, '\n') orelse clean_text.len]
     else
         clean_text;
-    const blocks = try md.parseLang(pa, para.kind, shown_text, para.base, para.mood, para.lang, .{
+    // An expanded tool result that knows its language is a code block in
+    // disguise: fencing it reuses the highlighter, the language chip and the
+    // box instead of growing a second code path. Only when it holds no fence
+    // of its own: the parser understands exactly three backticks, so a longer
+    // fence would not close and the whole result would become one code block.
+    var parse_text: []const u8 = shown_text;
+    if (para.kind == .tool_res and para.lang.len > 0 and
+        std.mem.indexOf(u8, shown_text, "```") == null and
+        std.mem.indexOf(u8, shown_text, "~~~") == null)
+    {
+        parse_text = std.mem.concat(pa, u8, &.{ "```", para.lang, "\n", shown_text, "\n```" }) catch shown_text;
+    }
+    const blocks = try md.parseLang(pa, para.kind, parse_text, para.base, para.mood, para.lang, .{
         .word_diff = para.word_diff,
         .width = width -| 2,
     });

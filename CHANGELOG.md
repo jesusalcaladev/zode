@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - personal prompt snippets (composer) [`1b025e21`](https://github.com/jesusalcaladev/zode/commit/1b025e21)
 - the plan block shows progress at a glance (tui) [`a5190bc2`](https://github.com/jesusalcaladev/zode/commit/a5190bc2)
 - click a tool result to expand it (tui) [`fd38013f`](https://github.com/jesusalcaladev/zode/commit/fd38013f)
+- highlight expanded tool results by language (tui) [`88e255ca`](https://github.com/jesusalcaladev/zode/commit/88e255ca)
 
 ### Bug Fixes
 
@@ -130,7 +131,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - extract error buffers and debug dump (chat) [`3a8364af`](https://github.com/jesusalcaladev/zode/commit/3a8364af)
 - extract JSON body writer helpers (chat) [`899de8f0`](https://github.com/jesusalcaladev/zode/commit/899de8f0)
 - extract active model state (agent) [`0c018f47`](https://github.com/jesusalcaladev/zode/commit/0c018f47)
-- one owner for a running server entry (mcp) [`4a905cf0`](https://github.com/jesusalcaladev/zode/commit/4a905cf0)
+- one owner for a running server entry (mcp) [`5c92dc0e`](https://github.com/jesusalcaladev/zode/commit/5c92dc0e)
 
 ### Performance
 

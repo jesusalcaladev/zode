@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · toolclick · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · statusline · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · toolclick · toolread · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · statusline · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -89,6 +89,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "reasoning", .fill = sceneReasoning },
         .{ .name = "tools", .fill = sceneTools },
         .{ .name = "toolclick", .fill = sceneToolClick, .after = sceneToolClickAfter },
+        .{ .name = "toolread", .fill = sceneToolRead, .after = sceneToolClickAfter },
         .{ .name = "compact", .fill = sceneCompact },
         .{ .name = "listening", .fill = sceneListening },
         .{ .name = "watch", .fill = sceneListeningView },
@@ -518,6 +519,19 @@ fn sceneToolClick(m: *tui.Model) void {
 /// `fill`, and only the draw turns it into a paragraph the toggle can reach.
 fn sceneToolClickAfter(m: *tui.Model) void {
     _ = m.toggleLastTool();
+}
+
+/// An expanded file read: the language comes from the path, so the result
+/// renders through the code-block path with its chip and highlighting.
+fn sceneToolRead(m: *tui.Model) void {
+    m.pushToolStart("read", "src/theme.zig");
+    m.pushToolDone("read", "Read 4 lines", 3,
+        \\pub const ink = fg(0xf2f2f2);
+        \\pub const line = fg(0x2e2e2e);
+        \\pub fn contrast() f32 {
+        \\    return 18.0;
+        \\}
+    , true);
 }
 
 /// Errors must be the most visible thing in the transcript: a failed tool and
