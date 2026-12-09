@@ -10118,3 +10118,27 @@ test "snippets: :name completes from the personal files into the composer" {
     try std.testing.expect(acceptAutocomplete(&m));
     try std.testing.expectEqualStrings("please review the diff carefully", m.ed.text());
 }
+
+test "mouse: a click on a tool result expands it, no chord needed" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.pushToolStart("Bash", "zig build test");
+    m.pushToolDone("Bash", "exit 0 · 3 lines", 12, "line one\nline two\nline three", true);
+    const s = try drawTest(&m, arena_state.allocator(), 100, 30);
+    const row = findRow(s, "exit 0") orelse return error.TestUnexpectedResult;
+
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+    // Press and release on the same cell: a click, not a drag.
+    try typeErasedEventHandler(&m, &ctx, .{ .mouse = .{ .col = 3, .row = @intCast(row), .button = .left, .mods = .{}, .type = .press } });
+    try typeErasedEventHandler(&m, &ctx, .{ .mouse = .{ .col = 3, .row = @intCast(row), .button = .none, .mods = .{}, .type = .release } });
+
+    // The full result is now in the paragraph (it was collapsed to the summary).
+    var arena2 = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena2.deinit();
+    const s2 = try drawTest(&m, arena2.allocator(), 100, 30);
+    try std.testing.expect(findRow(s2, "line one") != null);
+}

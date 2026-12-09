@@ -174,6 +174,7 @@ Project-level `zig build test` is the primary gate (the full test suite); `tools
 | `Ctrl+A` | Connect a provider |
 | `Ctrl+V` | Attach a clipboard image |
 | Mouse drag in history | Select text; holding at the top/bottom edge scrolls while the selection grows, and the release copies cleaned text (CRLF normalized, trailing spaces trimmed, indentation kept) |
+| Mouse click on a tool result | Expand / collapse it (the same as `Ctrl+R`) |
 | Mouse drag in the input | Select a range of the draft; the release copies it (OSC 52) and keeps it selected. Double click selects a word, triple click a line (the same works in the transcript) |
 | Prompt rail (right margin) | One dot per recent prompt (up to 6), filled for the turn you are reading; click one to jump. It appears from the second prompt on; `/dots off` hides it |
 | `Ctrl+,` | Settings screen |

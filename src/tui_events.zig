@@ -1010,6 +1010,19 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                         if (self.clampedSelectionPoint(m)) |point| self.selection_end = point;
                         self.selection_edge_dir = 0;
                         self.selecting_text = false;
+                        // A CLICK (press and release on the same cell, no
+                        // drag) on a tool result toggles it: the same action
+                        // as Ctrl+R / alt+r without asking the user to learn
+                        // a chord. Anything else stays a selection.
+                        if (self.selection_start) |a| {
+                            if (self.selection_end) |b| {
+                                if (a.row == b.row and a.col == b.col) {
+                                    if (self.paraAtVisibleRow(a.row)) |idx| {
+                                        if (self.toggleToolAt(idx)) ctx.redraw = true;
+                                    }
+                                }
+                            }
+                        }
                         try self.copySelectedText(ctx);
                         ctx.redraw = true;
                         return;

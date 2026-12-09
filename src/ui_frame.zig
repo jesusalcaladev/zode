@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · statusline · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · toolclick · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · statusline · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · config · plan · long · all
 const std = @import("std");
@@ -88,6 +88,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "turn", .fill = sceneTurn },
         .{ .name = "reasoning", .fill = sceneReasoning },
         .{ .name = "tools", .fill = sceneTools },
+        .{ .name = "toolclick", .fill = sceneToolClick, .after = sceneToolClickAfter },
         .{ .name = "compact", .fill = sceneCompact },
         .{ .name = "listening", .fill = sceneListening },
         .{ .name = "watch", .fill = sceneListeningView },
@@ -504,6 +505,19 @@ fn sceneDragSel(m: *tui.Model) void {
     m.ed.insert("drag from here to there") catch {};
     m.ed.setCursor(10);
     m.ed.moveTo(16, true);
+}
+
+/// The expanded state a CLICK on a tool result produces: the full output is
+/// back in the paragraph, no chord to learn.
+fn sceneToolClick(m: *tui.Model) void {
+    m.pushToolStart("Bash", "zig build test");
+    m.pushToolDone("Bash", "exit 0 \u{00b7} 3 lines", 12, "line one\nline two\nline three", true);
+}
+
+/// The toggle runs AFTER the first draw: the result is still pending during
+/// `fill`, and only the draw turns it into a paragraph the toggle can reach.
+fn sceneToolClickAfter(m: *tui.Model) void {
+    _ = m.toggleLastTool();
 }
 
 /// Errors must be the most visible thing in the transcript: a failed tool and

@@ -53,7 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - notify when a turn ends while unfocused (tui) [`f270dcb9`](https://github.com/jesusalcaladev/zode/commit/f270dcb9)
 - a rewind picker (tui) [`99033e46`](https://github.com/jesusalcaladev/zode/commit/99033e46)
 - personal prompt snippets (composer) [`1b025e21`](https://github.com/jesusalcaladev/zode/commit/1b025e21)
-- the plan block shows progress at a glance (tui) [`4a1404f2`](https://github.com/jesusalcaladev/zode/commit/4a1404f2)
+- the plan block shows progress at a glance (tui) [`a5190bc2`](https://github.com/jesusalcaladev/zode/commit/a5190bc2)
+- click a tool result to expand it (tui) [`aa0f7f15`](https://github.com/jesusalcaladev/zode/commit/aa0f7f15)
 
 ### Bug Fixes
 
