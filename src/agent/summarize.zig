@@ -25,6 +25,8 @@ pub fn summarizeTurns(
     arena: std.mem.Allocator,
     extra_headers: []const http_client.Http.ExtraHeader,
     max_output_tokens: u32,
+    /// What the user asked the summary to keep (`/compact now …`), or "".
+    hint: []const u8,
 ) ?[]const u8 {
     if (summary_policy.tripped()) return null;
 
@@ -32,7 +34,7 @@ pub fn summarizeTurns(
     defer ast.deinit();
     const a = ast.allocator();
 
-    const prompt = compaction.summaryPrompt(a, msgs) catch {
+    const prompt = compaction.summaryPromptWith(a, msgs, hint) catch {
         summary_policy.noteFailure();
         models_mod.dbg("[compaction] could not build the summary prompt\n", .{});
         return null;

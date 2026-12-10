@@ -134,6 +134,8 @@ Two tiers, applied until the request is under budget:
 
 `off` does neither — the provider will eventually reject an over-long request. `elide` is the safe default; `full` is opt-in (extra request, lossy summary, never at 256k+ model windows).
 
+`/compact now [instructions]` compacts right away. The instructions are handed to the tier-2 summary ("keep the API decisions, drop the logs"), so what matters to you survives the compression; they are one-shot and shared with the summary's own 16 KB bound.
+
 Check where you stand with `/context` (window, budget, source of the limit, compaction mode, elided count, verified facts).
 
 For the memory side of a long session: `/prune` releases what can be rebuilt (render cache, undo snapshots, old prompt history) without touching the transcript, the session file or your draft. It also runs by itself, shallow, when the process passes 1 GiB of RSS (at most once a minute). Undo snapshots and prompt history are also capped by bytes, so a huge draft cannot pin tens of megabytes. With `ZODE_TUI_HISTORY_MAX=<bytes>` the view also drops its oldest paragraphs (the session file keeps them).

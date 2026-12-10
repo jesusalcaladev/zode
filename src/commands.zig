@@ -1183,6 +1183,14 @@ test "usage command shows the usage panel with token info" {
 ///
 /// `default` clears the override and goes back to `ZODE_COMPACT`, because an
 /// override that cannot be cleared is a value somebody set once and forgot.
+/// The hint of `/compact now [instructions]`, or null when this is not the
+/// `now` form. `nowhere` is not `now`: the word has to end there.
+pub fn compactNowHint(arg: []const u8) ?[]const u8 {
+    if (!std.ascii.startsWithIgnoreCase(arg, "now")) return null;
+    if (arg.len > 3 and arg[3] != ' ' and arg[3] != '\t') return null;
+    return std.mem.trim(u8, arg[3..], " \t");
+}
+
 pub fn cmdCompact(m: *tui.Model, arg: []const u8) void {
     if (arg.len == 0) {
         const eff = compaction.effectiveMode(m.environ, m.compact_mode);
@@ -1206,7 +1214,9 @@ pub fn cmdCompact(m: *tui.Model, arg: []const u8) void {
         return;
     }
 
-    if (std.ascii.eqlIgnoreCase(arg, "now")) {
+    // `/compact now [instructions]`: the instructions are handed to the
+    // summary when tier-2 runs (now, if tier 1 is not enough; else next turn).
+    if (compactNowHint(arg)) |hint| {
         const s = agent.session orelse {
             m.pushInfoOwned("no active session: nothing to compact. Start a chat first.");
             return;
@@ -1241,7 +1251,15 @@ pub fn cmdCompact(m: *tui.Model, arg: []const u8) void {
         agent.session_elided = comp.elided;
         m.pushInfoOwned(std.fmt.allocPrint(m.allocator, "compacted now: {d} result(s) elided (applied {d}), est. {d} tokens -> budget {d}.", .{ comp.elided, applied, compaction.estimateTokens(comp.msgs), budget }) catch "compaction");
         if (comp.needs_summary) {
-            m.pushInfoOwned("after tier-1 elision still over budget: tier-2 (LLM summary) will run on the next turn.");
+            m.setCompactHint(hint);
+            if (hint.len > 0) {
+                m.pushInfoOwned("after tier-1 elision still over budget: tier-2 (LLM summary) will run on the next turn, keeping what you asked.");
+            } else {
+                m.pushInfoOwned("after tier-1 elision still over budget: tier-2 (LLM summary) will run on the next turn.");
+            }
+        } else {
+            // Nothing to summarize: a hint would linger into an unrelated turn.
+            m.clearCompactHint();
         }
         return;
     }
@@ -3151,7 +3169,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/export", .desc = "export the whole session to markdown: /export [path]", .key_hint = "[path]" },
     .{ .key = "/stats", .desc = "local-only session and usage totals (no telemetry)" },
     .{ .key = "/update", .desc = "install the newest release (says when one is available)" },
-    .{ .key = "/compact", .desc = "off|elide|full|now: automatic compaction (no args: report, now = compact immediately)", .key_hint = "off|elide|full|now" },
+    .{ .key = "/compact", .desc = "off|elide|full|now [instructions]: automatic compaction (no args: report, now = compact immediately, keeping what you ask)", .key_hint = "off|elide|full|now" },
     .{ .key = "/bench", .desc = "session numbers: turns, iterations, first-token times", .palette_visible = false },
     .{ .key = "/pipeline", .desc = "the staged pipeline for a task: evidence → implement → tester → verify → review", .key_hint = "<task>" },
     .{ .key = "/code-review", .desc = "read-only review of the changes: /code-review (diff) | /code-review <paths>", .key_hint = "[paths]" },

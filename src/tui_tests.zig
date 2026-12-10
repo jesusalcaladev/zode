@@ -10381,3 +10381,11 @@ test "context gauge turns amber past 80% and red past 95%" {
         try std.testing.expect(found);
     }
 }
+
+test "compactNowHint: the now form and its instructions, nothing else" {
+    try std.testing.expectEqualStrings("", commands_mod.compactNowHint("now").?);
+    try std.testing.expectEqualStrings("keep the API decisions", commands_mod.compactNowHint("now keep the API decisions").?);
+    try std.testing.expectEqualStrings("keep X", commands_mod.compactNowHint("NOW  keep X").?);
+    try std.testing.expect(commands_mod.compactNowHint("nowhere") == null);
+    try std.testing.expect(commands_mod.compactNowHint("elide") == null);
+}

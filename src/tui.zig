@@ -1591,6 +1591,9 @@ pub const Model = struct {
     /// session does — so there is exactly one answer to "what is compaction doing"
     /// and it is `compaction.effectiveMode`, not this field on its own.
     compact_mode: ?compaction.Mode = null,
+    /// One-shot instructions for the next tier-2 summary (`/compact now …`).
+    /// Owned; consumed by the summarizer.
+    compact_hint: []u8 = &.{},
     /// Set after the first frame so the startup probe can mark it once.
     boot_painted: bool = false,
     /// Set for the one iteration where the harness asks for a verdict.
@@ -2103,6 +2106,7 @@ pub const Model = struct {
         self.paste_buf.deinit(self.allocator);
         if (self.statusline_fmt.len > 0) self.allocator.free(self.statusline_fmt);
         if (self.statusline_cmd.len > 0) self.allocator.free(self.statusline_cmd);
+        if (self.compact_hint.len > 0) self.allocator.free(self.compact_hint);
         clearPasteBlocks(self);
         self.paste_blocks.deinit(self.allocator);
         for (self.stashed_paste_blocks.items) |b| self.allocator.free(b.text);
@@ -8710,6 +8714,21 @@ pub const Model = struct {
     /// it and another reads it without the lock.
     pub fn requestRedraw(self: *Model) void {
         self.redraw_requested.store(true, .seq_cst);
+    }
+
+    /// Stores the one-shot instructions for the next summary (empty clears).
+    pub fn setCompactHint(self: *Model, hint: []const u8) void {
+        if (self.compact_hint.len > 0) self.allocator.free(self.compact_hint);
+        self.compact_hint = self.allocator.dupe(u8, hint) catch &.{};
+    }
+
+    pub fn compactHint(self: *const Model) []const u8 {
+        return self.compact_hint;
+    }
+
+    pub fn clearCompactHint(self: *Model) void {
+        if (self.compact_hint.len > 0) self.allocator.free(self.compact_hint);
+        self.compact_hint = &.{};
     }
 
     /// Sets the footer template (empty restores the built-in right group).

@@ -4075,7 +4075,7 @@ fn applyTier2CompactionSummary(
     var sum_extra_hdrs_buf: [2]http_client.Http.ExtraHeader = undefined;
     const sum_extra_headers = openRouterExtraHeaders(&sum_extra_hdrs_buf, sp.def.id);
 
-    if (summarizeTurns(
+    const summary_opt = summarizeTurns(
         gpa,
         &sum_http,
         surl,
@@ -4087,7 +4087,11 @@ fn applyTier2CompactionSummary(
         arena,
         sum_extra_headers,
         outputCapFor(sp.def, environ_global),
-    )) |summary| {
+        m.compactHint(),
+    );
+    // The hint was for THIS attempt, whatever it answered.
+    m.clearCompactHint();
+    if (summary_opt) |summary| {
         summary_policy.noteSummarized(iteration);
         const excerpt = compactSummaryExcerpt(summary);
         if (excerpt.len > 0) {
@@ -5899,6 +5903,7 @@ pub fn summarizeTurns(
     arena: std.mem.Allocator,
     extra_headers: []const http_client.Http.ExtraHeader,
     max_output_tokens: u32,
+    hint: []const u8,
 ) ?[]const u8 {
     const body_buf = bodyBuf(gpa) catch return null;
     return summarize_mod.summarizeTurns(
@@ -5914,6 +5919,7 @@ pub fn summarizeTurns(
         arena,
         extra_headers,
         max_output_tokens,
+        hint,
     );
 }
 

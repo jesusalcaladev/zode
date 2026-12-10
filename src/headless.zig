@@ -315,6 +315,7 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
                         arena,
                         extra_headers,
                         agent.outputCapFor(def, env),
+                        "", // headless has no composer hint
                     )) |s| {
                         const note = try std.fmt.allocPrint(
                             arena,

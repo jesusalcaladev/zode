@@ -674,10 +674,34 @@ fn appendSummaryRecord(out: *std.ArrayList(u8), arena: std.mem.Allocator, m: cha
 
 /// Builds a bounded summary prompt, preserving the start and newest messages.
 pub fn summaryPrompt(arena: std.mem.Allocator, msgs: []const chat.ChatMessage) ![]const u8 {
+    return summaryPromptWith(arena, msgs, "");
+}
+
+/// Same, plus the user's own instructions for what the summary must keep
+/// (`/compact now <instructions>`). The hint shares the GLOBAL bound: its
+/// bytes are reserved before the newest messages are chosen, so the prompt
+/// never grows past `summary_input_limit`.
+pub fn summaryPromptWith(
+    arena: std.mem.Allocator,
+    msgs: []const chat.ChatMessage,
+    hint: []const u8,
+) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, summary_header);
+
+    // Reserved up front and appended at the end: the last instruction is the
+    // one a model follows, and the reservation is what keeps it honest.
+    var hint_block: []const u8 = "";
+    if (hint.len > 0) {
+        var hb: std.ArrayList(u8) = .empty;
+        try hb.appendSlice(arena, "\nThe user asked the summary to keep, above all: ");
+        try hb.appendSlice(arena, clipUtf8(hint, max_hint_bytes));
+        try hb.append(arena, '\n');
+        hint_block = hb.items;
+    }
+
     const prefix_end = @min(msgs.len, 2);
-    var used = summary_header.len;
+    var used = summary_header.len + hint_block.len;
     for (msgs[0..prefix_end]) |m| used += summaryRecordBytes(m);
 
     var suffix_start = msgs.len;
@@ -696,8 +720,21 @@ pub fn summaryPrompt(arena: std.mem.Allocator, msgs: []const chat.ChatMessage) !
         try out.appendSlice(arena, summary_omitted);
         for (msgs[suffix_start..]) |m| try appendSummaryRecord(&out, arena, m);
     }
+    try out.appendSlice(arena, hint_block);
 
     return out.items;
+}
+
+/// How much of the user's hint reaches the prompt: enough for a paragraph of
+/// real instructions, small enough to leave the messages room.
+pub const max_hint_bytes: usize = 1024;
+
+/// `s` capped at `max` bytes without splitting a UTF-8 sequence.
+fn clipUtf8(s: []const u8, max: usize) []const u8 {
+    if (s.len <= max) return s;
+    var end = max;
+    while (end > 0 and (s[end] & 0xC0) == 0x80) end -= 1;
+    return s[0..end];
 }
 
 test "summaryPrompt includes the roles and truncates long messages" {
@@ -1471,4 +1508,24 @@ test "compaction: a failed launch leaves state unlocked and reusable" {
     // tryLock would fail and the assertion would catch it — no threads needed.
     try std.testing.expect(state.mtx.tryLock());
     state.mtx.unlock();
+}
+
+test "summaryPromptWith keeps the user's instructions and stays bounded" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const msgs = [_]chat.ChatMessage{
+        .{ .role = "user", .content = "start" },
+        .{ .role = "assistant", .content = &repeat.rep("y", 4000) },
+        .{ .role = "tool", .content = &repeat.rep("x", 4000) },
+    };
+    const p = try summaryPromptWith(arena, &msgs, "keep the API decisions");
+    try std.testing.expect(std.mem.indexOf(u8, p, "keep the API decisions") != null);
+    try std.testing.expect(p.len <= summary_input_limit);
+
+    // A huge multibyte hint is clipped on a boundary, never mid-character.
+    const huge = &repeat.rep("\u{00f1}", max_hint_bytes);
+    const q = try summaryPromptWith(arena, &msgs, huge);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(q));
+    try std.testing.expect(q.len <= summary_input_limit);
 }
