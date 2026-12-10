@@ -296,6 +296,7 @@ pub fn parseLang(
             std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "~~~"))
         {
             if (in_code) {
+                trimCodeTail(&code_lines);
                 try blocks.append(arena, .{
                     .kind = .code,
                     .lines = try code_lines.toOwnedSlice(arena),
@@ -439,6 +440,7 @@ pub fn parseLang(
     // pending code without a closing fence: keep rendering during streaming
     // (an opening fence with no body yet should still show as a code block).
     if (in_code) {
+        trimCodeTail(&code_lines);
         if (code_lines.items.len == 0) {
             try code_lines.append(arena, try arena.alloc(Segment, 0));
         }
@@ -1661,6 +1663,24 @@ fn cellLines(arena: std.mem.Allocator, segs: []const Segment, width: usize) ![][
     }
     try out.append(arena, try cur.toOwnedSlice(arena));
     return out.toOwnedSlice(arena);
+}
+
+/// Drops the trailing EMPTY lines of a code block: the newline before the
+/// closing fence is not a line of code, and painting it gave the block a
+/// numbered blank row (and one more line than it has). One line always stays.
+fn trimCodeTail(code_lines: *std.ArrayList([]const Segment)) void {
+    while (code_lines.items.len > 1 and codeLineEmpty(code_lines.items[code_lines.items.len - 1])) {
+        _ = code_lines.pop();
+    }
+}
+
+/// An "empty" line can still hold one segment with no bytes: the highlighter
+/// returns a segment per token, and a blank line is one empty token.
+fn codeLineEmpty(line: []const Segment) bool {
+    for (line) |s| {
+        if (s.text.len > 0) return false;
+    }
+    return true;
 }
 
 /// The table as a list of rows, for a table that does not fit.
@@ -2954,4 +2974,25 @@ test "a table with wrappable prose is still a table" {
     try std.testing.expect(boxed);
     // It wraps at spaces, so no word is split.
     try std.testing.expect(whole_word);
+}
+
+test "a code block does not count the newline before its fence" {
+    var a = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer a.deinit();
+    const arena = a.allocator();
+
+    const closed = try parse(arena, .assistant, "```zig\nconst x = 1;\n```");
+    try std.testing.expectEqual(@as(usize, 1), closed[0].lines.len);
+
+    // An intentional blank line before the fence is not a line of code either.
+    const blank = try parse(arena, .assistant, "```zig\nconst x = 1;\n\n```");
+    try std.testing.expectEqual(@as(usize, 1), blank[0].lines.len);
+
+    // Streaming (no closing fence yet) has the same tail.
+    const open = try parse(arena, .assistant, "```zig\nconst x = 1;\n");
+    try std.testing.expectEqual(@as(usize, 1), open[0].lines.len);
+
+    // A block that is only blank keeps its one empty row.
+    const empty = try parse(arena, .assistant, "```\n\n```");
+    try std.testing.expectEqual(@as(usize, 1), empty[0].lines.len);
 }

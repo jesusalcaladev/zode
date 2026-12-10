@@ -87,7 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - listening and picker layout at narrow widths (tui) [`7b4eeedd`](https://github.com/jesusalcaladev/zode/commit/7b4eeedd)
 - keep every answer visible and clip columns to their box (tui) [`7a0242f7`](https://github.com/jesusalcaladev/zode/commit/7a0242f7)
 - empty rows past the end of a file, ellipsized editor hint (tui) [`ca155453`](https://github.com/jesusalcaladev/zode/commit/ca155453)
-- one column of air before a right-aligned hint (palette) [`e41f28ff`](https://github.com/jesusalcaladev/zode/commit/e41f28ff)
+- one column of air before a right-aligned hint (palette) [`8fa484bf`](https://github.com/jesusalcaladev/zode/commit/8fa484bf)
+- a code block does not count the newline before its fence (markdown) [`cd35f81b`](https://github.com/jesusalcaladev/zode/commit/cd35f81b)
 
 ### Chores
 
