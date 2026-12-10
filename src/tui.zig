@@ -15115,7 +15115,15 @@ fn contextInfo(arena: std.mem.Allocator) ?[]const InfoSeg {
     // right because the stack still held the bytes, and came out as garbage
     // when it did not.
     const owned = arena.dupe(u8, pct_txt) catch return null;
-    out.append(arena, .{ .text = owned, .style = theme.status }) catch return null;
+    // Same thresholds as the compact fallback on the left: a percentage is a
+    // warning, so it is the same colour wherever it is painted.
+    const pct_style: vaxis.Style = if (agent.ctx_pct >= 95)
+        theme.err
+    else if (agent.ctx_pct >= 80)
+        theme.warn
+    else
+        theme.status;
+    out.append(arena, .{ .text = owned, .style = pct_style }) catch return null;
     // Cache-hit shown only with >=2 requests (first is always 0% cold).
     if (cacheStats().requests >= 2) {
         out.append(arena, .{ .text = " · ", .style = theme.line }) catch return null;

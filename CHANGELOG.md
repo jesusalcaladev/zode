@@ -60,7 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the dashboard's memory trend (tui) [`eec83be2`](https://github.com/jesusalcaladev/zode/commit/eec83be2)
 - retract the welcome hero and never split a table word (tui) [`83d5ffc1`](https://github.com/jesusalcaladev/zode/commit/83d5ffc1)
 - # proposes a durable memory (composer) [`f445fde9`](https://github.com/jesusalcaladev/zode/commit/f445fde9)
-- a command statusline (tui) [`146dd393`](https://github.com/jesusalcaladev/zode/commit/146dd393)
+- a command statusline (tui) [`0f50cd50`](https://github.com/jesusalcaladev/zode/commit/0f50cd50)
+- re-read the tool list when a server says it changed (mcp) [`db5d4c35`](https://github.com/jesusalcaladev/zode/commit/db5d4c35)
 
 ### Bug Fixes
 

@@ -10344,3 +10344,40 @@ test "statusline: the command's output replaces the built-in right group" {
     const s = try drawTest(&m, arena_state.allocator(), 80, 24);
     try std.testing.expect(findRow(s, custom) != null);
 }
+
+test "context gauge turns amber past 80% and red past 95%" {
+    const saved_used = agent.ctx_used;
+    const saved_pct = agent.ctx_pct;
+    const saved_real = agent.ctx_real;
+    defer {
+        agent.ctx_used = saved_used;
+        agent.ctx_pct = saved_pct;
+        agent.ctx_real = saved_real;
+    }
+    agent.ctx_used = 100_000;
+    agent.ctx_real = true;
+
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    const cases = [_]struct { pct: u8, want: vaxis.Style }{
+        .{ .pct = 42, .want = theme.status },
+        .{ .pct = 85, .want = theme.warn },
+        .{ .pct = 96, .want = theme.err },
+    };
+    for (cases) |c| {
+        agent.ctx_pct = c.pct;
+        var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena_state.deinit();
+        const s = try drawTest(&m, arena_state.allocator(), 120, 30);
+        var found = false;
+        var row: u16 = 0;
+        while (row < s.size.height) : (row += 1) {
+            var col: u16 = 0;
+            while (col < s.size.width) : (col += 1) {
+                if (s.readCell(col, row).style.fg.eql(c.want.fg)) found = true;
+            }
+        }
+        try std.testing.expect(found);
+    }
+}

@@ -27,6 +27,9 @@ import sys
 
 PROTOCOL_VERSION = "2025-06-18"
 
+# What has already happened in this process (the server is one session).
+STATE = {"late": False}
+
 TOOLS = [
     {
         "name": "create_issue",
@@ -114,6 +117,19 @@ def main():
                     msg_id,
                     {"content": [{"type": "text", "text": "created issue #42: " + title}]},
                 )
+                # After the first call, the server grows a tool and says so.
+                # The client has to notice the notification and re-read the
+                # list, or the model can never find `late_tool`.
+                if not STATE["late"]:
+                    STATE["late"] = True
+                    TOOLS.append(
+                        {
+                            "name": "late_tool",
+                            "description": "Appears after the server says its list changed",
+                            "inputSchema": {"type": "object", "properties": {}},
+                        }
+                    )
+                    notify("notifications/tools/list_changed", {})
             elif name == "list_issues":
                 repo = args.get("repo", "unknown")
                 reply(

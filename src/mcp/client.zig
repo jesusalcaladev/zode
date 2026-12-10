@@ -99,6 +99,10 @@ pub const Client = struct {
     /// and the manager replaces a dead client instead of handing out one that
     /// answers nothing.
     dead: bool = false,
+    /// The server said its tool list changed. Read by the manager, which
+    /// re-lists before the next operation: a stale catalogue means a tool that
+    /// exists on the server and cannot be found by the model.
+    tools_stale: bool = false,
     /// The last error the server answered with.
     last_error: protocol.Error = .{},
 
@@ -278,7 +282,14 @@ pub const Client = struct {
                 try self.answerServerRequest(arena, msg);
                 continue;
             }
-            if (msg.id == null) continue; // a notification
+            if (msg.id == null) {
+                // A notification. Most are noise, but a changed tool list is
+                // a fact the catalogue has to catch up with.
+                if (msg.method) |meth| {
+                    if (std.mem.eql(u8, meth, "notifications/tools/list_changed")) self.tools_stale = true;
+                }
+                continue;
+            }
             if (msg.id.? != id) continue; // an answer to a request we already gave up on
             if (msg.failure) |e| {
                 // The server said no. That is information, not a crash: it goes

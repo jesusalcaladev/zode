@@ -525,6 +525,20 @@ test "an MCP tool is invisible until it is searched, and callable afterwards" {
         null,
     );
     try std.testing.expect(std.mem.indexOf(u8, failed, "the tracker is unreachable") != null);
+
+    // The server grew a tool after the first call and announced it. A later
+    // request read that notification, so the search re-lists before matching:
+    // without the refresh, `late_tool` exists on the server and nowhere in
+    // the model's world.
+    const late = try execute(
+        std.testing.io,
+        "mcp",
+        "{\"operation\":\"search\",\"query\":\"late\"}",
+        a,
+        null,
+        null,
+    );
+    try std.testing.expect(std.mem.indexOf(u8, late, "fake.late_tool") != null);
 }
 
 test "an MCP call to a tool that does not exist says so, and names the ones that do" {

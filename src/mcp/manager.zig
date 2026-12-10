@@ -497,6 +497,37 @@ fn namesJoined(arena: std.mem.Allocator) []const u8 {
     return out.items;
 }
 
+/// Re-reads one server's tool list after it announced a change.
+///
+/// The OLD entries stay in `cat_arena` (process-lifetime arena; a slice an
+/// in-flight search already holds must not be freed under it): only the map's
+/// pointer moves to the fresh list.
+fn refreshToolsLocked(spec: servers.Server) void {
+    const e = entries.get(spec.name) orelse return;
+    const a = cat_arena.allocator();
+    const tools = e.client.listTools(a) catch {
+        // Keep the old list: a failed refresh is not a reason to lose tools.
+        e.client.tools_stale = false;
+        return;
+    };
+    const fresh = a.alloc(search.Entry, tools.len) catch {
+        e.client.tools_stale = false;
+        return;
+    };
+    for (fresh, tools) |*fe, tool| {
+        fe.* = .{
+            .server = spec.name,
+            .name = tool.name,
+            .description = tool.description,
+            .schema = tool.schema,
+        };
+    }
+    if (entries.getPtr(spec.name)) |ptr| {
+        ptr.tools = fresh;
+        ptr.client.tools_stale = false;
+    }
+}
+
 /// The server with that name, or null.
 fn findServer(name: []const u8) ?servers.Server {
     for (server_list) |s| {
@@ -515,7 +546,12 @@ fn findServer(name: []const u8) ?servers.Server {
 /// published to the map would be worse.
 fn ensureLocked(spec: servers.Server, err_out: *ErrText) !Entry {
     if (entries.get(spec.name)) |e| {
-        if (!e.client.dead) return e;
+        if (!e.client.dead) {
+            // The server announced a new tool list while we were away: read it
+            // now, or the model never sees the new tools.
+            if (e.client.tools_stale) refreshToolsLocked(spec);
+            return entries.get(spec.name).?;
+        }
         // The server is GONE (its pipe closed). Handing out this client again
         // would answer every question with `ServerClosed`, so it is replaced.
         // The map owns the key; the entry owns the client and the context.
@@ -604,6 +640,9 @@ fn ensureLocked(spec: servers.Server, err_out: *ErrText) !Entry {
             .schema = tool.schema,
         };
     }
+    // The list is fresh now: a change notification read DURING this first
+    // listing is already accounted for.
+    c.tools_stale = false;
 
     // The KEY is a copy and not `spec.name`: the name lives in the config's
     // arena, which is freed when the config is reloaded, and a map key that
