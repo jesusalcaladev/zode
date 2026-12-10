@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · toolclick · toolread · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · complete · search · statusline · dashboard · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · toolclick · toolread · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · complete · search · tview · statusline · dashboard · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · picker · config · plan · long · all
 const std = @import("std");
@@ -101,6 +101,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "select", .fill = sceneSelect },
         .{ .name = "complete", .fill = sceneComplete },
         .{ .name = "search", .fill = sceneSearch, .after = sceneSearchAfter },
+        .{ .name = "tview", .fill = sceneTranscriptView },
         .{ .name = "dragsel", .fill = sceneDragSel },
         .{ .name = "statusline", .fill = sceneStatusline },
         .{ .name = "dashboard", .fill = sceneDashboard },
@@ -559,6 +560,15 @@ fn sceneSearch(m: *tui.Model) void {
 /// their heights) runs then.
 fn sceneSearchAfter(m: *tui.Model) void {
     m.runTranscriptSearch();
+}
+
+/// The full-transcript view (Ctrl+O): the dialog over the history.
+fn sceneTranscriptView(m: *tui.Model) void {
+    m.pushKind(.user, "first question");
+    m.pushKind(.assistant, "first answer\nwith two lines");
+    m.pushKind(.user, "second question");
+    m.pushKind(.assistant, "second answer");
+    m.toggleTranscriptView();
 }
 
 /// A range selected in the composer: the next key replaces it.

@@ -14724,10 +14724,14 @@ pub fn drawTranscriptSearchBar(p: *Painter, m: *const Model, width: u16, height:
 pub fn drawTranscriptView(p: *Painter, m: *Model, width: u16, height: u16) void {
     if (!m.transcript_view_active) return;
     const box_w: u16 = if (width > 8) width - 4 else width;
-    const box_h: u16 = if (height > 4) height - 2 else height;
+    // End ABOVE the composer (its rule, prompt and footer own the last rows):
+    // anchored to the screen bottom, the view's own hint row was painted
+    // under the input and never read.
+    const bottom: u16 = if (height > 4) height - 4 else height;
+    const box_h: u16 = if (bottom > 2) bottom - 2 else bottom;
     if (box_w < 20 or box_h < 6) return;
     const x0 = (width - box_w) / 2;
-    const y0 = (height - box_h) / 2;
+    const y0: u16 = if (bottom > box_h + 1) 1 else 0;
 
     var wr: u16 = 0;
     while (wr < box_h) : (wr += 1) {
@@ -14736,12 +14740,17 @@ pub fn drawTranscriptView(p: *Painter, m: *Model, width: u16, height: u16) void 
     }
     drawRoundedBox(p, x0, y0, box_w, box_h, .{}, theme.line_bright);
 
-    var title_buf: [96]u8 = undefined;
+    // The title is painted after the lines exist: it carries the position.
     const mode: []const u8 = if (m.transcript_view_show_all) "show all" else "compact";
-    const title = std.mem.print(&title_buf, " Transcript ({s}) ", .{mode}) catch " Transcript ";
-    _ = p.putText(x0 + 2, y0, title, theme.accent_bold);
-    const hint = " ↑↓/j k scroll · PgUp/PgDn · g/G · Ctrl+E show all · Ctrl+O/Esc close ";
-    _ = p.putClipped(x0 + 2, y0 + box_h - 1, hint, box_w -| 4, theme.hint);
+    {
+        // Keys first and the sentence only when it fits, ellipsized either way.
+        const hint_long = " ↑↓/j k scroll · PgUp/PgDn · g/G · Ctrl+E show all · Ctrl+O/Esc close ";
+        const hint_short = " ↑↓ · PgUp/PgDn · Ctrl+E · Esc ";
+        const hint: []const u8 = if (columnsOf(p, hint_long) <= box_w -| 4) hint_long else hint_short;
+        var hbuf: [textcap.scratchFor(120)]u8 = undefined;
+        const shown = textcap.clipInto(hint, box_w -| 4, &hbuf);
+        _ = p.putClipped(x0 + 2, y0 + box_h - 1, shown, box_w -| 4, theme.hint);
+    }
 
     const content_y = y0 + 1;
     const content_h: usize = @intCast(box_h -| 2);
@@ -14806,12 +14815,25 @@ pub fn drawTranscriptView(p: *Painter, m: *Model, width: u16, height: u16) void 
     const scroll = @min(m.transcript_view_scroll, max_scroll);
     m.transcript_view_scroll = scroll;
 
+    // Now the title: mode plus "where am I", which the keys alone do not say.
+    {
+        var title_buf: [96]u8 = undefined;
+        const title = std.mem.print(&title_buf, " Transcript ({s}) \u{00b7} {d}/{d} ", .{
+            mode,
+            @min(scroll + content_h, lines.items.len),
+            lines.items.len,
+        }) catch " Transcript ";
+        _ = p.putClipped(x0 + 2, y0, title, box_w -| 4, theme.accent_bold);
+    }
+
     var i: usize = 0;
     while (i < content_h and scroll + i < lines.items.len) : (i += 1) {
         const row = content_y + @as(u16, @intCast(i));
         const line = lines.items[scroll + i];
         const style = if (line.len > 0 and line[0] == '[') theme.accent else theme.ink;
-        _ = p.putClipped(x0 + 2, row, line, box_w -| 4, style);
+        var lbuf: [textcap.scratchFor(200)]u8 = undefined;
+        const shown = textcap.clipInto(line, box_w -| 4, &lbuf);
+        _ = p.putClipped(x0 + 2, row, shown, box_w -| 4, style);
     }
 }
 

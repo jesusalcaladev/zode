@@ -90,7 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - one column of air before a right-aligned hint (palette) [`8fa484bf`](https://github.com/jesusalcaladev/zode/commit/8fa484bf)
 - a code block does not count the newline before its fence (markdown) [`ad2ddd56`](https://github.com/jesusalcaladev/zode/commit/ad2ddd56)
 - the autocomplete footer was painted over, and its rows tidy (tui) [`553ee1af`](https://github.com/jesusalcaladev/zode/commit/553ee1af)
-- transcript search bar fits a narrow row (tui) [`2eb73692`](https://github.com/jesusalcaladev/zode/commit/2eb73692)
+- transcript search bar fits a narrow row (tui) [`1c958a1e`](https://github.com/jesusalcaladev/zode/commit/1c958a1e)
+- the transcript view ends above the composer (tui) [`8ddf1358`](https://github.com/jesusalcaladev/zode/commit/8ddf1358)
 
 ### Chores
 
