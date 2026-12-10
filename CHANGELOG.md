@@ -64,7 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - re-read the tool list when a server says it changed (mcp) [`83d5b1e6`](https://github.com/jesusalcaladev/zode/commit/83d5b1e6)
 - /compact now <instructions> (compaction) [`71ed34be`](https://github.com/jesusalcaladev/zode/commit/71ed34be)
 - the one-column dashboard scrolls (tui) [`8b6aa35c`](https://github.com/jesusalcaladev/zode/commit/8b6aa35c)
-- /statusline persists in config.json (tui) [`4c4b0b10`](https://github.com/jesusalcaladev/zode/commit/4c4b0b10)
+- /statusline persists in config.json (tui) [`7f3e102b`](https://github.com/jesusalcaladev/zode/commit/7f3e102b)
+- publish the plan to the editor (acp) [`ac557a49`](https://github.com/jesusalcaladev/zode/commit/ac557a49)
 
 ### Bug Fixes
 

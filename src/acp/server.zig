@@ -137,6 +137,39 @@ const PendingPermission = struct {
     }
 };
 
+/// One row of an ACP `plan` update. `priority` is required by the spec and
+/// zode has no per-step priority, so every step is `medium`.
+pub const PlanEntry = struct {
+    content: []const u8,
+    priority: []const u8 = "medium",
+    status: []const u8,
+};
+
+/// The ACP `plan` entries for a session plan: the spec's status words
+/// (`pending` / `in_progress` / `completed`) for zode's own. Empty items are
+/// skipped. Returns how many were written into `out`.
+pub fn planEntries(plan: *const plan_mod.Plan, out: []PlanEntry) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < plan.len and n < out.len) : (i += 1) {
+        // By reference: `textOf` returns a slice into the item's buffer,
+        // and a copy of the plan would die with this call.
+        const it = &plan.items[i];
+        const text = it.textOf();
+        if (text.len == 0) continue;
+        out[n] = .{
+            .content = text,
+            .status = switch (it.status) {
+                .pending => "pending",
+                .in_progress => "in_progress",
+                .done => "completed",
+            },
+        };
+        n += 1;
+    }
+    return n;
+}
+
 const PromptJob = struct {
     server: *Server,
     session: *SessionState,
@@ -1024,7 +1057,12 @@ const Server = struct {
                 if (ss.zode_session) |zs| zs.appendToolResult(tool_call_id, tool_name, res) catch {};
                 const wrote = ss.auto_check.noteWrite(tool_name, tool_args);
                 ss.auto_check.afterTool(&ss.bg, self.io, wrote);
-                if (std.mem.eql(u8, tool_name, "todo")) _ = agent.applyPlanTo(&ss.plan, tool_args, turn_arena);
+                if (std.mem.eql(u8, tool_name, "todo")) {
+                    const applied = agent.applyPlanTo(&ss.plan, tool_args, turn_arena);
+                    // The editor draws the plan from `session/update`; without
+                    // this it never saw the checklist the model just wrote.
+                    if (applied != .same) self.sendPlanUpdate(turn_arena, ss.id, &ss.plan);
+                }
             }
             if (ss.auto_check.autoCheckWait(&ss.bg, self.io)) |note| {
                 ss.msgs.append(turn_arena, .{ .role = "user", .content = note }) catch {};
@@ -1046,6 +1084,17 @@ const Server = struct {
             } else |_| {}
         } else |_| {}
         return "max_turn_requests";
+    }
+
+    /// Publishes the session plan to the client as an ACP `plan` update.
+    fn sendPlanUpdate(self: *Server, arena: std.mem.Allocator, session_id: []const u8, plan: *const plan_mod.Plan) void {
+        var entries: [plan_mod.max_items]PlanEntry = undefined;
+        const n = planEntries(plan, &entries);
+        if (n == 0) return;
+        self.sendNotification(arena, "session/update", .{
+            .sessionId = session_id,
+            .update = .{ .sessionUpdate = "plan", .entries = entries[0..n] },
+        });
     }
 
     fn execToolAcp(self: *Server, arena: std.mem.Allocator, ss: *SessionState, name: []const u8, args: []const u8, rules: permrules.Set) ![]const u8 {
@@ -1241,4 +1290,27 @@ test "acp: an always-allow pattern cannot inject a closing paren or a newline" {
     try std.testing.expectEqualStrings("*", sanitizePattern("", &buf));
     try std.testing.expectEqualStrings("a_b", sanitizePattern("a)b", &buf));
     try std.testing.expectEqualStrings("ab", sanitizePattern("a\nb\r", &buf));
+}
+
+test "acp: the plan update maps zode's statuses to the spec's" {
+    var plan = plan_mod.Plan.init();
+    var items: [3]plan_mod.Item = undefined;
+    const texts = [_][]const u8{ "first", "second", "third" };
+    const sts = [_]plan_mod.Status{ .done, .in_progress, .pending };
+    for (0..3) |i| {
+        var it = plan_mod.Item{ .status = sts[i] };
+        @memcpy(it.text[0..texts[i].len], texts[i]);
+        it.len = @intCast(texts[i].len);
+        items[i] = it;
+    }
+    _ = plan.apply(&items, 3);
+
+    var out: [plan_mod.max_items]PlanEntry = undefined;
+    const n = planEntries(&plan, &out);
+    try std.testing.expectEqual(@as(usize, 3), n);
+    try std.testing.expectEqualStrings("completed", out[0].status);
+    try std.testing.expectEqualStrings("in_progress", out[1].status);
+    try std.testing.expectEqualStrings("pending", out[2].status);
+    try std.testing.expectEqualStrings("medium", out[2].priority);
+    try std.testing.expectEqualStrings("second", out[1].content);
 }
