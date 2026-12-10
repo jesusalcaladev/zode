@@ -12007,6 +12007,9 @@ pub fn drawAutocomplete(
         const label = matchLabel(self, first + i) orelse break;
         const y = top + @as(u16, @intCast(i));
         const is_sel = first + i == self.ac.sel;
+        // The marker has its own column: `▸ label`, and every row's label
+        // starts at the same place.
+        const label_col: u16 = 2;
         if (is_sel) _ = p.putText(0, y, "▸", theme.brand_bold);
         // `@` paths are already prefixed in the label? No: the label is the raw
         // path, the `@` is drawn dim so the mention form is visible. The path is
@@ -12014,13 +12017,13 @@ pub fn drawAutocomplete(
         // with 40 candidates, "this row is here because of `edt`" is the thing
         // that lets you pick without reading every one.
         if (self.ac.mode == .file) {
-            _ = p.putText(1, y, "@", if (is_sel) theme.selected else theme.dim);
+            _ = p.putText(label_col, y, "@", if (is_sel) theme.selected else theme.dim);
             var hbuf: [128]u32 = undefined;
             const q = acPrefix(self) orelse "";
             const hn = fuzzy.highlightPositions(label, q, &hbuf) orelse 0;
-            _ = putMatchPath(p, 2, y, label, hbuf[0..hn], is_sel);
+            _ = putMatchPath(p, label_col + 1, y, label, hbuf[0..hn], is_sel);
         } else {
-            _ = p.putText(1, y, label, if (is_sel) theme.selected else theme.accent);
+            _ = p.putText(label_col, y, label, if (is_sel) theme.selected else theme.accent);
         }
         const desc: []const u8 = switch (self.ac.mode) {
             .command => agentCommandDesc(label),
@@ -12036,10 +12039,16 @@ pub fn drawAutocomplete(
             },
             else => "",
         };
-        if (desc.len > 0 and label.len + 4 < width) {
-            var db: [96]u8 = undefined;
-            const d = std.mem.print(&db, "  {s}", .{desc}) catch continue;
-            _ = p.putText(3 + @as(u16, @intCast(label.len)), y, d, theme.dim);
+        if (desc.len > 0) {
+            // The description gets what is left of the row, ellipsized: a
+            // hard cut at the terminal edge reads as a broken row.
+            const start: u16 = label_col + @as(u16, @intCast(columnsOf(p, label))) + 2;
+            if (start + 4 < width) {
+                const avail: u16 = width - start - 1;
+                var db: [textcap.scratchFor(160)]u8 = undefined;
+                const d = textcap.clipInto(desc, avail, &db);
+                _ = p.putClipped(start, y, d, avail, theme.dim);
+            }
         }
     }
 
@@ -12053,8 +12062,11 @@ pub fn drawAutocomplete(
             total,
             if (total == 1) @as([]const u8, "match") else "matches",
         }) catch "";
-    if (foot.len + 2 < width) {
-        _ = p.putText(width - 1 - @as(u16, @intCast(foot.len)), foot_row, foot, theme.dim);
+    // Columns, not bytes: `↑↓` and `·` are multibyte and the count was placed
+    // too far left (and could be painted over the edge).
+    const foot_cols: u16 = @intCast(columnsOf(p, foot));
+    if (foot_cols + 2 < width) {
+        _ = p.putText(width - 1 - foot_cols, foot_row, foot, theme.dim);
     }
 }
 

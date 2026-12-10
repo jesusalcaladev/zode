@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · toolclick · toolread · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · statusline · dashboard · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · toolclick · toolread · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · complete · statusline · dashboard · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · picker · config · plan · long · all
 const std = @import("std");
@@ -99,6 +99,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "pillcopy", .fill = scenePillCopy },
         .{ .name = "pillfind", .fill = scenePillFind },
         .{ .name = "select", .fill = sceneSelect },
+        .{ .name = "complete", .fill = sceneComplete },
         .{ .name = "dragsel", .fill = sceneDragSel },
         .{ .name = "statusline", .fill = sceneStatusline },
         .{ .name = "dashboard", .fill = sceneDashboard },
@@ -532,6 +533,13 @@ fn sceneDashboard(m: *tui.Model) void {
     _ = m.applyPlan(&items, 3);
     _ = m.enqueueTurn(.{ .text = m.allocator.dupe(u8, "run the suite after this") catch return });
     m.openDashboard();
+}
+
+/// The autocomplete popup over the composer, as `/mo` types it.
+fn sceneComplete(m: *tui.Model) void {
+    m.pushKind(.user, "pick a command");
+    m.ed.insert("/mo") catch {};
+    tui.syncAutocomplete(m);
 }
 
 /// A range selected in the composer: the next key replaces it.

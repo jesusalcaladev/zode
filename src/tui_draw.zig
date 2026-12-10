@@ -432,7 +432,10 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     // It is NOT painted when the permission dialog is up: the modal is a
     // centred box with a clean background, and a full-width rule under it
     // points at a boundary the dialog is ignoring.
-    if (!self.permActive()) p.fillRow(rule_row, "─", theme.rule);
+    // With the autocomplete open, the rule row IS the popup's footer (it
+    // carries the match count): painting the hairline over it erased the count
+    // every frame.
+    if (!self.permActive() and ac_rows == 0) p.fillRow(rule_row, "─", theme.rule);
 
     // Determine accent bar color based on state (reuse `act` from layout)
     const bar_style = if (act.ask) theme.warn else if (act.busy) theme.brand else theme.input_bar;
