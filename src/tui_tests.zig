@@ -10435,3 +10435,22 @@ test "permissions: the transcript behind the dialog is dimmed, the dialog is not
     try std.testing.expect(s.readCell(2, 0).style.dim);
     m.perm_active = false;
 }
+
+test "queue: the editor holds the drain while it is open" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "waiting") });
+    try std.testing.expect(m.openQueueView());
+    // Nothing starts behind the panel: the rows on screen stay the rows in
+    // the queue.
+    try std.testing.expect(m.takeQueuedWhenIdle() == null);
+    try std.testing.expectEqual(@as(usize, 1), m.queuedCount());
+
+    // Closed: the normal drain resumes.
+    m.closeQueueView();
+    const turn = m.takeQueuedWhenIdle() orelse return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(turn.text);
+    try std.testing.expectEqualStrings("waiting", turn.text);
+    try std.testing.expectEqual(@as(usize, 0), m.queuedCount());
+}

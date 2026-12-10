@@ -6063,6 +6063,11 @@ pub const Model = struct {
     /// queued prompt is shown in the footer and never runs.
     pub fn takeQueuedWhenIdle(self: *Model) ?QueuedTurn {
         if (self.isBusy()) return null;
+        // The queue editor is the queue's owner while it is open: starting a
+        // turn behind it shifts the indices under the user's selection, so
+        // Enter could edit (or `d` drop) a different prompt than the one on
+        // screen. The drain resumes when the panel closes.
+        if (self.queue_view_active) return null;
         return self.takeQueued();
     }
 
