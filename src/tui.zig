@@ -11484,6 +11484,21 @@ fn hardLineCount(text: []const u8) usize {
     return n;
 }
 
+/// Fades whatever is under a modal: the dialog is the only thing at full
+/// strength. Every painted cell keeps its content and loses emphasis.
+fn dimBackdrop(p: *Painter) void {
+    var r: u16 = 0;
+    while (r < p.height) : (r += 1) {
+        var c: u16 = 0;
+        while (c < p.width) : (c += 1) {
+            var cell = p.surface.readCell(c, r);
+            if (cell.char.grapheme.len == 0) continue;
+            cell.style.dim = true;
+            p.surface.writeCell(c, r, cell);
+        }
+    }
+}
+
 /// Paints one composer row with the selected range emphasized. `row_off` and
 /// the selection are in the same composed-text coordinates.
 fn paintComposerRowSel(
@@ -12607,6 +12622,10 @@ pub fn drawPermissionModal(
     detail_scroll: usize,
     focus: Model.PermAnswer,
 ) void {
+    // Backdrop: everything under the dialog fades. Without it the hero text
+    // peeks around the box at the same strength as the question, and two text
+    // layers on one row read as a rendering bug.
+    dimBackdrop(p);
     // Responsive width: fit the terminal, keep readable margins, and adapt
     // cleanly to zoom/resize (vaxis redraws on winsize).
     const margin: u16 = if (width > 16) 4 else 2;

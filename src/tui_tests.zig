@@ -10413,3 +10413,25 @@ test "dashboard: the one-column form scrolls down to the last section" {
     try std.testing.expect(m.dashboardHandleKey(.{ .codepoint = 'g', .text = "g" }));
     try std.testing.expectEqual(@as(usize, 0), m.dash_scroll);
 }
+
+test "permissions: the transcript behind the dialog is dimmed, the dialog is not" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.streamStart();
+    @memcpy(m.perm_tool[0..4], "bash");
+    m.perm_tool_len = 4;
+    m.perm_active = true;
+
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const row = findRow(s, "Permission required") orelse return error.TestUnexpectedResult;
+    var buf: [256]u8 = undefined;
+    const line = rowText(s, row, &buf);
+    const col: u16 = @intCast(std.mem.indexOf(u8, line, "Permission").?);
+    // The dialog is at full strength…
+    try std.testing.expect(!s.readCell(col, row).style.dim);
+    // …and what is behind it is faded (the hero's first row is at row 0).
+    try std.testing.expect(s.readCell(2, 0).style.dim);
+    m.perm_active = false;
+}

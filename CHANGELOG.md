@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - /statusline persists in config.json (tui) [`7f3e102b`](https://github.com/jesusalcaladev/zode/commit/7f3e102b)
 - publish the plan to the editor (acp) [`7bece02a`](https://github.com/jesusalcaladev/zode/commit/7bece02a)
 - advertise the agent's commands to the editor (acp) [`12e52ce5`](https://github.com/jesusalcaladev/zode/commit/12e52ce5)
+- dim the transcript behind the permission dialog (tui) [`dad281cf`](https://github.com/jesusalcaladev/zode/commit/dad281cf)
 
 ### Bug Fixes
 
@@ -98,7 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the transcript view ends above the composer (tui) [`3ba4caa1`](https://github.com/jesusalcaladev/zode/commit/3ba4caa1)
 - the todo result is a summary, not an Applied enum (acp) [`2b63eacf`](https://github.com/jesusalcaladev/zode/commit/2b63eacf)
 - 80-column layout defects in the palette, board and dashboard (tui) [`78586927`](https://github.com/jesusalcaladev/zode/commit/78586927)
-- free the JSON tree of every parsed line (session) [`51824b2e`](https://github.com/jesusalcaladev/zode/commit/51824b2e)
+- free the JSON tree of every parsed line (session) [`53a5dec0`](https://github.com/jesusalcaladev/zode/commit/53a5dec0)
 
 ### Chores
 
