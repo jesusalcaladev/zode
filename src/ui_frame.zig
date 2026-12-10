@@ -22,7 +22,7 @@
 /// above it, and this needs `tui.zig`.
 ///
 /// Usage: `zig build ui-frame -Drun-args="[scene] [width] [height]"`
-/// Scenes: welcome · turn · tools · toolclick · toolread · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · complete · statusline · dashboard · errors · batch · stream · bash · diff ·
+/// Scenes: welcome · turn · tools · toolclick · toolread · compact · listening · watch · queue · pill · pillview · pillcopy · pillfind · select · dragsel · complete · search · statusline · dashboard · errors · batch · stream · bash · diff ·
 ///         review · find · board · ask · perm ·
 ///         palette · picker · config · plan · long · all
 const std = @import("std");
@@ -100,6 +100,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "pillfind", .fill = scenePillFind },
         .{ .name = "select", .fill = sceneSelect },
         .{ .name = "complete", .fill = sceneComplete },
+        .{ .name = "search", .fill = sceneSearch, .after = sceneSearchAfter },
         .{ .name = "dragsel", .fill = sceneDragSel },
         .{ .name = "statusline", .fill = sceneStatusline },
         .{ .name = "dashboard", .fill = sceneDashboard },
@@ -540,6 +541,24 @@ fn sceneComplete(m: *tui.Model) void {
     m.pushKind(.user, "pick a command");
     m.ed.insert("/mo") catch {};
     tui.syncAutocomplete(m);
+}
+
+/// The transcript search bar with a live query and matches.
+fn sceneSearch(m: *tui.Model) void {
+    m.pushKind(.user, "why did the parser fail?");
+    m.pushKind(.assistant, "Because the range was empty.\nThe parser keeps the endpoints 1-based.");
+    m.pushKind(.assistant, "The parser again: a second mention.");
+    m.openTranscriptSearch();
+    const q = "parser";
+    @memcpy(m.search_query_buf[0..q.len], q);
+    m.search_query_len = q.len;
+    m.runTranscriptSearch();
+}
+
+/// The paragraphs exist only after the first draw, so the search (which reads
+/// their heights) runs then.
+fn sceneSearchAfter(m: *tui.Model) void {
+    m.runTranscriptSearch();
 }
 
 /// A range selected in the composer: the next key replaces it.

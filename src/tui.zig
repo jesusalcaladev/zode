@@ -14704,15 +14704,21 @@ pub fn drawTranscriptSearchBar(p: *Painter, m: *const Model, width: u16, height:
     var buf: [192]u8 = undefined;
     const q = m.search_query_buf[0..m.search_query_len];
     const mode: []const u8 = if (searchIsRegex(q)) "re " else "";
+    // The keys first, the sentence only when there is room for it: at 40
+    // columns "(Enter search, Esc clos" lost the word that explains Esc.
+    const hint: []const u8 = if (box_w >= 60) "(Enter search, Esc close)" else "(Enter · Esc)";
     const label = if (m.search_has_query and m.search_matches.items.len > 0)
-        std.mem.print(&buf, " /{s}{s}_  {d}/{d}  (Enter search, Esc close)", .{
+        std.mem.print(&buf, " /{s}{s}_  {d}/{d}  {s}", .{
             mode, q,
             @min(m.search_current + 1, m.search_matches.items.len),
             m.search_matches.items.len,
+            hint,
         }) catch " / "
     else
-        std.mem.print(&buf, " /{s}{s}_  (Enter search, Esc close)", .{ mode, q }) catch " / ";
-    _ = p.putClipped(x0 + 1, y0, label, box_w -| 2, theme.selected);
+        std.mem.print(&buf, " /{s}{s}_  {s}", .{ mode, q, hint }) catch " / ";
+    var lbuf: [textcap.scratchFor(200)]u8 = undefined;
+    const shown = textcap.clipInto(label, box_w -| 2, &lbuf);
+    _ = p.putClipped(x0 + 1, y0, shown, box_w -| 2, theme.selected);
 }
 
 pub fn drawTranscriptView(p: *Painter, m: *Model, width: u16, height: u16) void {
