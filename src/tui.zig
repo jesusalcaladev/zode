@@ -650,6 +650,15 @@ pub const PromptDot = struct {
     row: u16,
 };
 
+/// One watch a worker asked for, before the UI thread moves it into the
+/// registry. `label` is owned here until then.
+pub const PendingWatch = struct {
+    kind: listening.Kind,
+    id: u32,
+    label: []u8,
+    started_ms: u64,
+};
+
 pub const Model = struct {
     allocator: std.mem.Allocator,
 
@@ -726,6 +735,10 @@ pub const Model = struct {
     /// completion still comes from bgproc / the task store.
     listening: listening.Registry = .{},
     listening_active: bool = false,
+    /// Watches a WORKER asked for, waiting for the UI thread to move them into
+    /// `listening`. The registry is UI-owned: a worker appending to it while
+    /// the draw walks it is a use-after-free waiting for one reallocation.
+    listen_pending: std.ArrayList(PendingWatch) = .empty,
 
     /// User keybindings (Phase 13.3), owned by the config arena. Resolved
     /// before the composer sees a key, so a binding can call any slash command.
@@ -2138,6 +2151,8 @@ pub const Model = struct {
         if (self.file_ed_marks.len > 0) self.allocator.free(self.file_ed_marks);
         self.file_ed_search_hits.deinit(self.allocator);
         self.listening.deinit(self.allocator);
+        for (self.listen_pending.items) |w| self.allocator.free(w.label);
+        self.listen_pending.deinit(self.allocator);
         for (self.link_uris.items) |u| self.allocator.free(u);
         self.link_uris.deinit(self.allocator);
         self.link_map.deinit(self.allocator);
@@ -8362,6 +8377,8 @@ pub const Model = struct {
     pub fn drainPending(self: *Model) void {
         // Before the lock: the trim resets through `clearHistory`, which locks.
         self.maybeTrimHistory();
+        // Watches queued by a worker enter the UI-owned registry HERE.
+        self.drainListen();
         self.lock();
         defer self.unlock();
         self.drainPendingLocked();
@@ -8744,6 +8761,44 @@ pub const Model = struct {
     /// it and another reads it without the lock.
     pub fn requestRedraw(self: *Model) void {
         self.redraw_requested.store(true, .seq_cst);
+    }
+
+    /// WORKER side: queue a watch instead of touching the registry. Safe from
+    /// any thread (the model lock guards the pending list).
+    pub fn queueListen(self: *Model, kind: listening.Kind, id: u32, label: []const u8, started_ms: u64) void {
+        const copy = self.allocator.dupe(u8, label) catch return;
+        self.lock();
+        defer self.unlock();
+        self.listen_pending.append(self.allocator, .{
+            .kind = kind,
+            .id = id,
+            .label = copy,
+            .started_ms = started_ms,
+        }) catch self.allocator.free(copy);
+    }
+
+    /// UI side: moves the queued watches into the registry. Called at the top
+    /// of every draw (see `drainPending`), so a queued watch is on screen in
+    /// the next frame.
+    pub fn drainListen(self: *Model) void {
+        if (self.listen_pending.items.len == 0) return;
+        self.lock();
+        var batch = self.listen_pending;
+        self.listen_pending = .empty;
+        self.unlock();
+        defer batch.deinit(self.allocator);
+        for (batch.items) |w| {
+            self.listening.add(self.allocator, w.kind, w.id, w.label, w.started_ms) catch {};
+            self.allocator.free(w.label);
+        }
+    }
+
+    /// Watches on screen plus the ones a worker queued: the number the `listen`
+    /// tool reports and the footer shows.
+    pub fn listeningTotal(self: *Model) usize {
+        self.lock();
+        defer self.unlock();
+        return self.listening.items.items.len + self.listen_pending.items.len;
     }
 
     /// Stores the one-shot instructions for the next summary (empty clears).

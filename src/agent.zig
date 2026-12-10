@@ -5291,24 +5291,27 @@ fn listenCall(m: *tui.Model, args_json: []const u8, arena: std.mem.Allocator) us
                 }
             }
         }
-        m.listening.add(m.allocator, kind, id, watch_label, started_ms) catch {};
         // If the completion was drained BEFORE the model decided to listen,
-        // no future drain can resolve this watch. Answer now instead of
-        // leaving a listener that never fires.
+        // no future drain can resolve this watch: answer now and queue
+        // nothing (a queued watch would enter the registry after the answer
+        // and sit there forever).
+        var already_done = false;
         if (kind == .background) {
             for (&m.bg.slots) |*job| {
                 if (job.id != id) continue;
-                if (!job.notified) break;
-                const watched = m.listening.take(m.allocator, .background, id);
-                defer if (watched) |w| m.allocator.free(w);
-                if (watched == null) break;
-                var cb: [256]u8 = undefined;
-                const note = std.mem.print(&cb, "[listening complete] You asked to listen to {s}, which had already finished: continue the task now.", .{label}) catch "[listening complete]";
-                if (m.session != null) appendHarnessPrompt(m, note);
-                pushBgTaskInfo(m, id, "finished", label);
+                already_done = job.notified;
                 break;
             }
         }
+        if (already_done) {
+            var cb: [256]u8 = undefined;
+            const note = std.mem.print(&cb, "[listening complete] You asked to listen to {s}, which had already finished: continue the task now.", .{label}) catch "[listening complete]";
+            if (m.session != null) appendHarnessPrompt(m, note);
+            pushBgTaskInfo(m, id, "finished", label);
+            continue;
+        }
+        // Queued, not appended: the registry is UI-owned (see queueListen).
+        m.queueListen(kind, id, watch_label, started_ms);
     }
     var sum_buf: [192]u8 = undefined;
     const summary = std.mem.print(&sum_buf, "Listening to {d} {s}{s} · {s}", .{
@@ -8487,9 +8490,13 @@ test "listen: the harness tool registers watches from JSON args" {
     var m = tui.Model.init(std.testing.allocator);
     defer m.deinit();
     _ = listenCall(&m, "{\"ids\":[3,4],\"label\":\"the suite\"}", arena_state.allocator());
+    // The UI thread moves queued watches into the registry.
+    m.drainListen();
     try std.testing.expectEqual(@as(usize, 2), m.listening.count());
     try std.testing.expectEqualStrings("the suite", m.listening.find(.background, 3).?.labelOf());
     _ = listenCall(&m, "{\"id\":9,\"kind\":\"subagent\",\"label\":\"reviewer\"}", arena_state.allocator());
+    // The UI thread moves queued watches into the registry.
+    m.drainListen();
     try std.testing.expectEqual(@as(usize, 3), m.listening.count());
     try std.testing.expect(m.listening.find(.subagent, 9) != null);
 }
@@ -8506,6 +8513,8 @@ test "listen all: every live background job gets a watch" {
     m.bg.slots[2] = .{ .state = .finished, .id = 6, .exit = 0, .notified = true };
 
     _ = listenCall(&m, "{\"all\":true}", arena_state.allocator());
+    // The UI thread moves queued watches into the registry.
+    m.drainListen();
     try std.testing.expectEqual(@as(usize, 2), m.listening.count());
     try std.testing.expect(m.listening.find(.background, 4) != null);
     try std.testing.expect(m.listening.find(.background, 5) != null);
@@ -8519,6 +8528,8 @@ test "listening: a job that finished before listen resolves immediately" {
     defer m.deinit();
     m.bg.slots[0] = .{ .state = .finished, .id = 7, .exit = 0, .notified = true };
     _ = listenCall(&m, "{\"id\":7,\"label\":\"already done\"}", arena_state.allocator());
+    // The UI thread moves queued watches into the registry.
+    m.drainListen();
     try std.testing.expectEqual(@as(usize, 0), m.listening.count());
     try std.testing.expect(m.notification_len > 0);
     try std.testing.expect(std.mem.indexOf(u8, m.notifications[0].slice(), "already done") != null);

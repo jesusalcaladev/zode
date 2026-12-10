@@ -100,7 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the todo result is a summary, not an Applied enum (acp) [`2b63eacf`](https://github.com/jesusalcaladev/zode/commit/2b63eacf)
 - 80-column layout defects in the palette, board and dashboard (tui) [`78586927`](https://github.com/jesusalcaladev/zode/commit/78586927)
 - free the JSON tree of every parsed line (session) [`53a5dec0`](https://github.com/jesusalcaladev/zode/commit/53a5dec0)
-- the queue editor owns the queue while it is open (tui) [`3c4d2e53`](https://github.com/jesusalcaladev/zode/commit/3c4d2e53)
+- the queue editor owns the queue while it is open (tui) [`48299d50`](https://github.com/jesusalcaladev/zode/commit/48299d50)
+- a worker never mutates the listening registry (tui) [`5cedf5bd`](https://github.com/jesusalcaladev/zode/commit/5cedf5bd)
 
 ### Chores
 

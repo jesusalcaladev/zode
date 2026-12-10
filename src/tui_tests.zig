@@ -10454,3 +10454,19 @@ test "queue: the editor holds the drain while it is open" {
     try std.testing.expectEqualStrings("waiting", turn.text);
     try std.testing.expectEqual(@as(usize, 0), m.queuedCount());
 }
+
+test "listening: a worker's watch is queued and drained on the UI thread" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    // What the `listen` tool does from the worker thread.
+    m.queueListen(.background, 7, "full test suite", 0);
+    // The registry itself is untouched until the UI drains.
+    try std.testing.expectEqual(@as(usize, 0), m.listening.count());
+    try std.testing.expectEqual(@as(usize, 1), m.listeningTotal());
+
+    m.drainListen();
+    try std.testing.expectEqual(@as(usize, 1), m.listening.count());
+    try std.testing.expectEqualStrings("full test suite", m.listening.find(.background, 7).?.labelOf());
+    try std.testing.expectEqual(@as(usize, 1), m.listeningTotal());
+}
