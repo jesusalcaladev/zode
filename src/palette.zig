@@ -1110,7 +1110,11 @@ fn drawColumn(p: *Painter, pal: *Palette, box: Box, c: usize, x0: u16, w: u16, n
                 // wins: that is what you select.
                 const label_w = displayWidth(it.label);
                 const hint_w = displayWidth(it.hint);
-                if (hint_w > 0 and label_w + hint_w + 3 <= w) {
+                // The position below already spends 3 columns (label start 2,
+                // one before the border), so the check needs 4 to leave a real
+                // gap: at 3 the hint started exactly where the label ended
+                // ("openrouteractive").
+                if (hint_w > 0 and label_w + hint_w + 4 <= w) {
                     _ = p.putText(
                         x0 + w - 1 - @as(u16, @intCast(hint_w)),
                         row,

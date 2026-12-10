@@ -62,7 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - # proposes a durable memory (composer) [`f445fde9`](https://github.com/jesusalcaladev/zode/commit/f445fde9)
 - a command statusline (tui) [`0f50cd50`](https://github.com/jesusalcaladev/zode/commit/0f50cd50)
 - re-read the tool list when a server says it changed (mcp) [`83d5b1e6`](https://github.com/jesusalcaladev/zode/commit/83d5b1e6)
-- /compact now <instructions> (compaction) [`24dea96b`](https://github.com/jesusalcaladev/zode/commit/24dea96b)
+- /compact now <instructions> (compaction) [`71ed34be`](https://github.com/jesusalcaladev/zode/commit/71ed34be)
 
 ### Bug Fixes
 
@@ -87,6 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - listening and picker layout at narrow widths (tui) [`7b4eeedd`](https://github.com/jesusalcaladev/zode/commit/7b4eeedd)
 - keep every answer visible and clip columns to their box (tui) [`7a0242f7`](https://github.com/jesusalcaladev/zode/commit/7a0242f7)
 - empty rows past the end of a file, ellipsized editor hint (tui) [`ca155453`](https://github.com/jesusalcaladev/zode/commit/ca155453)
+- one column of air before a right-aligned hint (palette) [`e41f28ff`](https://github.com/jesusalcaladev/zode/commit/e41f28ff)
 
 ### Chores
 
