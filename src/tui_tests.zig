@@ -10389,3 +10389,27 @@ test "compactNowHint: the now form and its instructions, nothing else" {
     try std.testing.expect(commands_mod.compactNowHint("nowhere") == null);
     try std.testing.expect(commands_mod.compactNowHint("elide") == null);
 }
+
+test "dashboard: the one-column form scrolls down to the last section" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.openDashboard();
+
+    const s = try drawTest(&m, arena_state.allocator(), 40, 16);
+    try std.testing.expect(m.dash_rows_total > m.dash_rows_visible);
+    try std.testing.expect(findRow(s, "TURN") != null);
+    try std.testing.expect(findRow(s, "SESSION") == null);
+
+    // G goes to the end: the last section is now on screen.
+    try std.testing.expect(m.dashboardHandleKey(.{ .codepoint = 'G', .text = "G" }));
+    var arena2 = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena2.deinit();
+    const s2 = try drawTest(&m, arena2.allocator(), 40, 16);
+    try std.testing.expect(findRow(s2, "SESSION") != null);
+
+    // g comes back.
+    try std.testing.expect(m.dashboardHandleKey(.{ .codepoint = 'g', .text = "g" }));
+    try std.testing.expectEqual(@as(usize, 0), m.dash_scroll);
+}

@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a command statusline (tui) [`0f50cd50`](https://github.com/jesusalcaladev/zode/commit/0f50cd50)
 - re-read the tool list when a server says it changed (mcp) [`83d5b1e6`](https://github.com/jesusalcaladev/zode/commit/83d5b1e6)
 - /compact now <instructions> (compaction) [`71ed34be`](https://github.com/jesusalcaladev/zode/commit/71ed34be)
+- the one-column dashboard scrolls (tui) [`14f69d1a`](https://github.com/jesusalcaladev/zode/commit/14f69d1a)
 
 ### Bug Fixes
 
@@ -91,7 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a code block does not count the newline before its fence (markdown) [`ad2ddd56`](https://github.com/jesusalcaladev/zode/commit/ad2ddd56)
 - the autocomplete footer was painted over, and its rows tidy (tui) [`553ee1af`](https://github.com/jesusalcaladev/zode/commit/553ee1af)
 - transcript search bar fits a narrow row (tui) [`1c958a1e`](https://github.com/jesusalcaladev/zode/commit/1c958a1e)
-- the transcript view ends above the composer (tui) [`8ddf1358`](https://github.com/jesusalcaladev/zode/commit/8ddf1358)
+- the transcript view ends above the composer (tui) [`3ba4caa1`](https://github.com/jesusalcaladev/zode/commit/3ba4caa1)
 
 ### Chores
 

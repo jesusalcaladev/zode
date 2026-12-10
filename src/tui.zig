@@ -833,6 +833,11 @@ pub const Model = struct {
     /// The command center: one live screen with every piece of structured
     /// state (turn, context, plan, queue, background, memory, session).
     dash_active: bool = false,
+    /// Scroll of the one-column dashboard, and what the last frame laid out
+    /// (the key handler clamps against it).
+    dash_scroll: usize = 0,
+    dash_rows_total: usize = 0,
+    dash_rows_visible: usize = 0,
     queue_view_items: std.ArrayList(QueueViewItem) = .empty,
     /// Context of the queued prompt currently loaded in the composer (see
     /// `QueuedEditCtx`). Cleared when the draft is sent or discarded.
@@ -6316,6 +6321,7 @@ pub const Model = struct {
         if (self.queue_view_active) self.closeQueueView();
         if (self.pill_view_active) self.closePillView();
         self.dash_active = true;
+        self.dash_scroll = 0;
         self.requestRedraw();
     }
 
@@ -6325,10 +6331,29 @@ pub const Model = struct {
     }
 
     /// Keys while the dashboard is open. It has nothing to edit: q/Esc close,
-    /// everything else is consumed so a stray key cannot edit the hidden draft.
+    /// the movement keys scroll the one-column form, and everything else is
+    /// consumed so a stray key cannot edit the hidden draft.
     pub fn dashboardHandleKey(self: *Model, key: vaxis.Key) bool {
         if (!self.dash_active) return false;
-        if (key.matches(vaxis.Key.escape, .{}) or key.matches('q', .{})) self.closeDashboard();
+        if (key.matches(vaxis.Key.escape, .{}) or key.matches('q', .{})) {
+            self.closeDashboard();
+            return true;
+        }
+        const max = self.dash_rows_total -| self.dash_rows_visible;
+        const page = @max(1, self.dash_rows_visible -| 1);
+        if (key.matches(vaxis.Key.up, .{}) or key.matches('k', .{})) {
+            self.dash_scroll -|= 1;
+        } else if (key.matches(vaxis.Key.down, .{}) or key.matches('j', .{})) {
+            self.dash_scroll = @min(self.dash_scroll + 1, max);
+        } else if (key.matches(vaxis.Key.page_up, .{})) {
+            self.dash_scroll -|= page;
+        } else if (key.matches(vaxis.Key.page_down, .{})) {
+            self.dash_scroll = @min(self.dash_scroll + page, max);
+        } else if (key.matches('g', .{})) {
+            self.dash_scroll = 0;
+        } else if (key.matches('G', .{}) or key.matches('g', .{ .shift = true })) {
+            self.dash_scroll = max;
+        }
         return true;
     }
 
@@ -13875,15 +13900,31 @@ const DashCol = struct {
     y: u16,
     w: u16,
     bottom: u16,
+    /// Rows to drop before painting (the single-column scroll). They are still
+    /// counted, so the key handler knows how far it can scroll.
+    skip: usize = 0,
+    /// Logical rows this column produced, painted or skipped.
+    count: usize = 0,
 
     fn section(self: *DashCol, title: []const u8) void {
+        self.count += 1;
+        if (self.skip > 0) {
+            self.skip -= 1;
+            return;
+        }
         if (self.y + 1 >= self.bottom) return;
         _ = self.p.putClipped(self.x, self.y, title, self.w, theme.brand_hi);
         self.y += 1;
     }
 
     fn kv(self: *DashCol, label: []const u8, value: []const u8) void {
-        if (self.y >= self.bottom or value.len == 0) return;
+        if (value.len == 0) return;
+        self.count += 1;
+        if (self.skip > 0) {
+            self.skip -= 1;
+            return;
+        }
+        if (self.y >= self.bottom) return;
         var lb: [64]u8 = undefined;
         const lab = std.mem.print(&lb, "{s: <12}", .{label}) catch label;
         const x = self.p.putClipped(self.x, self.y, lab, self.w, theme.ink3);
@@ -14071,7 +14112,8 @@ pub fn drawDashboard(p: *Painter, width: u16, height: u16, self: *Model) void {
         dashMemory(self, &right);
         dashSession(self, &right);
     } else {
-        var one = DashCol{ .p = p, .x = 1, .y = 3, .w = width -| 2, .bottom = height - 1 };
+        // One column: the sections do not fit, so the column scrolls.
+        var one = DashCol{ .p = p, .x = 1, .y = 3, .w = width -| 2, .bottom = height - 1, .skip = self.dash_scroll };
         dashTurn(self, &one);
         dashContext(self, &one);
         dashPlan(self, &one);
@@ -14079,10 +14121,16 @@ pub fn drawDashboard(p: *Painter, width: u16, height: u16, self: *Model) void {
         dashBackground(self, &one);
         dashMemory(self, &one);
         dashSession(self, &one);
+        self.dash_rows_total = one.count;
+        self.dash_rows_visible = height -| 4;
     }
 
     p.fillRange(0, width, height - 1, " ", .{ .bg = theme.brand_faint.fg });
-    _ = p.putClipped(1, height - 1, "Every value is structured runtime state \u{00b7} the same numbers /context, /diag and the footer read", width -| 2, theme.key_hint);
+    const scrollable = width < 80 and self.dash_rows_total > self.dash_rows_visible;
+    _ = p.putClipped(1, height - 1, if (scrollable)
+        "↑↓/jk scroll \u{00b7} PgUp/PgDn \u{00b7} g/G ends \u{00b7} q/Esc close \u{00b7} structured runtime state"
+    else
+        "Every value is structured runtime state \u{00b7} the same numbers /context, /diag and the footer read", width -| 2, theme.key_hint);
 }
 
 pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) void {
