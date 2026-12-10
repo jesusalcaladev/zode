@@ -1265,7 +1265,9 @@ fn drawFooter(p: *Painter, pal: *const Palette, box: Box, notice: []const u8) vo
     // pointer and does not say so is a list nobody clicks.
     const hint: []const u8 = switch (pal.mode) {
         .commands => "↑↓ move · enter or click run · esc close",
-        .models => "↑↓ move · type a provider to filter both columns · tab switch",
+        // Short on purpose: the connect shortcut on the left is worth more
+        // than the words, and a hint that fills the row evicts it.
+        .models => "↑↓ move · tab switch · type to filter",
         .connect => "↑↓ move · click add / replace key",
         .key_prompt => "",
     };
@@ -1277,27 +1279,32 @@ fn drawFooter(p: *Painter, pal: *const Palette, box: Box, notice: []const u8) vo
     // How far down the list we are, and how many there are. The scrollbar
     // says "there is more"; this says "how much", and a number is what makes
     // a cut list legible instead of mysterious.
+    var cb: [32]u8 = undefined;
+    var counter: []const u8 = "";
     {
         const c = pal.column();
         const total = pal.filtered[c].items.len;
-        if (total > 0) {
-            var cb: [32]u8 = undefined;
-            const counter = std.mem.print(&cb, "{d}/{d}", .{ pal.sel[c] + 1, total }) catch "";
-            const cw: u16 = @intCast(displayWidth(counter));
-            if (cw > 0 and cw + 2 < box.w) {
-                const cx = if (hint_x > cw + 2) hint_x - cw - 2 else box.x + 2;
-                _ = p.putText(cx, fy, counter, theme.hint);
-            }
-        }
+        if (total > 0) counter = std.mem.print(&cb, "{d}/{d}", .{ pal.sel[c] + 1, total }) catch "";
+    }
+    const cw: u16 = @intCast(displayWidth(counter));
+    var counter_x: u16 = box.x + 2;
+    if (cw > 0 and cw + 2 < box.w) {
+        counter_x = if (hint_x > cw + 2) hint_x - cw - 2 else box.x + 2;
+        _ = p.putText(counter_x, fy, counter, theme.hint);
     }
     if (pal.mode == .models) {
         // Shortcut to connect without having to reach the item at the bottom.
+        // It is the first thing to yield: it used to be painted whenever it
+        // fit the BOX, so at 80 columns it ran into the counter and the hint
+        // ("ctrl+a connectmove · type a provider…").
         const left = "ctrl+a connect";
-        if (left.len + 4 < box.w) {
+        const left_end: u16 = box.x + 2 + @as(u16, @intCast(displayWidth(left)));
+        const right_edge: u16 = if (cw > 0) counter_x else if (hint_width > 0) hint_x else box.x + box.w;
+        if (left_end + 2 < right_edge) {
             _ = p.putText(box.x + 2, fy, left, theme.brand);
-            const notice_x = box.x + 2 + @as(u16, @intCast(displayWidth(left))) + 2;
-            if (notice.len > 0 and hint_x > notice_x + 1) {
-                _ = p.putClipped(notice_x, fy, notice, hint_x - notice_x - 1, theme.hint);
+            const notice_x = left_end + 2;
+            if (notice.len > 0 and notice_x + 1 < right_edge) {
+                _ = p.putClipped(notice_x, fy, notice, right_edge - notice_x - 1, theme.hint);
             }
         }
     }

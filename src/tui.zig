@@ -13634,7 +13634,11 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
     var head_buf: [64]u8 = undefined;
     const head = std.mem.print(&head_buf, "{d} file{s} touched", .{ n, if (n == 1) "" else "s" }) catch "";
     _ = p.putClipped(width -| (@as(u16, @intCast(head.len)) + 1), 0, head, width, theme.ink2);
-    _ = p.putClipped(1, 1, "↑↓/j k select · g/G ends · Enter open · Ctrl+Enter mention in prompt · Ctrl+D diff · Esc close", width -| 2, theme.key_hint);
+    {
+        var hb: [textcap.scratchFor(180)]u8 = undefined;
+        const gh = textcap.clipInto("↑↓/j k select · g/G ends · Enter open · Ctrl+Enter mention in prompt · Ctrl+D diff · Esc close", width -| 2, &hb);
+        _ = p.putClipped(1, 1, gh, width -| 2, theme.key_hint);
+    }
 
     var max_change: usize = 1;
     for (self.file_intel[0..n]) |e| max_change = @max(max_change, e.added + e.removed);
@@ -14127,10 +14131,15 @@ pub fn drawDashboard(p: *Painter, width: u16, height: u16, self: *Model) void {
 
     p.fillRange(0, width, height - 1, " ", .{ .bg = theme.brand_faint.fg });
     const scrollable = width < 80 and self.dash_rows_total > self.dash_rows_visible;
-    _ = p.putClipped(1, height - 1, if (scrollable)
-        "↑↓/jk scroll \u{00b7} PgUp/PgDn \u{00b7} g/G ends \u{00b7} q/Esc close \u{00b7} structured runtime state"
-    else
-        "Every value is structured runtime state \u{00b7} the same numbers /context, /diag and the footer read", width -| 2, theme.key_hint);
+    {
+        const hint: []const u8 = if (scrollable)
+            "↑↓/jk scroll \u{00b7} PgUp/PgDn \u{00b7} g/G ends \u{00b7} q/Esc close \u{00b7} structured runtime state"
+        else
+            "Every value is structured runtime state \u{00b7} the same numbers /context, /diag and the footer read";
+        var hb: [textcap.scratchFor(140)]u8 = undefined;
+        const gh = textcap.clipInto(hint, width -| 2, &hb);
+        _ = p.putClipped(1, height - 1, gh, width -| 2, theme.key_hint);
+    }
 }
 
 pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) void {
