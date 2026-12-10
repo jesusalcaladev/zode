@@ -13468,11 +13468,15 @@ fn paintEditorColumn(
     var state = hl.State{};
     var hits: std.ArrayList(SearchHit) = .empty;
     defer hits.deinit(p.arena);
+    // Rows past the end of the file are empty, not line 10, 11… with a
+    // one-digit gutter (which painted them all as "1").
+    const total_lines = filerange.lineCount(text);
     var i: usize = 0;
     while (i < body_rows) : (i += 1) {
         const ln = win.first + i;
         const row = start_y + @as(u16, @intCast(i));
         if (row >= p.height) break;
+        if (ln > total_lines) continue;
         const line = filerange.lineAt(text, ln);
         const changed = ln - 1 < marks.len and marks[ln - 1] == .changed;
         const selected = if (sel) |r| r.contains(ln) else false;
@@ -14090,9 +14094,13 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
 
     // ── always-visible shortcuts: discoverability is the UX ──────
     p.fillRange(0, width, 1, " ", .{ .bg = status_bg });
-    _ = p.putClipped(1, 1,
-        "Ctrl+S save · Ctrl+R view · Ctrl+F find · v select · Ctrl+G line · Ctrl+D del line · Alt+↑↓ move · Ctrl+Enter prompt · Esc close",
-        width -| 2, theme.key_hint);
+    {
+        // Ellipsis, not a half word: the hint is the discoverability.
+        const hint = "Ctrl+S save · Ctrl+R view · Ctrl+F find · v select · Ctrl+G line · Ctrl+D del line · Alt+↑↓ move · Ctrl+Enter prompt · Esc close";
+        var hbuf: [textcap.scratchFor(200)]u8 = undefined;
+        const shown = textcap.clipInto(hint, width -| 2, &hbuf);
+        _ = p.putClipped(1, 1, shown, width -| 2, theme.key_hint);
+    }
 
     const rows: usize = height - 3;
     const win = fileview.windowFor(text, cursor_line, rows);
