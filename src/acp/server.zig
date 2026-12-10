@@ -1058,10 +1058,12 @@ const Server = struct {
                 const wrote = ss.auto_check.noteWrite(tool_name, tool_args);
                 ss.auto_check.afterTool(&ss.bg, self.io, wrote);
                 if (std.mem.eql(u8, tool_name, "todo")) {
-                    const applied = agent.applyPlanTo(&ss.plan, tool_args, turn_arena);
+                    // `applyPlanTo` returns the history summary; the plan itself
+                    // is the side effect we care about.
+                    _ = agent.applyPlanTo(&ss.plan, tool_args, turn_arena);
                     // The editor draws the plan from `session/update`; without
                     // this it never saw the checklist the model just wrote.
-                    if (applied != .same) self.sendPlanUpdate(turn_arena, ss.id, &ss.plan);
+                    self.sendPlanUpdate(turn_arena, ss.id, &ss.plan);
                 }
             }
             if (ss.auto_check.autoCheckWait(&ss.bg, self.io)) |note| {

@@ -65,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - /compact now <instructions> (compaction) [`71ed34be`](https://github.com/jesusalcaladev/zode/commit/71ed34be)
 - the one-column dashboard scrolls (tui) [`8b6aa35c`](https://github.com/jesusalcaladev/zode/commit/8b6aa35c)
 - /statusline persists in config.json (tui) [`7f3e102b`](https://github.com/jesusalcaladev/zode/commit/7f3e102b)
-- publish the plan to the editor (acp) [`ac557a49`](https://github.com/jesusalcaladev/zode/commit/ac557a49)
+- publish the plan to the editor (acp) [`7bece02a`](https://github.com/jesusalcaladev/zode/commit/7bece02a)
 
 ### Bug Fixes
 
@@ -95,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the autocomplete footer was painted over, and its rows tidy (tui) [`553ee1af`](https://github.com/jesusalcaladev/zode/commit/553ee1af)
 - transcript search bar fits a narrow row (tui) [`1c958a1e`](https://github.com/jesusalcaladev/zode/commit/1c958a1e)
 - the transcript view ends above the composer (tui) [`3ba4caa1`](https://github.com/jesusalcaladev/zode/commit/3ba4caa1)
+- the todo result is a summary, not an Applied enum (acp) [`ad643590`](https://github.com/jesusalcaladev/zode/commit/ad643590)
 
 ### Chores
 
