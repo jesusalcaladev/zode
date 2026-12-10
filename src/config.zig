@@ -39,6 +39,9 @@ pub const Settings = struct {
     /// Empty/unset keeps the built-in segments. Placeholders are documented in
     /// `docs/settings.md`; `/statusline` sets it live.
     statusline: ?[]const u8 = null,
+    /// A command whose first output line wins over the template. It runs on a
+    /// detached thread with a 1 s bound, so the footer never waits on a shell.
+    statusline_command: ?[]const u8 = null,
     effort: ?[]const u8 = null,
     permission_mode: ?[]const u8 = null,
     compaction: ?[]const u8 = null,
@@ -232,7 +235,19 @@ pub fn parse(arena: std.mem.Allocator, data: []const u8, path: []const u8) !Conf
                 if (v == .string) cfg.settings.output_style = try arena.dupe(u8, v.string);
             }
             if (so.get("statusline")) |v| {
-                if (v == .string) cfg.settings.statusline = try arena.dupe(u8, v.string);
+                switch (v) {
+                    .string => |str| cfg.settings.statusline = try arena.dupe(u8, str),
+                    // { "command": "..." } (and an optional template fallback).
+                    .object => |o| {
+                        if (o.get("template")) |tv| {
+                            if (tv == .string) cfg.settings.statusline = try arena.dupe(u8, tv.string);
+                        }
+                        if (o.get("command")) |cv| {
+                            if (cv == .string) cfg.settings.statusline_command = try arena.dupe(u8, cv.string);
+                        }
+                    },
+                    else => {},
+                }
             }
             if (so.get("effort")) |v| {
                 if (v == .string) cfg.settings.effort = try arena.dupe(u8, v.string);

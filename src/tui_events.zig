@@ -797,6 +797,14 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     _ = self.pruneMemory(false);
                     self.last_prune_ms = now;
                 }
+                // A command statusline refreshes at most every 2 s and never
+                // runs twice at once: the shell runs on its own thread.
+                if (self.statusline_cmd.len > 0 and !self.statusline_cmd_running.load(.acquire) and
+                    now -| self.statusline_cmd_last_ms >= 2000)
+                {
+                    self.statusline_cmd_last_ms = now;
+                    self.startStatuslineCommand();
+                }
             }
             // Phase 19: a parked turn may need a scheduled prompt or a periodic
             // check-in even when no model iteration is running. The same door

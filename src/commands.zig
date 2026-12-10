@@ -1901,17 +1901,30 @@ pub fn rememberNote(m: *tui.Model, note: []const u8) void {
 pub fn cmdStatusline(m: *tui.Model, arg: ?[]const u8) void {
     const raw = std.mem.trim(u8, arg orelse "", " \t\r\n");
     if (raw.len == 0) {
-        if (m.statusline_fmt.len == 0) {
+        if (m.statusline_cmd.len > 0) {
+            m.pushInfoFmt("statusline command: {s}", .{m.statusline_cmd});
+        } else if (m.statusline_fmt.len == 0) {
             m.pushInfo("statusline: built-in (set one with /statusline <template>)");
         } else {
             m.pushInfoFmt("statusline: {s}", .{m.statusline_fmt});
         }
-        m.pushInfo("placeholders: {model} {mode} {context} {tokens} {limit} {queue} {session} {cwd} {view} {effort} \u{00b7} off clears");
+        m.pushInfo("placeholders: {model} {mode} {context} {tokens} {limit} {queue} {session} {cwd} {view} {effort} \u{00b7} cmd <shell> \u{00b7} off clears");
         return;
     }
     if (std.ascii.eqlIgnoreCase(raw, "off") or std.ascii.eqlIgnoreCase(raw, "clear")) {
         m.setStatusline("");
+        m.setStatuslineCommand("");
         m.pushFeedback("statusline: built-in");
+        return;
+    }
+    if (std.ascii.startsWithIgnoreCase(raw, "cmd ")) {
+        const cmd = std.mem.trim(u8, raw[4..], " \t");
+        m.setStatuslineCommand(cmd);
+        if (cmd.len == 0) {
+            m.pushFeedback("statusline command: off");
+        } else {
+            m.pushFeedbackFmt("statusline command set (this session): {s}", .{cmd});
+        }
         return;
     }
     m.setStatusline(raw);

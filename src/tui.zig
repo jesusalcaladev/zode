@@ -458,6 +458,47 @@ fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     return textcase.contains(haystack, needle);
 }
 
+/// Runs `command` through `sh -c` with `env`, bounded by `timeout_ms`, and
+/// returns its first stdout line, sanitized and copied into `out`.
+///
+/// Control bytes become spaces (an ESC in the footer would be a sequence
+/// injected into the terminal), the result is cut on a UTF-8 boundary and
+/// trimmed. Null when it failed, timed out or said nothing.
+pub fn runStatuslineCommand(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    command: []const u8,
+    env: *const std.process.Environ.Map,
+    out: []u8,
+    timeout_ms: u64,
+) ?[]const u8 {
+    const argv = [_][]const u8{ "sh", "-c", command };
+    const res = std.process.run(gpa, io, .{
+        .argv = &argv,
+        .environ_map = env,
+        .stdout_limit = .limited(4096),
+        .stderr_limit = .limited(1024),
+        .timeout = .{ .duration = .{
+            .raw = .fromMilliseconds(@intCast(@min(timeout_ms, 5000))),
+            .clock = .awake,
+        } },
+    }) catch return null;
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    var first: []const u8 = res.stdout;
+    if (std.mem.indexOfScalar(u8, first, '\n')) |nl| first = first[0..nl];
+    var n: usize = 0;
+    for (first) |c| {
+        if (n >= out.len) break;
+        out[n] = if (c < 0x20 or c == 0x7f) ' ' else c;
+        n += 1;
+    }
+    // The cap can land inside a multibyte sequence: back off to a valid one.
+    while (n > 0 and !std.unicode.utf8ValidateSlice(out[0..n])) n -= 1;
+    const trimmed = std.mem.trim(u8, out[0..n], " ");
+    return if (trimmed.len > 0) trimmed else null;
+}
+
 /// The note a `#…` prompt proposes as a durable memory, or null when the line
 /// is an ordinary prompt (a lone `#`, or `#` with nothing after it). The
 /// caller passes an already-trimmed line.
@@ -1518,6 +1559,15 @@ pub const Model = struct {
     /// The user's footer template (allocator-owned). Empty = the built-in
     /// right group. `setStatusline` is the one door that changes it.
     statusline_fmt: []u8 = &.{},
+    /// Optional command; its first output line wins over the template. Runs on
+    /// a detached thread at most every 2 s and is bounded to 1 s.
+    statusline_cmd: []u8 = &.{},
+    statusline_cmd_out: [256]u8 = undefined,
+    /// Guarded by `statusline_cmd_mu`: the worker writes it, the draw reads it.
+    statusline_cmd_out_len: usize = 0,
+    statusline_cmd_mu: std.atomic.Mutex = .unlocked,
+    statusline_cmd_running: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    statusline_cmd_last_ms: u64 = 0,
     /// Compact session cost for the footer, published by the worker at turn
     /// end. Computed ONCE from the cached price catalogue; the paint path only
     /// copies these bytes, so a 60 fps redraw never reads a file or races the
@@ -2052,6 +2102,7 @@ pub const Model = struct {
         self.queue_view_items.deinit(self.allocator);
         self.paste_buf.deinit(self.allocator);
         if (self.statusline_fmt.len > 0) self.allocator.free(self.statusline_fmt);
+        if (self.statusline_cmd.len > 0) self.allocator.free(self.statusline_cmd);
         clearPasteBlocks(self);
         self.paste_blocks.deinit(self.allocator);
         for (self.stashed_paste_blocks.items) |b| self.allocator.free(b.text);
@@ -8670,6 +8721,110 @@ pub const Model = struct {
         self.requestRedraw();
     }
 
+    /// Sets the statusline command (empty clears it and its last output).
+    pub fn setStatuslineCommand(self: *Model, cmd: []const u8) void {
+        if (self.statusline_cmd.len > 0) self.allocator.free(self.statusline_cmd);
+        self.statusline_cmd = self.allocator.dupe(u8, cmd) catch &.{};
+        self.lockStatusCmd();
+        self.statusline_cmd_out_len = 0;
+        self.statusline_cmd_mu.unlock();
+        self.requestRedraw();
+    }
+
+    /// `std.atomic.Mutex` has no blocking `lock`: spin with a yield, which is
+    /// what the rest of the tree does.
+    fn lockStatusCmd(self: *Model) void {
+        while (!self.statusline_cmd_mu.tryLock()) std.Thread.yield() catch {};
+    }
+
+    /// The environment the statusline command sees: the process environment
+    /// plus the live session values, so `git branch` or a script can use them.
+    pub fn buildStatuslineEnv(self: *Model) ?std.process.Environ.Map {
+        var map: std.process.Environ.Map = .init(self.allocator);
+        errdefer map.deinit();
+        if (self.environ) |base| {
+            var it = base.iterator();
+            while (it.next()) |kv| map.put(kv.key_ptr.*, kv.value_ptr.*) catch {};
+        }
+        var num: [24]u8 = undefined;
+        const model = shownModelName(self);
+        if (model.len > 0) map.put("ZODE_MODEL", model) catch {};
+        map.put("ZODE_MODE", permModeWord()) catch {};
+        const used: u64 = if (agent.ctx_used > 0) @intCast(agent.ctx_used) else 0;
+        map.put("ZODE_CTX_TOKENS", std.mem.print(&num, "{d}", .{used}) catch "") catch {};
+        map.put("ZODE_CTX_PCT", std.mem.print(&num, "{d}", .{agent.ctx_pct}) catch "") catch {};
+        map.put("ZODE_QUEUE", std.mem.print(&num, "{d}", .{self.queuedCount()}) catch "") catch {};
+        map.put("ZODE_CWD", agent.project_info.cwd()) catch {};
+        if (self.session) |s| map.put("ZODE_SESSION", &s.id) catch {};
+        return map;
+    }
+
+    /// One run of the command, off the UI thread. The job owns its command and
+    /// environment copies, so `/statusline` can change them while it runs.
+    const StatusJob = struct {
+        m: *Model,
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        cmd: []u8,
+        env: std.process.Environ.Map,
+
+        fn deinit(self: *StatusJob) void {
+            self.gpa.free(self.cmd);
+            self.env.deinit();
+        }
+    };
+
+    /// Starts one run if none is in flight. Called from the tick; it never
+    /// blocks on the shell.
+    pub fn startStatuslineCommand(self: *Model) void {
+        if (self.statusline_cmd.len == 0) return;
+        if (self.statusline_cmd_running.swap(true, .acq_rel)) return;
+        const gpa = self.allocator;
+        const job = gpa.create(StatusJob) catch {
+            self.statusline_cmd_running.store(false, .release);
+            return;
+        };
+        job.* = .{
+            .m = self,
+            .gpa = gpa,
+            .io = self.io,
+            .cmd = gpa.dupe(u8, self.statusline_cmd) catch {
+                gpa.destroy(job);
+                self.statusline_cmd_running.store(false, .release);
+                return;
+            },
+            .env = self.buildStatuslineEnv() orelse {
+                gpa.free(job.cmd);
+                gpa.destroy(job);
+                self.statusline_cmd_running.store(false, .release);
+                return;
+            },
+        };
+        const th = std.Thread.spawn(.{}, statusJobThread, .{job}) catch {
+            job.deinit();
+            gpa.destroy(job);
+            self.statusline_cmd_running.store(false, .release);
+            return;
+        };
+        th.detach();
+    }
+
+    fn statusJobThread(job: *StatusJob) void {
+        const m = job.m;
+        defer {
+            job.deinit();
+            job.gpa.destroy(job);
+            m.statusline_cmd_running.store(false, .release);
+            m.requestRedraw();
+        }
+        var out: [256]u8 = undefined;
+        const line = runStatuslineCommand(job.gpa, job.io, job.cmd, &job.env, &out, 1000) orelse return;
+        m.lockStatusCmd();
+        defer m.statusline_cmd_mu.unlock();
+        @memcpy(m.statusline_cmd_out[0..line.len], line);
+        m.statusline_cmd_out_len = line.len;
+    }
+
     /// Scrolls the history up (`n` > 0) or down, in display lines.
     ///
     /// The anchor is clamped to `[0, max_offset]` on EVERY call, and that clamp
@@ -14763,6 +14918,16 @@ pub const InfoSeg = struct { text: []const u8, style: vaxis.Style };
 /// and an UNKNOWN placeholder stays literal: a typo must be visible, not
 /// silently empty.
 pub fn renderStatusline(m: *Model, arena: std.mem.Allocator) ?[]const u8 {
+    // A command's last good output wins over the template: it is the more
+    // personal of the two and the user asked for it explicitly.
+    {
+        var obuf: [256]u8 = undefined;
+        m.lockStatusCmd();
+        const olen = m.statusline_cmd_out_len;
+        @memcpy(obuf[0..olen], m.statusline_cmd_out[0..olen]);
+        m.statusline_cmd_mu.unlock();
+        if (olen > 0) return arena.dupe(u8, obuf[0..olen]) catch null;
+    }
     const fmt: []const u8 = m.statusline_fmt;
     if (fmt.len == 0) return null;
     var out: std.ArrayList(u8) = .empty;

@@ -537,6 +537,7 @@ fn runTui(init: std.process.Init) !u8 {
     // The footer template is config, but the Model owns its copy (the command
     // arena outlives the process, yet ownership in one place is simpler).
     if (agent.user_config.settings.statusline) |fmt| model.setStatusline(fmt);
+    if (agent.user_config.settings.statusline_command) |cmd| model.setStatuslineCommand(cmd);
     // Phase 13.3: the user's keybinding map is loaded once at startup, from
     // the same config.json the Settings screen persists. A malformed entry is
     // skipped by the pure parser; the defaults stay in force for that key.

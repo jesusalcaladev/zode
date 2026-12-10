@@ -10291,3 +10291,56 @@ test "a # prompt proposes a memory instead of sending a turn" {
     }
     try std.testing.expect(found);
 }
+
+test "statusline command: first line, sanitized, bounded by timeout" {
+    var env: std.process.Environ.Map = .init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("ZODE_MODE", "plan");
+    var out: [64]u8 = undefined;
+
+    try std.testing.expectEqualStrings("hi", tui.runStatuslineCommand(std.testing.allocator, std.testing.io, "printf 'hi\\nthere'", &env, &out, 1000).?);
+    // The environment reaches the child.
+    try std.testing.expectEqualStrings("plan", tui.runStatuslineCommand(std.testing.allocator, std.testing.io, "printf %s \"$ZODE_MODE\"", &env, &out, 1000).?);
+    // Control bytes become spaces: an ESC would be a sequence injected into
+    // the terminal.
+    try std.testing.expectEqualStrings("a b", tui.runStatuslineCommand(std.testing.allocator, std.testing.io, "printf 'a\\033b'", &env, &out, 1000).?);
+    // A command that outlives the timeout says nothing.
+    try std.testing.expect(tui.runStatuslineCommand(std.testing.allocator, std.testing.io, "sleep 5", &env, &out, 100) == null);
+    // Silence is null, not an empty segment.
+    try std.testing.expect(tui.runStatuslineCommand(std.testing.allocator, std.testing.io, "true", &env, &out, 1000) == null);
+}
+
+test "statusline command env carries the live values and inherits the process one" {
+    var base: std.process.Environ.Map = .init(std.testing.allocator);
+    defer base.deinit();
+    try base.put("HOME", "/home/x");
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.environ = &base;
+    tui.setStatusModel(&m, "kimi-k2.6");
+
+    var env = m.buildStatuslineEnv().?;
+    defer env.deinit();
+    try std.testing.expectEqualStrings("/home/x", env.get("HOME").?);
+    try std.testing.expect(env.get("ZODE_MODEL").?.len > 0);
+    try std.testing.expect(env.get("ZODE_MODE").?.len > 0);
+    try std.testing.expectEqualStrings("0", env.get("ZODE_QUEUE").?);
+}
+
+test "statusline: the command's output replaces the built-in right group" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.setStatuslineCommand("echo ignored-here");
+
+    // The worker is what runs it; the paint only reads the last output.
+    try std.testing.expect(m.statusline_cmd_mu.tryLock());
+    const custom = "CUSTOM9";
+    @memcpy(m.statusline_cmd_out[0..custom.len], custom);
+    m.statusline_cmd_out_len = custom.len;
+    m.statusline_cmd_mu.unlock();
+
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    try std.testing.expect(findRow(s, custom) != null);
+}

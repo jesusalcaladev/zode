@@ -220,6 +220,19 @@ an unknown placeholder stays literal so a typo is visible. `/statusline
 <template>` sets it for the session and `/statusline off` restores the
 built-in segments.
 
+It can also be a COMMAND, whose first stdout line wins over the template (a
+`template` field is the fallback while it has not run yet):
+
+```json
+{ "settings": { "statusline": { "command": "git -C \"$ZODE_CWD\" branch --show-current" } } }
+```
+
+The command runs through `sh -c` on a detached thread, at most every 2 s and
+bounded to 1 s, so a slow script can never freeze the UI. It gets the process
+environment plus `ZODE_MODEL`, `ZODE_MODE`, `ZODE_CTX_TOKENS`, `ZODE_CTX_PCT`,
+`ZODE_QUEUE`, `ZODE_CWD` and `ZODE_SESSION`. Control bytes are stripped and the
+line is capped at 256 bytes. `/statusline cmd <shell>` sets it live.
+
 ```json
 {
   "provider": "my-vllm",
