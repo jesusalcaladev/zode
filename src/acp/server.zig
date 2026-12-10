@@ -137,6 +137,25 @@ const PendingPermission = struct {
     }
 };
 
+/// One entry of the ACP `available_commands_update`: the name WITHOUT the
+/// leading slash, as the spec wants it.
+pub const CommandEntry = struct { name: []const u8, description: []const u8 };
+
+/// The agent's slash commands as ACP entries. Returns how many were written
+/// into `out`.
+pub fn commandEntries(out: []CommandEntry) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (agent.commandAt(i)) |c| : (i += 1) {
+        if (n >= out.len) break;
+        const name = if (c.key.len > 0 and c.key[0] == '/') c.key[1..] else c.key;
+        if (name.len == 0) continue;
+        out[n] = .{ .name = name, .description = c.desc };
+        n += 1;
+    }
+    return n;
+}
+
 /// One row of an ACP `plan` update. `priority` is required by the spec and
 /// zode has no per-step priority, so every step is `medium`.
 pub const PlanEntry = struct {
@@ -488,6 +507,7 @@ const Server = struct {
             ss.deinit(self.gpa, self.io); self.gpa.destroy(ss);
             return self.sendError(arena, id, protocol.ErrorCode.internal_error, "Out of memory");
         };
+        self.sendAvailableCommands(arena, ss.id);
         self.sendResponse(arena, id, .{ .sessionId = ss.id, .modes = null, .configOptions = null });
     }
 
@@ -530,6 +550,7 @@ const Server = struct {
             return self.sendError(arena, id, protocol.ErrorCode.internal_error, "Out of memory");
         };
         self.sessions_mu.unlock();
+        self.sendAvailableCommands(arena, ss.id);
         self.sendResponse(arena, id, .{ .sessionId = ss.id, .modes = null, .configOptions = null });
     }
 
@@ -585,6 +606,7 @@ const Server = struct {
             ss.deinit(self.gpa, self.io); self.gpa.destroy(ss);
             return self.sendError(arena, id, protocol.ErrorCode.internal_error, "Out of memory");
         };
+        self.sendAvailableCommands(arena, ss.id);
         self.sendResponse(arena, id, .{ .modes = null, .configOptions = null });
     }
 
@@ -640,6 +662,7 @@ const Server = struct {
             ss.deinit(self.gpa, self.io); self.gpa.destroy(ss);
             return self.sendError(arena, id, protocol.ErrorCode.internal_error, "Out of memory");
         };
+        self.sendAvailableCommands(arena, ss.id);
         self.sendResponse(arena, id, .{ .modes = null, .configOptions = null });
     }
 
@@ -1088,6 +1111,18 @@ const Server = struct {
         return "max_turn_requests";
     }
 
+    /// Tells the client which slash commands this agent has, so the editor can
+    /// offer them (the spec's `available_commands_update`).
+    fn sendAvailableCommands(self: *Server, arena: std.mem.Allocator, session_id: []const u8) void {
+        var entries: [256]CommandEntry = undefined;
+        const n = commandEntries(&entries);
+        if (n == 0) return;
+        self.sendNotification(arena, "session/update", .{
+            .sessionId = session_id,
+            .update = .{ .sessionUpdate = "available_commands_update", .availableCommands = entries[0..n] },
+        });
+    }
+
     /// Publishes the session plan to the client as an ACP `plan` update.
     fn sendPlanUpdate(self: *Server, arena: std.mem.Allocator, session_id: []const u8, plan: *const plan_mod.Plan) void {
         var entries: [plan_mod.max_items]PlanEntry = undefined;
@@ -1315,4 +1350,17 @@ test "acp: the plan update maps zode's statuses to the spec's" {
     try std.testing.expectEqualStrings("pending", out[2].status);
     try std.testing.expectEqualStrings("medium", out[2].priority);
     try std.testing.expectEqualStrings("second", out[1].content);
+}
+
+test "acp: the command update has bare names and the real table" {
+    var out: [256]CommandEntry = undefined;
+    const n = commandEntries(&out);
+    try std.testing.expect(n > 5);
+    var saw_model = false;
+    for (out[0..n]) |e| {
+        try std.testing.expect(e.name.len > 0);
+        try std.testing.expect(e.name[0] != '/');
+        if (std.mem.eql(u8, e.name, "model")) saw_model = true;
+    }
+    try std.testing.expect(saw_model);
 }
