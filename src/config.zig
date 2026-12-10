@@ -873,6 +873,33 @@ pub fn patchKeybindings(
     try writeFileSecure(io, env, path, data);
 }
 
+/// Patches ONLY `settings.statusline` (null removes it), preserving every
+/// other field including unknown ones. `/statusline` persists through it, so
+/// the personal footer survives a restart.
+pub fn patchStatusline(io: std.Io, env: ?*const std.process.Environ.Map, template: ?[]const u8) !void {
+    var path_buf: [1024]u8 = undefined;
+    const path = configPath(env, &path_buf) orelse return error.NoHome;
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const existing = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1024 * 1024)) catch "{}";
+    var root = std.json.parseFromSliceLeaky(std.json.Value, arena, existing, .{}) catch
+        return error.BadConfig;
+    if (root != .object) root = .{ .object = std.json.ObjectMap.init(arena, &.{}, &.{}) catch return error.OutOfMemory };
+    const so = root.object.getPtr("settings") orelse blk: {
+        try root.object.put(arena, "settings", .{ .object = std.json.ObjectMap.init(arena, &.{}, &.{}) catch return error.OutOfMemory });
+        break :blk root.object.getPtr("settings").?;
+    };
+    if (so.* != .object) so.* = .{ .object = std.json.ObjectMap.init(arena, &.{}, &.{}) catch return error.OutOfMemory };
+    if (template) |t| {
+        try so.object.put(arena, "statusline", .{ .string = t });
+    } else {
+        _ = so.object.swapRemove("statusline");
+    }
+    const data = try std.json.Stringify.valueAlloc(arena, root, .{ .whitespace = .indent_1 });
+    try writeFileSecure(io, env, path, data);
+}
+
 // ── writing (auth.json) ───────────────────────────────────────
 
 /// Path of `~/.config/zode`, or null when there is no HOME.
@@ -1206,4 +1233,38 @@ test "config tool: a set round-trips and survives a reload" {
     const reloaded = load(ap.allocator(), io, &env_map);
     try std.testing.expectEqualStrings("full", reloaded.settings.compaction.?);
     try std.testing.expectEqual(@as(bool, false), reloaded.settings.auto_check.?);
+}
+
+test "config: patching the statusline keeps every other field" {
+    var env_map = std.process.Environ.Map.init(std.testing.allocator);
+    defer env_map.deinit();
+    const home: [:0]const u8 = "HOME=/tmp/zode-statusline-test\x00";
+    try env_map.putPosixBlock(.{ .slice = &.{home} });
+
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    std.Io.Dir.cwd().deleteTree(io, "/tmp/zode-statusline-test") catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, "/tmp/zode-statusline-test") catch {};
+    try std.Io.Dir.cwd().createDirPath(io, "/tmp/zode-statusline-test/.config/zode");
+    const path = "/tmp/zode-statusline-test/.config/zode/config.json";
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = path,
+        .data = "{\"provider\":\"custom\",\"settings\":{\"effort\":\"high\"},\"a_field_from_a_newer_zode\":1}",
+    });
+
+    try patchStatusline(io, &env_map, "{model} · {context}");
+    const got = try std.Io.Dir.cwd().readFileAlloc(io, path, std.testing.allocator, .limited(4096));
+    defer std.testing.allocator.free(got);
+    try std.testing.expect(std.mem.indexOf(u8, got, "{model} · {context}") != null);
+    // Siblings survive: the whole tree is written back, not rebuilt.
+    try std.testing.expect(std.mem.indexOf(u8, got, "\"effort\": \"high\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "a_field_from_a_newer_zode") != null);
+
+    // null removes it and leaves the rest alone.
+    try patchStatusline(io, &env_map, null);
+    const gone = try std.Io.Dir.cwd().readFileAlloc(io, path, std.testing.allocator, .limited(4096));
+    defer std.testing.allocator.free(gone);
+    try std.testing.expect(std.mem.indexOf(u8, gone, "statusline") == null);
+    try std.testing.expect(std.mem.indexOf(u8, gone, "\"effort\": \"high\"") != null);
 }

@@ -1932,6 +1932,12 @@ pub fn cmdStatusline(m: *tui.Model, arg: ?[]const u8) void {
     if (std.ascii.eqlIgnoreCase(raw, "off") or std.ascii.eqlIgnoreCase(raw, "clear")) {
         m.setStatusline("");
         m.setStatuslineCommand("");
+        if (m.io_ready) {
+            config_mod.patchStatusline(m.io, m.environ, null) catch {
+                m.pushFeedback("statusline: built-in (config.json was not updated)");
+                return;
+            };
+        }
         m.pushFeedback("statusline: built-in");
         return;
     }
@@ -1941,12 +1947,22 @@ pub fn cmdStatusline(m: *tui.Model, arg: ?[]const u8) void {
         if (cmd.len == 0) {
             m.pushFeedback("statusline command: off");
         } else {
+            // A command is a shell line with your own variables: kept for the
+            // session, not written behind your back.
             m.pushFeedbackFmt("statusline command set (this session): {s}", .{cmd});
         }
         return;
     }
     m.setStatusline(raw);
-    m.pushFeedbackFmt("statusline set for this session (config.json keeps it): {s}", .{raw});
+    if (!m.io_ready) {
+        m.pushFeedbackFmt("statusline set for this session: {s}", .{raw});
+        return;
+    }
+    config_mod.patchStatusline(m.io, m.environ, raw) catch {
+        m.pushFeedbackFmt("statusline set for this session (config.json was not updated): {s}", .{raw});
+        return;
+    };
+    m.pushFeedbackFmt("statusline saved: {s}", .{raw});
 }
 
 /// `/prune`: release memory that can be rebuilt. It never touches the

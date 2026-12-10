@@ -227,7 +227,7 @@ Plugins are declarative: a `plugin.json` contributes instructions to the system 
 
 ## 11. Make it yours
 
-- `/statusline "<template>"` (or `settings.statusline` in `config.json`) replaces the footer's right side. Placeholders: `{model} {mode} {context} {tokens} {limit} {queue} {session} {cwd} {view} {effort}`; `{{`/`}}` are literal braces; `/statusline off` restores the built-in segments.
+- `/statusline "<template>"` replaces the footer's right side and saves it to `config.json` (`settings.statusline`). Placeholders: `{model} {mode} {context} {tokens} {limit} {queue} {session} {cwd} {view} {effort}`; `{{`/`}}` are literal braces; `/statusline off` restores the built-in segments.
 - `/statusline cmd "<shell>"` (or `settings.statusline.command`) takes over with the first line a command prints, refreshed every couple of seconds on its own thread with `ZODE_MODEL`, `ZODE_MODE`, `ZODE_CTX_PCT`, `ZODE_QUEUE`, `ZODE_CWD` and `ZODE_SESSION` in its environment.
 - `/keybinds`, `/style`, `/output`, `/dots`, `/diff-color`, `/vim`: keys, output style, transcript density, prompt rail, diff palette and modal editing.
 - `ZODE_NO_ANIMATION=1` / `ZODE_REDUCED_MOTION=1` calm the mascot; `NO_COLOR` drops colour.
