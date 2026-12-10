@@ -118,7 +118,9 @@ pub const ScrollState = struct {
     /// line is not a scroll event or is malformed; a missing record is not an
     /// error — defaults are used and the reader starts at the bottom.
     pub fn parseFromLine(line: []const u8) ?ScrollState {
-        const parsed = std.json.parseFromSliceLeaky(std.json.Value, std.heap.page_allocator, line, .{}) catch return null;
+        var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena_state.deinit();
+        const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), line, .{}) catch return null;
         if (parsed != .object) return null;
         const obj = parsed.object;
         const event = obj.get("event") orelse return null;
@@ -1239,7 +1241,9 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !Session
 
 fn parseUsageSnapshot(gpa: std.mem.Allocator, line: []const u8) ?cache_stats.CacheStats {
     _ = gpa;
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, std.heap.page_allocator, line, .{}) catch return null;
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), line, .{}) catch return null;
     if (parsed != .object) return null;
     const event = parsed.object.get("event") orelse return null;
     const stats_value = parsed.object.get("stats") orelse return null;
@@ -1272,7 +1276,9 @@ fn getUsize(obj: std.json.ObjectMap, key: []const u8) ?usize {
 }
 
 fn parseCheckpointEvent(line: []const u8) ?usize {
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, std.heap.page_allocator, line, .{}) catch return null;
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), line, .{}) catch return null;
     if (parsed != .object) return null;
     const event = parsed.object.get("event") orelse return null;
     if (event != .string or !std.mem.eql(u8, event.string, "checkpoint")) return null;
@@ -1282,7 +1288,9 @@ fn parseCheckpointEvent(line: []const u8) ?usize {
 }
 
 fn parseCostSnapshot(line: []const u8) ?cost_mod.Tracker {
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, std.heap.page_allocator, line, .{}) catch return null;
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), line, .{}) catch return null;
     if (parsed != .object) return null;
     const event = parsed.object.get("event") orelse return null;
     if (event != .string or !std.mem.eql(u8, event.string, "cost")) return null;
@@ -1316,7 +1324,9 @@ fn parseCostSnapshot(line: []const u8) ?cost_mod.Tracker {
 fn parseLine(gpa: std.mem.Allocator, line: []const u8) !Message {
     // JSON tree parsing uses a FixedBufferAllocator with a stack buffer;
     // the returned data is copied into the gpa.
-    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, std.heap.page_allocator, line, .{});
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), line, .{});
     if (parsed != .object) return error.Bad;
     const obj = parsed.object;
     const role_str = obj.get("role") orelse return error.Bad;

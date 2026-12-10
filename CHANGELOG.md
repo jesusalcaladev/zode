@@ -97,7 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - transcript search bar fits a narrow row (tui) [`1c958a1e`](https://github.com/jesusalcaladev/zode/commit/1c958a1e)
 - the transcript view ends above the composer (tui) [`3ba4caa1`](https://github.com/jesusalcaladev/zode/commit/3ba4caa1)
 - the todo result is a summary, not an Applied enum (acp) [`2b63eacf`](https://github.com/jesusalcaladev/zode/commit/2b63eacf)
-- 80-column layout defects in the palette, board and dashboard (tui) [`f3206ff3`](https://github.com/jesusalcaladev/zode/commit/f3206ff3)
+- 80-column layout defects in the palette, board and dashboard (tui) [`78586927`](https://github.com/jesusalcaladev/zode/commit/78586927)
+- free the JSON tree of every parsed line (session) [`51824b2e`](https://github.com/jesusalcaladev/zode/commit/51824b2e)
 
 ### Chores
 
