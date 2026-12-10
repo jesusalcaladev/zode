@@ -458,6 +458,16 @@ fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     return textcase.contains(haystack, needle);
 }
 
+/// The note a `#…` prompt proposes as a durable memory, or null when the line
+/// is an ordinary prompt (a lone `#`, or `#` with nothing after it). The
+/// caller passes an already-trimmed line.
+pub fn memoryNote(trimmed: []const u8) ?[]const u8 {
+    if (trimmed.len < 2 or trimmed[0] != '#') return null;
+    const note = std.mem.trim(u8, trimmed[1..], " \t\r\n");
+    if (note.len == 0) return null;
+    return note;
+}
+
 /// `ZODE_TUI_HISTORY_MAX`: a byte size with an optional K/M/G suffix. Junk
 /// and 0 mean "no cap", so a typo can never throw the transcript away.
 pub fn parseHistoryCap(raw: []const u8) usize {
@@ -9508,6 +9518,18 @@ fn submitInput(self: *Model, ctx: *vxfw.EventContext) !void {
         self.ed.clear();
         clearPasteBlocks(self);
         resetAutocomplete(self);
+        ctx.redraw = true;
+        try self.armTick(ctx);
+        return;
+    }
+
+    // `#note` proposes a durable memory instead of sending a prompt. Checked
+    // after the ask answer (a `#` answer IS an answer) and before `!`.
+    if (memoryNote(trimmed)) |note| {
+        self.ed.clear();
+        clearPasteBlocks(self);
+        resetAutocomplete(self);
+        commands.rememberNote(self, note);
         ctx.redraw = true;
         try self.armTick(ctx);
         return;

@@ -1851,6 +1851,50 @@ pub fn cmdSecurityReview(m: *tui.Model, arg: ?[]const u8) void {
 }
 
 /// `/context`: gauge of context used against the limit and the budget.
+/// `#note` in the composer: propose a durable memory instead of sending a
+/// prompt (the shortcut the reference implementation made familiar). The
+/// proposal is reviewed with `/memory pending` and kept with `/memory approve`.
+///
+/// The id is a hash of the note, so proposing the same note twice updates one
+/// proposal instead of filling the pending list with copies.
+pub fn rememberNote(m: *tui.Model, note: []const u8) void {
+    const n = std.mem.trim(u8, note, " \t\r\n");
+    if (n.len == 0) {
+        m.pushFeedback("Memory: nothing to remember");
+        return;
+    }
+    if (!m.io_ready) {
+        m.pushFeedback("Memory: io not ready");
+        return;
+    }
+    var store = memory_store.Store.resolveForProject(
+        m.allocator,
+        m.io,
+        agent.project_info.cwd(),
+        agent.project_info.root(),
+        true,
+    ) catch {
+        m.pushFeedback("Memory: could not open the project store");
+        return;
+    };
+    defer store.deinit();
+
+    var id_buf: [24]u8 = undefined;
+    const id = std.mem.print(&id_buf, "note-{x:0>12}", .{std.hash.Wyhash.hash(0, n)}) catch return;
+    // The title is the first line, cut on a grapheme boundary.
+    const nl = std.mem.indexOfScalar(u8, n, '\n') orelse n.len;
+    var title_buf: [80]u8 = undefined;
+    var cut: usize = @min(nl, 72);
+    while (cut > 0 and (n[cut - 1] & 0xC0) == 0x80) cut -= 1;
+    @memcpy(title_buf[0..cut], n[0..cut]);
+
+    store.savePending(id, title_buf[0..cut], "composer", "typed with # in the prompt", n) catch {
+        m.pushFeedback("Memory: could not save the proposal");
+        return;
+    };
+    m.pushFeedbackFmt("Memory: proposed {s} \u{00b7} review with /memory pending, keep with /memory approve {s}", .{ id, id });
+}
+
 /// `/statusline`: the personal footer line. Placeholders are expanded by the
 /// TUI; `off` restores the built-in segments. The setting is per-session here;
 /// `settings.statusline` in config.json makes it stick.
@@ -3011,6 +3055,7 @@ pub const shortcuts = [_]struct { key: []const u8, desc: []const u8 }{
     .{ .key = "ctrl+v", .desc = "attach the clipboard image to your next message" },
     .{ .key = "alt+e", .desc = "expand a pasted pill at the caret (Ctrl+Z puts it back)" },
     .{ .key = "\\ + Enter", .desc = "continue on a new line (for terminals that cannot send Shift+Enter)" },
+    .{ .key = "#note", .desc = "propose a durable memory (review with /memory pending)" },
     .{ .key = "ctrl+s", .desc = "stash the draft (text + images); press again on an empty input to restore" },
     .{ .key = "ctrl+c", .desc = "clear the draft; press again on empty input to quit (Esc interrupts the turn)" },
     .{ .key = "ctrl+u / ctrl+d", .desc = "delete to start / end of line while typing; scroll half a page on empty input" },

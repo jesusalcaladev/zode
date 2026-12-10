@@ -58,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - highlight expanded tool results by language (tui) [`23d35d18`](https://github.com/jesusalcaladev/zode/commit/23d35d18)
 - a command-center dashboard (tui) [`4de74745`](https://github.com/jesusalcaladev/zode/commit/4de74745)
 - the dashboard's memory trend (tui) [`eec83be2`](https://github.com/jesusalcaladev/zode/commit/eec83be2)
-- retract the welcome hero and never split a table word (tui) [`55083327`](https://github.com/jesusalcaladev/zode/commit/55083327)
+- retract the welcome hero and never split a table word (tui) [`83d5ffc1`](https://github.com/jesusalcaladev/zode/commit/83d5ffc1)
+- # proposes a durable memory (composer) [`643fc03b`](https://github.com/jesusalcaladev/zode/commit/643fc03b)
 
 ### Bug Fixes
 

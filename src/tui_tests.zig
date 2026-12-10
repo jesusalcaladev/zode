@@ -10264,3 +10264,30 @@ test "welcome: the hero is dropped when the conversation starts, notices stay" {
     m.dropWelcomeHero();
     try std.testing.expectEqual(@as(usize, 1), m.paras.items.len);
 }
+
+test "memoryNote: only a # line with content is a memory proposal" {
+    try std.testing.expect(tui.memoryNote("#") == null);
+    try std.testing.expect(tui.memoryNote("#   ") == null);
+    try std.testing.expect(tui.memoryNote("hello # x") == null);
+    try std.testing.expectEqualStrings("the API base is in .env", tui.memoryNote("# the API base is in .env").?);
+}
+
+test "a # prompt proposes a memory instead of sending a turn" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+
+    try m.ed.insert("# the API base is in .env");
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.enter } });
+    // The line is consumed: no turn is queued and the composer is empty.
+    try std.testing.expect(m.ed.isEmpty());
+    try std.testing.expectEqual(@as(usize, 0), m.queuedCount());
+    // A test has no live Io, so the proposal says why it could not be saved
+    // (a toast, not a transcript paragraph).
+    var found = false;
+    for (m.notifications[0..m.notification_len]) |nf| {
+        if (std.mem.indexOf(u8, nf.slice(), "io not ready") != null) found = true;
+    }
+    try std.testing.expect(found);
+}
