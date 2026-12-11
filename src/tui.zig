@@ -18,6 +18,7 @@ const theme = @import("lib/theme.zig");
 const lang_icons = @import("lib/lang_icons.zig");
 const filechange = @import("lib/filechange.zig");
 const diffhunks = @import("lib/diffhunks.zig");
+const diffrows = @import("lib/diffrows.zig");
 const diffview = @import("lib/diff/view.zig");
 const ed = @import("lib/editor.zig");
 const hl = @import("lib/highlight.zig");
@@ -1507,6 +1508,23 @@ pub const Model = struct {
     /// Hunk indices folded in the diff viewer. Structured state, never parsed
     /// back out of the rendered text. `f` toggles the hunk under the cursor.
     folded_hunks: std.ArrayList(usize) = .empty,
+    /// Line cursor over the VISIBLE rows of the diff content (fold included).
+    diff_line_sel: usize = 0,
+    /// In-diff search query and whether its prompt owns the keys.
+    diff_search: [64]u8 = undefined,
+    diff_search_len: usize = 0,
+    diff_search_active: bool = false,
+    /// Long-lived arena for the analyzed rows: a multi-thousand-line diff is
+    /// parsed when the file changes, not on every frame.
+    diff_arena: std.heap.ArenaAllocator,
+    diff_view: diffrows.View = .{},
+    diff_view_para: ?usize = null,
+    diff_view_len: usize = 0,
+    /// Geometry of the last painted content area, for the mouse.
+    diff_view_top: u16 = 0,
+    diff_view_rows: usize = 0,
+    diff_view_scroll: usize = 0,
+    diff_view_total: usize = 0,
 
     // ── transcript search (33.13) ──
     search_bar_active: bool = false,
@@ -2135,6 +2153,7 @@ pub const Model = struct {
             // `snapshotFile` without it reads garbage.
             .checkpoints = .init(allocator),
             .mascot_animator = mascot.Animator.init(.idle),
+            .diff_arena = std.heap.ArenaAllocator.init(allocator),
         };
         m.tasks.gpa = allocator;
         m.team.gpa = allocator;
@@ -2150,6 +2169,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(self: *Model) void {
+        self.diff_arena.deinit();
         self.ac.cmd_keys.deinit(self.allocator);
         self.ac.arg_values.deinit(self.allocator);
         self.ac.arg_descs.deinit(self.allocator);
@@ -2719,6 +2739,70 @@ pub const Model = struct {
         return false;
     }
 
+    /// Visible-list position of the content cursor.
+    fn diffCursorVi(self: *const Model) usize {
+        var it = diffrows.visibleIter(self.diff_view, self.folded_hunks.items);
+        var vi: usize = 0;
+        while (it.next()) |vr| : (vi += 1) {
+            if (vr.src == self.diff_line_sel) return vi;
+        }
+        return 0;
+    }
+
+    /// Scrolls the content window so the cursor is inside it. Called when the
+    /// cursor MOVES, not on every draw: the wheel has to stay free.
+    fn diffEnsureCursorVisible(self: *Model) void {
+        const vi = self.diffCursorVi();
+        const rows = if (self.diff_view_rows > 0) self.diff_view_rows else 1;
+        if (vi < self.diff_viewer_scroll) self.diff_viewer_scroll = vi;
+        if (vi >= self.diff_viewer_scroll + rows) self.diff_viewer_scroll = vi - rows + 1;
+    }
+
+    /// Moves the content cursor over the VISIBLE sequence (a folded hunk has
+    /// no lines to land on).
+    fn diffMoveCursor(self: *Model, delta: isize) void {
+        if (self.diff_view.rows.len == 0) return;
+        const cur_vi: isize = @intCast(self.diffCursorVi());
+        var target = cur_vi + delta;
+        if (target < 0) target = 0;
+        var it = diffrows.visibleIter(self.diff_view, self.folded_hunks.items);
+        var vi: isize = 0;
+        var last: usize = self.diff_line_sel;
+        while (it.next()) |vr| : (vi += 1) {
+            last = vr.src;
+            if (vi == target) {
+                self.diff_line_sel = vr.src;
+                self.diffEnsureCursorVisible();
+                return;
+            }
+        }
+        self.diff_line_sel = last;
+        self.diffEnsureCursorVisible();
+    }
+
+    /// Jumps the cursor to the next (dir > 0) or previous matching row.
+    fn diffSearchMove(self: *Model, dir: i8) void {
+        const n = self.diff_view.rows.len;
+        if (self.diff_search_len == 0 or n == 0) return;
+        const q = self.diff_search[0..self.diff_search_len];
+        const from = if (dir > 0) (self.diff_line_sel + 1) % n else (self.diff_line_sel + n - 1) % n;
+        const hit = diffrows.find(self.diff_view.rows, q, from) orelse return;
+        self.diff_line_sel = hit;
+        self.diffEnsureCursorVisible();
+    }
+
+    /// `y` copies the cursor's line, `Y` the whole diff of the file.
+    fn diffCopy(self: *Model, whole: bool) void {
+        if (whole) {
+            const pi = self.diffViewerSelectedPara() orelse return;
+            self.setCopyPending(self.paras.items[pi].text);
+            return;
+        }
+        const n = self.diff_view.rows.len;
+        if (n == 0) return;
+        self.setCopyPending(self.diff_view.rows[@min(self.diff_line_sel, n - 1)].text);
+    }
+
     pub fn diffViewerHandleKey(self: *Model, key: vaxis.Key) bool {
         if (!self.diff_viewer_active) return false;
         if (key.matches(vaxis.Key.escape, .{}) or key.matches('q', .{})) {
@@ -2730,24 +2814,83 @@ pub const Model = struct {
             self.closeDiffViewer();
             return true;
         }
+        // The search prompt owns the keys while it is open.
+        if (self.diff_search_active) {
+            if (key.matches(vaxis.Key.escape, .{})) {
+                self.diff_search_active = false;
+                self.diff_search_len = 0;
+                return true;
+            }
+            if (key.matches(vaxis.Key.enter, .{})) {
+                self.diff_search_active = false;
+                self.diffSearchMove(1);
+                return true;
+            }
+            if (key.matches(vaxis.Key.backspace, .{})) {
+                self.diff_search_len -|= 1;
+                return true;
+            }
+            const cp = key.codepoint;
+            if (!key.mods.ctrl and !key.mods.alt and cp >= 32 and cp < 127 and self.diff_search_len < self.diff_search.len) {
+                self.diff_search[self.diff_search_len] = @intCast(cp);
+                self.diff_search_len += 1;
+                return true;
+            }
+            return true;
+        }
+        if (key.matches('/', .{})) {
+            self.diff_search_active = true;
+            self.diff_search_len = 0;
+            return true;
+        }
+        if (self.diff_search_len > 0 and key.matches('n', .{})) {
+            self.diffSearchMove(1);
+            return true;
+        }
+        if (self.diff_search_len > 0 and key.matches('N', .{})) {
+            self.diffSearchMove(-1);
+            return true;
+        }
+        if (key.matches('y', .{})) {
+            self.diffCopy(false);
+            return true;
+        }
+        if (key.matches('Y', .{})) {
+            self.diffCopy(true);
+            return true;
+        }
+        // The content cursor, before the file switch (which matches the bare
+        // arrow codepoints and would swallow the modified ones).
+        if (key.matches(vaxis.Key.up, .{ .alt = true })) {
+            self.diffMoveCursor(-1);
+            return true;
+        }
+        if (key.matches(vaxis.Key.down, .{ .alt = true })) {
+            self.diffMoveCursor(1);
+            return true;
+        }
         if (key.codepoint == 57352 or key.matches('k', .{})) { // up
             self.diff_viewer_sel = if (self.diff_viewer_sel == 0) n - 1 else self.diff_viewer_sel - 1;
             self.diff_viewer_scroll = 0;
+            self.diff_line_sel = 0;
             return true;
         }
         if (key.codepoint == 57353 or key.matches('j', .{})) { // down
             self.diff_viewer_sel = if (self.diff_viewer_sel + 1 < n) self.diff_viewer_sel + 1 else 0;
             self.diff_viewer_scroll = 0;
+            self.diff_line_sel = 0;
             return true;
         }
         if (key.matches(vaxis.Key.home, .{}) or (!key.mods.ctrl and key.codepoint == 'g')) {
             self.diff_viewer_sel = 0;
             self.diff_viewer_scroll = 0;
+            self.diff_line_sel = 0;
             return true;
         }
         if (key.matches(vaxis.Key.end, .{}) or (!key.mods.ctrl and key.codepoint == 'G')) {
             self.diff_viewer_sel = n - 1;
             self.diff_viewer_scroll = 0;
+            self.diff_line_sel = 0;
             return true;
         }
         if (key.matches(vaxis.Key.page_down, .{}) or key.codepoint == 6) { // ctrl+f
@@ -2826,7 +2969,22 @@ pub const Model = struct {
                         if (self.diff_viewer_sel == i) return false;
                         self.diff_viewer_sel = i;
                         self.diff_viewer_scroll = 0;
+                        self.diff_line_sel = 0;
                         return true;
+                    }
+                }
+                // A left click inside the content puts the line cursor on that
+                // row (the same visible sequence the painter walks).
+                if (m.type == .press and m.button == .left) {
+                    if (diffrows.visibleAt(self.diff_view_top, row, self.diff_view_scroll, self.diff_view_rows, self.diff_view_total)) |vi| {
+                        var it = diffrows.visibleIter(self.diff_view, self.folded_hunks.items);
+                        var k: usize = 0;
+                        while (it.next()) |vr| : (k += 1) {
+                            if (k == vi) {
+                                self.diff_line_sel = vr.src;
+                                return true;
+                            }
+                        }
                     }
                 }
                 if (m.type == .press) {
@@ -14334,7 +14492,7 @@ fn paintEditorColumn(
         var bg = row_bg;
         if (changed) bg = change_bg;
         if (selected) bg = select_bg;
-        if (is_cursor and !selected) bg = theme.code_border.bg;
+        if (is_cursor and !selected) bg = theme.line_bright.fg;
         // Hover is the lightest band of the three (selection > cursor line >
         // hover), so pointing at a line never hides which line is selected.
         const is_hover = !selected and !is_cursor and hover_line != null and hover_line.? == ln;
@@ -15783,7 +15941,7 @@ pub fn drawTranscriptView(p: *Painter, m: *Model, width: u16, height: u16) void 
     }
 }
 
-pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) void {
+pub fn drawDiffViewer(p: *Painter, m: *Model, width: u16, height: u16) void {
     const n = m.file_intel_len;
     if (n == 0) return;
 
@@ -15801,10 +15959,18 @@ pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) voi
     drawRoundedBox(p, x0, y0, box_w, box_h, .{}, theme.line_bright);
 
     const sel = @min(m.diff_viewer_sel, n - 1);
-    var title_buf: [96]u8 = undefined;
-    const title = std.mem.print(&title_buf, " Diff viewer  ({d}/{d} files) ", .{ sel + 1, n }) catch " Diff viewer ";
+    // The title names the FILE, not just its position: with a dozen touched
+    // files, "(3/12)" is a number you cannot act on.
+    var title_buf: [192]u8 = undefined;
+    const sel_path = m.file_intel[sel].pathOf();
+    const title = std.mem.print(&title_buf, " Diff  {s}  ({d}/{d}) ", .{ sel_path, sel + 1, n }) catch " Diff viewer ";
     _ = p.putText(x0 + 2, y0, title, theme.accent_bold);
-    const hint = " ↑↓/j k file · g/G ends · PgUp/PgDn · f fold · s side-by-side · Enter jump · Esc close ";
+    const hint: []const u8 = if (m.diff_search_active)
+        " /query_  Enter find · n/N move · Esc close search "
+    else if (m.diff_search_len > 0)
+        " n/N next/prev hit · / new search · y copy line · Y copy file · f fold · s split · Esc "
+    else
+        " ↑↓ file · click line · PgUp/PgDn · f fold · s split · y copy · Y all · / find · Enter jump · Esc ";
     _ = p.putClipped(x0 + 2, y0 + box_h - 1, hint, box_w -| 4, theme.hint);
 
     // File list area
@@ -15836,6 +16002,19 @@ pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) voi
         else
             (std.mem.print(&line_buf, "{s}{s} {s}  +{d} -{d}", .{ marker, op_word, path, e.added, e.removed }) catch path);
         _ = p.putClipped(x0 + 2, row, text, box_w -| 4, style);
+    }
+    // More files than rows: a thumb says the list goes on (the title has the
+    // count, this says where you are in it).
+    if (n > list_rows and list_rows > 0) {
+        const track: usize = list_rows;
+        const thumb_len: usize = @max(1, track * list_rows / n);
+        const max_sel: usize = n - list_rows;
+        const thumb_top: usize = @min(track - thumb_len, sel * (track - thumb_len) / @max(max_sel, 1));
+        var rr: usize = 0;
+        while (rr < track) : (rr += 1) {
+            const in_thumb = rr >= thumb_top and rr < thumb_top + thumb_len;
+            p.putStable(x0 + box_w - 2, y0 + 1 + @as(u16, @intCast(rr)), if (in_thumb) "█" else "│", 1, if (in_thumb) theme.brand else theme.rule);
+        }
     }
 
     const sep_y = y0 + 1 + list_rows;
@@ -15898,53 +16077,56 @@ pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) voi
         return;
     }
 
-    // Unified view: the ANALYZED rows, so every line gets its hunk gutter, its
-    // line number and its word-level changes from the same pure layer the
-    // transcript diff uses. Folding is a PRESENTATION choice applied to the
-    // analyzed copy: the paragraph itself is the wire truth and is never
-    // mutated here.
-    const analyzed = diffview.analyze(p.arena, para.text, .{ .word_diff = true }) catch &.{};
-    const VisRow = union(enum) {
-        line: diffview.Line,
-        folded: usize,
-    };
-    var vis: std.ArrayList(VisRow) = .empty;
-    {
-        var hunk: usize = 0;
-        var li: usize = 0;
-        while (li < analyzed.len) : (li += 1) {
-            const ln = analyzed[li];
-            vis.append(p.arena, .{ .line = ln }) catch {};
-            if (ln.kind != .hunk) continue;
-            var is_folded = false;
-            for (m.folded_hunks.items) |f| {
-                if (f == hunk) is_folded = true;
-            }
-            hunk += 1;
-            if (!is_folded) continue;
-            var j = li + 1;
-            while (j < analyzed.len and analyzed[j].kind != .hunk) : (j += 1) {}
-            if (j > li + 1) vis.append(p.arena, .{ .folded = j - li - 1 }) catch {};
-            li = j - 1;
-        }
+    // Unified view: the ANALYZED rows, cached in the model's own arena so a
+    // multi-thousand-line diff is parsed when the file changes and not on
+    // every frame. Folding is a presentation walk over that copy.
+    const pi = para_idx_opt.?;
+    if (m.diff_view_para != pi or m.diff_view_len != para.text.len or m.diff_view.rows.len == 0) {
+        _ = m.diff_arena.reset(.retain_capacity);
+        m.diff_view = diffrows.parse(m.diff_arena.allocator(), para.text) catch .{};
+        m.diff_view_para = pi;
+        m.diff_view_len = para.text.len;
     }
-    const total_rows = vis.items.len;
-    const max_scroll = if (total_rows > diff_rows) total_rows - diff_rows else 0;
-    const scroll = @min(m.diff_viewer_scroll, max_scroll);
+    const view = m.diff_view;
+    if (view.rows.len == 0) {
+        _ = p.putClipped(x0 + 2, diff_top, "(no diff content available for this file)", box_w -| 4, theme.hint);
+        return;
+    }
 
+    // Total painted rows (fold applied), then the window.
+    var total_rows: usize = 0;
+    {
+        var it = diffrows.visibleIter(view, m.folded_hunks.items);
+        while (it.next() != null) total_rows += 1;
+    }
+    const max_scroll = if (total_rows > diff_rows) total_rows - diff_rows else 0;
+    // The cursor is a RAW row index (so folding and copying stay simple).
+    const cursor = @min(m.diff_line_sel, view.rows.len - 1);
+    const scroll = @min(m.diff_viewer_scroll, max_scroll);
+    m.diff_view_top = diff_top;
+    m.diff_view_rows = diff_rows;
+    m.diff_view_scroll = scroll;
+    m.diff_view_total = total_rows;
+
+    const query = m.diff_search[0..m.diff_search_len];
     var drawn: usize = 0;
-    for (vis.items[scroll..]) |vrow| {
-        if (drawn >= diff_rows) break;
-        const y = diff_top + @as(u16, @intCast(drawn));
-        switch (vrow) {
-            .line => |ln| paintDiffRow(p, x0 + 2, y, box_w -| 5, ln),
-            .folded => |hidden| {
-                var mb: [64]u8 = undefined;
-                const msg = std.mem.print(&mb, "  … {d} line{s} folded · f unfolds", .{ hidden, if (hidden == 1) "" else "s" }) catch "  … folded";
-                _ = p.putClipped(x0 + 2, y, msg, box_w -| 5, theme.hint);
-            },
+    {
+        var it = diffrows.visibleIter(view, m.folded_hunks.items);
+        var vi: usize = 0;
+        while (it.next()) |vr| : (vi += 1) {
+            if (vi < scroll) continue;
+            if (drawn >= diff_rows) break;
+            const y = diff_top + @as(u16, @intCast(drawn));
+            switch (vr.item) {
+                .row => |r| paintDiffRow(p, x0 + 2, y, box_w -| 5, r, vr.src == cursor, query),
+                .folded => |fm| {
+                    var mb: [128]u8 = undefined;
+                    const msg = std.mem.print(&mb, "  … {d} line{s} folded · +{d} −{d} · f unfolds", .{ fm.lines, if (fm.lines == 1) "" else "s", fm.added, fm.removed }) catch "  … folded";
+                    _ = p.putClipped(x0 + 2, y, msg, box_w -| 5, theme.hint);
+                },
+            }
+            drawn += 1;
         }
-        drawn += 1;
     }
     // The list is cut: the bar says where you are (the footer says how many).
     if (max_scroll > 0) {
@@ -15962,58 +16144,125 @@ pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) voi
 
 /// One analyzed diff row: the hunk gutter, the prefix and the body, with the
 /// changed words on their own background.
-fn paintDiffRow(p: *Painter, x: u16, y: u16, max_w: u16, ln: diffview.Line) void {
+/// One analyzed diff row: the two gutter numbers, the prefix and the body,
+/// with the word-level changes and the search hits on their own background.
+fn paintDiffRow(p: *Painter, x: u16, y: u16, max_w: u16, r: diffrows.Row, is_cursor: bool, query: []const u8) void {
     if (max_w < 4) return;
     const right = x + max_w;
-    const fg: vaxis.Style = switch (ln.kind) {
+    const fg: vaxis.Style = switch (r.kind) {
         .add => theme.diff_add,
         .del => theme.diff_del,
         .hunk => theme.diff_hunk,
         .ctx => theme.diff_ctx,
-        .other => theme.diff_ctx,
+        .header, .note => theme.hint,
     };
-    // Row tint: "this line was added/removed" is a different statement from
-    // "this is what changed in it" (the word range below).
-    switch (ln.kind) {
+    // Row tint first: "this line was added/removed" is a different statement
+    // from "this is what changed in it" (the word range below). The cursor
+    // band goes on top of the tint.
+    switch (r.kind) {
         .add => p.fillRange(x, right, y, " ", theme.diff_add_line_bg),
         .del => p.fillRange(x, right, y, " ", theme.diff_del_line_bg),
         else => {},
     }
+    if (is_cursor) p.fillRange(x, right, y, " ", .{ .bg = theme.line_bright.fg });
 
+    var base = fg;
+    if (is_cursor) base.bg = theme.line_bright.fg;
     var col = x;
-    if (ln.number) |n| {
-        var nb: [24]u8 = undefined;
-        const num = std.mem.print(&nb, "{d}", .{n}) catch "";
-        var pad = ln.gutter_width -| num.len;
-        while (pad > 0 and col < right) : (pad -= 1) {
-            col = p.putClipped(col, y, " ", right -| col, theme.diff_gutter);
-        }
-        col = p.putClipped(col, y, num, right -| col, theme.diff_gutter);
-        col = p.putClipped(col, y, " ", right -| col, theme.diff_gutter);
+    if (r.old_no != null or r.new_no != null or r.kind == .ctx) {
+        const band: vaxis.Color = if (is_cursor) theme.line_bright.fg else .default;
+        col = paintGutter(p, col, y, right, r.old_no, r.old_w, band);
+        col = paintGutter(p, col, y, right, r.new_no, r.new_w, band);
     }
-    const text = ln.text;
+    const text = r.text;
     if (text.len == 0 or col >= right) return;
     // The +/-/space prefix is part of the text; the word ranges index the BODY.
     var body_at: usize = 0;
     if (text[0] == '+' or text[0] == '-' or text[0] == ' ') {
-        col = p.putClipped(col, y, text[0..1], right -| col, fg);
+        col = p.putClipped(col, y, text[0..1], right -| col, base);
         body_at = 1;
     }
-    const body = text[body_at..];
-    var off: usize = 0;
-    for (ln.ranges) |r| {
-        if (r.start >= body.len or col >= right) break;
-        const start = @max(r.start, off);
-        const end = @min(r.end, body.len);
-        if (start > off) col = p.putClipped(col, y, body[off..start], right -| col, fg);
-        if (end > start) {
-            var word_style = fg;
-            word_style.bg = if (ln.kind == .del) theme.diff_del_bg.bg else theme.diff_add_bg.bg;
-            col = p.putClipped(col, y, body[start..end], right -| col, word_style);
-        }
-        off = @max(off, end);
+    const word_bg: vaxis.Color = switch (r.kind) {
+        .del => theme.diff_del_bg.bg,
+        .add => theme.diff_add_bg.bg,
+        else => .default,
+    };
+    paintMarkedBody(p, col, y, right, text[body_at..], base, r.ranges, word_bg, query);
+}
+
+/// One gutter column: the number right-aligned to `width`, or blanks when the
+/// row has none on this side. `band` is the row background (default when none).
+fn paintGutter(p: *Painter, col: u16, y: u16, right: u16, number: ?usize, width: usize, band: vaxis.Color) u16 {
+    var c = col;
+    var style = theme.diff_gutter;
+    style.bg = band;
+    var pad = width;
+    if (number) |n| {
+        var nb: [24]u8 = undefined;
+        const num = std.mem.print(&nb, "{d}", .{n}) catch "";
+        pad = width -| num.len;
+        while (pad > 0 and c < right) : (pad -= 1) c = p.putClipped(c, y, " ", right -| c, style);
+        c = p.putClipped(c, y, num, right -| c, style);
+    } else {
+        while (pad > 0 and c < right) : (pad -= 1) c = p.putClipped(c, y, " ", right -| c, style);
     }
-    if (off < body.len and col < right) _ = p.putClipped(col, y, body[off..], right -| col, fg);
+    // One separator column after every gutter, so old and new never touch.
+    return p.putClipped(c, y, " ", right -| c, style);
+}
+
+const SearchHitRange = struct { start: usize, end: usize };
+
+fn styleAt(off: usize, base: vaxis.Style, hits: []const SearchHitRange, words: []const diffrows.Range, word_bg: vaxis.Color) vaxis.Style {
+    for (hits) |h| {
+        if (off >= h.start and off < h.end) {
+            var st = base;
+            st.bg = theme.search_match.bg;
+            return st;
+        }
+    }
+    for (words) |w| {
+        if (off >= w.start and off < w.end) {
+            var st = base;
+            if (word_bg != .default) st.bg = word_bg;
+            st.bold = true;
+            return st;
+        }
+    }
+    return base;
+}
+
+/// Paints `body` grapheme by grapheme, giving each one the style of the
+/// search hit or word range it falls in (search wins over the word diff).
+fn paintMarkedBody(p: *Painter, col: u16, y: u16, right: u16, body: []const u8, base: vaxis.Style, words: []const diffrows.Range, word_bg: vaxis.Color, query: []const u8) void {
+    if (body.len == 0) return;
+    var hits: [16]SearchHitRange = undefined;
+    var nh: usize = 0;
+    if (query.len > 0) {
+        var i: usize = 0;
+        while (i + query.len <= body.len and nh < hits.len) : (i += 1) {
+            if (std.ascii.eqlIgnoreCase(body[i .. i + query.len], query)) {
+                hits[nh] = .{ .start = i, .end = i + query.len };
+                nh += 1;
+                i += query.len - 1;
+            }
+        }
+    }
+    var c = col;
+    var it = vaxis.unicode.graphemeIterator(body);
+    var gstart: usize = 0;
+    var run_start: usize = 0;
+    var run_style: vaxis.Style = styleAt(0, base, hits[0..nh], words, word_bg);
+    while (it.next()) |g| {
+        const b = g.bytes(body);
+        const st = styleAt(gstart, base, hits[0..nh], words, word_bg);
+        if (!std.meta.eql(st, run_style)) {
+            c = p.putClipped(c, y, body[run_start..gstart], right -| c, run_style);
+            run_start = gstart;
+            run_style = st;
+        }
+        gstart += b.len;
+    }
+    if (run_start < body.len) _ = p.putClipped(c, y, body[run_start..], right -| c, run_style);
 }
 
 /// A piece of the footer's right-hand group, with its style.

@@ -8,6 +8,7 @@ pub const pipeline = @import("lib/pipeline.zig");
 pub const testguard = @import("lib/testguard.zig");
 pub const testplan = @import("lib/testplan.zig");
 pub const bench = @import("lib/bench.zig");
+pub const diffrows = @import("lib/diffrows.zig");
 pub const session = @import("session.zig");
 pub const tools = @import("tools/dispatch.zig");
 pub const markdown = @import("lib/markdown.zig");

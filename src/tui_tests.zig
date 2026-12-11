@@ -1920,6 +1920,49 @@ test "diff viewer: gutter, word diff, band and mouse wheel" {
     // The wheel scrolls the content.
     try std.testing.expect(m.diffViewerHandleMouse(100, 24, .{ .type = .press, .button = .wheel_down, .row = 15, .col = 5, .mods = .{} }));
     try std.testing.expectEqual(@as(usize, 3), m.diff_viewer_scroll);
+
+    // ── search: `/` opens the prompt and Enter moves the cursor to a hit ──
+    m.diff_viewer_scroll = 0;
+    m.diff_line_sel = 0;
+    try std.testing.expect(m.diffViewerHandleKey(.{ .codepoint = '/' }));
+    try std.testing.expect(m.diff_search_active);
+    for ("42") |ch| _ = m.diffViewerHandleKey(.{ .codepoint = ch });
+    try std.testing.expectEqual(@as(usize, 2), m.diff_search_len);
+    _ = m.diffViewerHandleKey(.{ .codepoint = vaxis.Key.enter });
+    try std.testing.expect(!m.diff_search_active);
+    // The cursor landed on the added line (the only one with "42").
+    try std.testing.expect(std.mem.indexOf(u8, m.diff_view.rows[m.diff_line_sel].text, "42") != null);
+
+    // ── copy: `y` copies the cursor line, `Y` the whole diff ──
+    try std.testing.expect(m.diffViewerHandleKey(.{ .codepoint = 'y' }));
+    try std.testing.expectEqualStrings(m.diff_view.rows[m.diff_line_sel].text, m.copy_pending.?);
+    try std.testing.expect(m.diffViewerHandleKey(.{ .codepoint = 'Y' }));
+    const whole = m.copy_pending.?;
+    try std.testing.expect(std.mem.indexOf(u8, whole, "@@") != null);
+    try std.testing.expect(std.mem.indexOf(u8, whole, "42") != null);
+
+    // ── a click on a content row puts the line cursor there ──
+    m.diff_line_sel = 0;
+    const content_row: i16 = @intCast(m.diff_view_top + 2);
+    try std.testing.expect(m.diffViewerHandleMouse(100, 24, .{ .type = .press, .button = .left, .row = content_row, .col = 10, .mods = .{} }));
+    try std.testing.expect(m.diff_line_sel > 0);
+
+    // ── the cursor row is one continuous band, gutter included ──
+    m.diff_line_sel = 0;
+    m.diff_viewer_scroll = 0;
+    _ = try drawTest(&m, arena, 100, 24);
+    try std.testing.expect(m.diffViewerHandleKey(.{ .codepoint = vaxis.Key.down, .mods = .{ .alt = true } }));
+    try std.testing.expectEqual(@as(usize, 1), m.diff_line_sel);
+    const s2 = try drawTest(&m, arena, 100, 24);
+    var c2: u16 = x0 + 2;
+    while (c2 < x0 + 96 - 3) : (c2 += 1) {
+        const bg = s2.readCell(c2, m.diff_view_top + 1).style.bg;
+        // The band covers the row; the word-diff ranges are the only cells
+        // allowed a stronger background of their own.
+        try std.testing.expect(std.meta.eql(bg, theme.line_bright.fg) or
+            std.meta.eql(bg, theme.diff_add_bg.bg) or
+            std.meta.eql(bg, theme.diff_del_bg.bg));
+    }
 }
 
 test "nested tree: a structured subagent tree renders task and tool rows" {

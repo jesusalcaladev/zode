@@ -111,6 +111,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "running", .fill = sceneRunning },
         .{ .name = "bash", .fill = sceneBash },
         .{ .name = "diff", .fill = sceneDiff },
+        .{ .name = "diffviewer", .fill = sceneDiffViewer },
         .{ .name = "review", .fill = sceneReview },
         .{ .name = "find", .fill = sceneFind },
         .{ .name = "board", .fill = sceneBoard },
@@ -368,6 +369,17 @@ fn sceneBash(m: *tui.Model) void {
             "run test 854 pass, 1 skip, 4 fail (859 total)\n",
         null,
     );
+}
+
+fn sceneDiffViewer(m: *tui.Model) void {
+    _ = m.pushDiffLang(
+        "const a = 1;\nconst b = 2;\nconst c = 3;\n",
+        "const a = 1;\nconst b = 22;\nconst c = 3;\n",
+        "zig",
+        "src/a.zig",
+    );
+    m.recordFileIntel("src/a.zig", 0, 1, 1, false, .modified);
+    _ = m.openDiffViewer();
 }
 
 fn sceneDiff(m: *tui.Model) void {
