@@ -712,6 +712,20 @@ pub const Editor = struct {
         self.recountLines();
     }
 
+    /// Ctrl+Delete / Alt+D: deletes up to the start of the next word (the
+    /// trailing separators included, like every other editor).
+    pub fn deleteWordAfter(self: *Editor) void {
+        if (self.selectionRange()) |r| {
+            self.deleteRange(r.start, r.end) catch {};
+            return;
+        }
+        const end = self.wordRightTarget();
+        if (end == self.cursor) return;
+        self.recordUndo(false, self.cursor);
+        self.buf.replaceRange(self.gpa, self.cursor, end - self.cursor, &.{}) catch return;
+        self.recountLines();
+    }
+
     // ── history ──────────────────────────────────────────────
 
     /// Saves the current prompt and clears the buffer (called on send).
@@ -1076,6 +1090,11 @@ pub const Measurer = struct {
     step: StepFn,
 
     pub fn s(self: Measurer, text: []const u8, i: usize) Step {
+        // Fast path: printable ASCII is one byte and one column in every
+        // terminal. The wrap walks the whole draft on every frame, so the
+        // common case (an English prompt) must not pay for grapheme
+        // segmentation and a width lookup per character.
+        if (i < text.len and text[i] >= 0x20 and text[i] < 0x7f) return .{ .cols = 1, .end = i + 1 };
         const st = self.step(self.ctx, text, i);
         return .{ .cols = @max(1, st.cols), .end = if (st.end > i) st.end else i + 1 };
     }
@@ -1387,6 +1406,28 @@ test "word movement" {
     try std.testing.expectEqual(@as(usize, 11), e.cursor);
 }
 
+test "deleteWordAfter: deletes the rest of the word and its separators" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+
+    try e.load("alpha beta gamma");
+    e.setCursor(0);
+    e.deleteWordAfter();
+    try std.testing.expectEqualStrings("beta gamma", e.text());
+    try std.testing.expectEqual(@as(usize, 0), e.cursor);
+
+    // From the start of a word: the word goes, the space before it stays.
+    e.setCursor(5); // "gamma"
+    e.deleteWordAfter();
+    try std.testing.expectEqualStrings("beta ", e.text());
+
+    // At the end it is a no-op (and records no undo step).
+    e.moveToEnd();
+    const depth = e.undoDepth();
+    e.deleteWordAfter();
+    try std.testing.expectEqual(depth, e.undoDepth());
+}
+
 test "whole-line operations: delete, duplicate and move" {
     var e = Editor.init(std.testing.allocator);
     defer e.deinit();
@@ -1531,6 +1572,21 @@ test "history does not duplicate a consecutive prompt" {
     e.commit();
 
     try std.testing.expectEqual(@as(usize, 1), e.history.items.len);
+}
+
+test "Measurer: printable ASCII never calls the step function" {
+    // The fast path is what keeps a long ASCII draft cheap to wrap every
+    // frame. If it is removed, this measurer panics instead of silently
+    // measuring: the test fails where the optimization used to be.
+    const boom = struct {
+        fn f(_: *const anyopaque, _: []const u8, _: usize) Step {
+            @panic("the step function was called for printable ASCII");
+        }
+    }.f;
+    const m = Measurer{ .step = boom };
+    const st = m.s("hello", 2);
+    try std.testing.expectEqual(@as(u16, 1), st.cols);
+    try std.testing.expectEqual(@as(usize, 3), st.end);
 }
 
 test "displayLines counts the wrap" {

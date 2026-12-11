@@ -225,21 +225,22 @@ def main() -> int:
     out, t = drive([b"hola mundo", b"\r"], expect="choose a model")
     ok = True
     print(f"smoke: {len(out)} bytes through the pty")
-    # The ASCII is gone. What replaced it is type: a wordmark, a tagline, and
-    # the four commands worth knowing in the first thirty seconds. A pty check
-    # for "␣ ######" would now fail on a REDESIGN, which is what a check pinned
-    # to pixels does — it stops watching the thing it watched.
-    # The wordmark is the ASCII ART again (it was the word "zode" in a colour
-    # for a while, and the art was in the tree but nobody drew it). The check
-    # looks for the DRAWING and not for pixels of it: the art's own test
-    # pins the rows, and this one pins that it is ON THE SCREEN.
-    ok &= check("hero: the wordmark is on screen", "######  ####" in boot, boot)
+    # The hero is a wordmark, a tagline, and the four commands worth knowing
+    # in the first thirty seconds. A pty check pinned to pixels fails on a
+    # REDESIGN, which is what a check pinned to pixels does — it stops
+    # watching the thing it watched.
+    # The wordmark is line art now (a single-width line font, not a `#`
+    # raster). The check looks for the DRAWING and not for pixels of it: the
+    # art's own test pins the rows, and this one pins that it is ON THE SCREEN.
+    ok &= check("hero: the wordmark is on screen", "────── ╭────╮" in boot, boot)
     ok &= check("hero: the tagline is on screen", "a code agent in your terminal" in boot, boot)
     ok &= check("hero: the command grid is on screen", "choose a model" in boot, boot)
     # No box around the input: a hairline above it and an accent bar on the
-    # left. Four keys that no longer appear are asserted ABSENT, because the
-    # frame is the claim and "no ╭" is the part that can regress silently.
-    ok &= check("input: no box borders", "╭" not in boot and "╰" not in boot, boot)
+    # left. The wordmark is line art and legitimately uses corners, so the
+    # check is scoped to what comes AFTER the tagline (history + composer):
+    # a bordered input would put its corners down there.
+    after_hero = boot[boot.find("a code agent in your terminal"):] if "a code agent in your terminal" in boot else boot
+    ok &= check("input: no box borders", "╭" not in after_hero and "╰" not in after_hero, boot)
     ok &= check("input: the accent bar is there", "▌" in boot, boot)
     # The composer's footer: the mascot, its legend and the model.
     #

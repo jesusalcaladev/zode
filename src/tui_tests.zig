@@ -53,6 +53,7 @@ const ask_other_label = tui.ask_other_label;
 const Autocomplete = tui.Autocomplete;
 const banner_art_height = tui.banner_art_height;
 const banner_art_width = tui.banner_art_width;
+const bannerColumns = tui.bannerColumns;
 const face_width = tui.face_width;
 const isExactMatch = tui.isExactMatch;
 const matchCount = tui.matchCount;
@@ -493,6 +494,26 @@ test "input: a wrapped line fills several rows and the cursor stays on screen" {
     // The LAST input row is `h - 2` itself: the status moved to `h - 1` and the
     // box's bottom border is gone, so the prompt now owns that row.
     try std.testing.expect(cur.row <= h - 2);
+}
+
+test "input: the caret is on the row of its byte offset (one walk)" {
+    // The paint walk now resolves the caret too. This pins it against the
+    // editor's own mapping, which is the reference the old second pass used.
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("0123456789\nabcdefghij\nklm");
+    m.ed.setCursor(13); // 'c' of the second line
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const cur = s.cursor orelse return error.TestUnexpectedResult;
+
+    const cc = m.ed.cursorRowCol(80 - 4, testEditorMeasurer());
+    try std.testing.expectEqual(@as(usize, 1), cc.row);
+    try std.testing.expectEqual(@as(u16, 2), cc.col);
+    try std.testing.expectEqual(m.input_top_row + @as(u16, @intCast(cc.row)), cur.row);
+    try std.testing.expectEqual(@as(u16, 3 + 2), cur.col);
 }
 
 test "input: over the byte cap, the edit is rejected and the limit is named" {
@@ -1202,6 +1223,46 @@ test "autocomplete: filters by prefix and accepts with tab" {
     m.ac.sel = 1;
     try std.testing.expect(acceptAutocomplete(&m));
     try std.testing.expectEqualStrings("/mode ", m.ed.text());
+}
+
+test "autocomplete: a click on a popup row accepts that row" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.ed.insert("/mod") catch {};
+    syncAutocomplete(&m);
+    try std.testing.expect(m.ac.active);
+    try std.testing.expect(matchCount(&m) >= 2);
+    m.ac.sel = 0;
+    _ = try drawTest(&m, arena_state.allocator(), 80, 24);
+
+    // The second painted row is the second match (/mode after /model).
+    const second: u16 = m.ac_top + 1;
+    try std.testing.expect(m.acHandleMouse(.{
+        .type = .press, .button = .left, .row = @intCast(second), .col = 5, .mods = .{},
+    }));
+    try std.testing.expectEqualStrings("/mode ", m.ed.text());
+}
+
+test "autocomplete: the selected row is one full-width highlight" {
+    // A selected row is a BUTTON: the band covers the whole row and every run
+    // on it (marker, label, description) keeps the same background, so no
+    // segment punches a hole in the highlight.
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.ed.insert("/mod") catch {};
+    syncAutocomplete(&m);
+    m.ac.sel = 0;
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const want = theme.brand_faint.fg;
+    var col: u16 = 0;
+    while (col < 80) : (col += 1) {
+        try std.testing.expectEqual(want, s.readCell(col, m.ac_top).style.bg);
+    }
 }
 
 test "autocomplete: a subsequence of a name matches, like in the palettes" {
@@ -2088,6 +2149,223 @@ test "file editor: Enter inserts a real newline and marks only the changed line"
     try std.testing.expectEqual(@as(usize, 0), m.file_ed_added);
 }
 
+test "picker: the pointer row maps to the painted item and a click is Enter" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    const items = try m.allocator.alloc(tui.PickerItem, 3);
+    items[0] = .{ .label = try m.allocator.dupe(u8, "alpha") };
+    items[1] = .{ .label = try m.allocator.dupe(u8, "beta") };
+    items[2] = .{ .label = try m.allocator.dupe(u8, "gamma") };
+    const noop = struct {
+        fn f(_: *Model, _: u32, _: usize) void {}
+    }.f;
+    m.openPickerIdx(0x1234, "Test", items, noop, null);
+    try std.testing.expect(m.pickerActive());
+
+    // Geometry of drawPicker at 80x24: bottom = 20, box_h = 13, y0 = 7,
+    // content rows start at 10 and end at 18.
+    try std.testing.expectEqual(@as(?usize, null), m.pickerHitTest(80, 24, 9));
+    try std.testing.expectEqual(@as(?usize, 0), m.pickerHitTest(80, 24, 10));
+    try std.testing.expectEqual(@as(?usize, 2), m.pickerHitTest(80, 24, 12));
+    try std.testing.expectEqual(@as(?usize, null), m.pickerHitTest(80, 24, 13)); // only 3 items
+
+    // Hover selects the second row...
+    try std.testing.expect(m.pickerHandleMouse(80, 24, .{ .type = .motion, .row = 11, .col = 5, .button = .none, .mods = .{} }));
+    try std.testing.expectEqual(@as(usize, 1), m.picker_sel);
+    // ...and a click activates it: the picker closes, exactly like Enter.
+    try std.testing.expect(m.pickerHandleMouse(80, 24, .{ .type = .press, .button = .left, .row = 11, .col = 5, .mods = .{} }));
+    try std.testing.expect(!m.pickerActive());
+}
+
+
+test "picker: the selection scrolls with the rows that are actually painted" {
+    // The draw paints box_h - 4 rows (9 in a 24-row terminal), but the
+    // selection and scroll math were hard-coded to 10: the highlighted row
+    // could be off screen on the 10th item.
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.frame_h = 24;
+    const items = try m.allocator.alloc(tui.PickerItem, 30);
+    for (items, 0..) |*it, i| {
+        it.* = .{ .label = try std.fmt.allocPrint(m.allocator, "item {d}", .{i}) };
+    }
+    const noop = struct {
+        fn f(_: *Model, _: u32, _: usize) void {}
+    }.f;
+    m.openPickerIdx(0x1234, "Test", items, noop, null);
+
+    // Nine rows are visible, so the ninth `down` (sel = 9) has to scroll by
+    // one to keep the selection on screen.
+    for (0..9) |_| _ = m.pickerHandleKey(.{ .codepoint = 57353 });
+    try std.testing.expectEqual(@as(usize, 9), m.picker_sel);
+    try std.testing.expectEqual(@as(usize, 1), m.picker_scroll);
+}
+
+test "picker: a cut list shows a scrollbar thumb" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    const items = try m.allocator.alloc(tui.PickerItem, 30);
+    for (items, 0..) |*it, i| {
+        it.* = .{ .label = try std.fmt.allocPrint(m.allocator, "item {d}", .{i}) };
+    }
+    const noop = struct {
+        fn f(_: *Model, _: u32, _: usize) void {}
+    }.f;
+    m.openPickerIdx(0x1234, "Test", items, noop, null);
+
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    var buf: [512]u8 = undefined;
+    var saw_thumb = false;
+    var r: u16 = 0;
+    while (r < s.size.height) : (r += 1) {
+        if (std.mem.indexOf(u8, rowText(s, r, &buf), "█") != null) saw_thumb = true;
+    }
+    try std.testing.expect(saw_thumb);
+}
+
+test "picker: the selected row is one full-width band" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    const items = try m.allocator.alloc(tui.PickerItem, 3);
+    items[0] = .{ .label = try m.allocator.dupe(u8, "alpha"), .desc = try m.allocator.dupe(u8, "first") };
+    items[1] = .{ .label = try m.allocator.dupe(u8, "beta") };
+    items[2] = .{ .label = try m.allocator.dupe(u8, "gamma") };
+    const noop = struct {
+        fn f(_: *Model, _: u32, _: usize) void {}
+    }.f;
+    m.openPickerIdx(0x1234, "Test", items, noop, null);
+
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    // Geometry of drawPicker at 80x24: bottom = 20, box 13 rows from y0 = 7,
+    // so the first item row is 10. The selected row is the first one.
+    const row: u16 = 10;
+    var col: u16 = 0;
+    while (col < 80) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, row).style.bg);
+    }
+}
+
+test "file editor: Ctrl+C copies the selection and does not close the editor" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const path = "/tmp/zode-file-editor-copy.txt";
+    const io = std.testing.io;
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "one\ntwo\nthree" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+
+    // Visual line selection over "two".
+    m.file_ed_visual = true;
+    m.file_ed_anchor = 4;
+    m.file_ed.cursor = 7;
+    const handled = m.fileEditorHandleKey(.{ .codepoint = 'c', .mods = .{ .ctrl = true } });
+    try std.testing.expect(handled);
+    // The editor stays OPEN: in an editor Ctrl+C is copy, not "close".
+    try std.testing.expect(m.file_ed_active);
+    const copied = m.copy_pending orelse return error.ExpectedCopy;
+    try std.testing.expect(std.mem.startsWith(u8, copied, "two"));
+
+    // Ctrl+X cuts the same range.
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'x', .mods = .{ .ctrl = true } });
+    try std.testing.expect(std.mem.indexOf(u8, m.file_ed.text(), "two") == null);
+}
+
+
+test "file editor: a click puts the caret on that line and a drag selects lines" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const path = "/tmp/zode-file-editor-mouse.txt";
+    const io = std.testing.io;
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "one\ntwo\nthree\nfour" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    _ = try drawTest(&m, a, 100, 24);
+    try std.testing.expect(m.file_ed_geom.active);
+
+    const g = m.file_ed_geom;
+    // Third painted row = third line.
+    const third_row: i16 = @intCast(g.top_row + 2);
+    try std.testing.expect(m.fileEditorHandleMouse(.{ .type = .press, .button = .left, .row = third_row, .col = 5, .mods = .{} }));
+    try std.testing.expectEqual(@as(usize, 2), m.file_ed.cursorLine()); // 0-based
+    try std.testing.expect(!m.file_ed_visual);
+
+    // Drag back to the first row: lines 1..3 selected.
+    const first_row: i16 = @intCast(g.top_row);
+    try std.testing.expect(m.fileEditorHandleMouse(.{ .type = .drag, .button = .left, .row = first_row, .col = 5, .mods = .{} }));
+    try std.testing.expect(m.file_ed_visual);
+    try std.testing.expectEqual(@as(usize, 1), m.file_ed_sel.?.first);
+    try std.testing.expectEqual(@as(usize, 3), m.file_ed_sel.?.last);
+}
+
+test "file editor: the line under the pointer gets a hover band" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const path = "/tmp/zode-file-editor-hover.txt";
+    const io = std.testing.io;
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "one\ntwo\nthree" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    _ = try drawTest(&m, a, 100, 24);
+    const g = m.file_ed_geom;
+
+    // Hover the second text row.
+    const row: i16 = @intCast(g.top_row + 1);
+    try std.testing.expect(m.fileEditorHandleMouse(.{ .type = .motion, .row = row, .col = 10, .button = .none, .mods = .{} }));
+    try std.testing.expectEqual(@as(?usize, 2), m.file_ed_hover_line);
+
+    const s = try drawTest(&m, a, 100, 24);
+    // The hovered row is a subtle band over every cell (the cursor is on
+    // line 1, so line 2 is free).
+    var col: u16 = 0;
+    while (col < 100) : (col += 1) {
+        try std.testing.expectEqual(theme.line.fg, s.readCell(col, @intCast(row)).style.bg);
+    }
+
+    // Leaving the text pane clears it.
+    try std.testing.expect(m.fileEditorHandleMouse(.{ .type = .motion, .row = 0, .col = 10, .button = .none, .mods = .{} }));
+    try std.testing.expectEqual(@as(?usize, null), m.file_ed_hover_line);
+}
+
+test "file editor: split mode uses the full width and height" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const path = "/tmp/zode-file-editor-split.txt";
+    const io = std.testing.io;
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "alpha\nbeta\ngamma" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    m.file_ed_pane = .split;
+    const s = try drawTest(&m, a, 100, 24);
+    try std.testing.expect(findRow(s, "CURRENT") != null);
+    // Body rows: title, hint, labels, then body, and the status bar last.
+    try std.testing.expectEqual(@as(u16, 3), m.file_ed_geom.top_row);
+    try std.testing.expectEqual(@as(usize, 20), m.file_ed_geom.rows);
+}
+
 test "file editor: Ctrl+G 2-3 selects a range and Ctrl+Enter stages it in the prompt" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -2523,6 +2801,13 @@ test "file board: touched files become cards with real stats and open in the edi
     try std.testing.expect(found_path);
     try std.testing.expect(found_stats);
     try std.testing.expect(found_totals);
+    // The selected card is one band on both of its rows: the text runs keep
+    // the background instead of punching holes in it.
+    var col: u16 = 1;
+    while (col < 110 - 1) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, 2).style.bg);
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, 3).style.bg);
+    }
 
     _ = m.fileBoardHandleKey(.{ .codepoint = vaxis.Key.enter });
     try std.testing.expect(!m.file_board_active);
@@ -3847,6 +4132,12 @@ test "/listening view shows a full-surface listening panel" {
     const s = try drawTest(&m, arena_state.allocator(), 100, 30);
     try std.testing.expect(findRow(s, "LISTENING") != null);
     try std.testing.expect(findRow(s, "task 7 · the test suite") != null);
+    // The watched row is one band: every cell carries the background, the
+    // text runs included.
+    var col: u16 = 1;
+    while (col < 100 - 1) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, 2).style.bg);
+    }
     _ = m.listeningHandleKey(.{ .codepoint = vaxis.Key.escape });
     try std.testing.expect(!m.listening_active);
 }
@@ -3918,6 +4209,36 @@ test "toast: a clipped UTF-8 notification never paints a broken grapheme" {
     }
     try std.testing.expect(found);
 }
+
+test "toast: a long notification wraps instead of being cut mid-sentence" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    // 88 columns of message: with the old single-line toast it was clipped at
+    // 60 and the user read "…/model picks one from" with no verb.
+    m.pushNotification("That model was from another provider; /model picks one from this provider's catalog");
+    const s = try drawTest(&m, arena_state.allocator(), 100, 20);
+    var buf: [512]u8 = undefined;
+    var all: [4096]u8 = undefined;
+    var n: usize = 0;
+    var r: u16 = 0;
+    while (r < s.size.height) : (r += 1) {
+        const row = rowText(s, r, &buf);
+        const copy = @min(row.len, all.len - n);
+        @memcpy(all[n .. n + copy], row[0..copy]);
+        n += copy;
+        if (n < all.len) {
+            all[n] = ' ';
+            n += 1;
+        }
+    }
+    const text = all[0..n];
+    try std.testing.expect(std.mem.indexOf(u8, text, "That model was from another provider;") != null);
+    // The tail of the message made it to the screen: it wrapped.
+    try std.testing.expect(std.mem.indexOf(u8, text, "provider's catalog") != null);
+}
+
 
 test "search: a /regex query marks every branch with byte offsets" {
     const text = "x foo_12 y bar_7 z";
@@ -4368,6 +4689,32 @@ test "the hairline separates the hero from the first prompt" {
     try std.testing.expect(rule_cols <= 72);
 }
 
+/// Is `row` one of the wordmark's art rows?
+///
+/// The art is line drawing (`─ │ ╭ ╮ ╰ ╯ ╱`), not `#`, so the old marker is
+/// gone. A row qualifies only when EVERY non-space codepoint is one of the
+/// drawing characters: a byte search would be wrong (`⏎` and `─` share the
+/// `E2` lead byte, so a whole row of dashes would "contain" a corner).
+fn isWordmarkRow(row: []const u8) bool {
+    var has_shape = false;
+    var i: usize = 0;
+    while (i < row.len) {
+        const len = std.unicode.utf8ByteSequenceLength(row[i]) catch return false;
+        if (i + len > row.len) return false;
+        const cp = std.unicode.utf8Decode(row[i .. i + len]) catch return false;
+        i += len;
+        if (cp == ' ') continue;
+        switch (cp) {
+            // Strokes that every box in the UI shares: valid, but not enough
+            // to call this row the wordmark (the hero rule is all `─`).
+            '─', '│' => {},
+            '╭', '╮', '╰', '╯', '┌', '└', '╱' => has_shape = true,
+            else => return false,
+        }
+    }
+    return has_shape;
+}
+
 test "the hero is ONLY the wordmark and its grid, with nothing hung below it" {
     // Complaining about "junk in the view" is being right, and this test is what
     // pins it down: if someone hangs a line under the hero again, it fails.
@@ -4398,9 +4745,8 @@ test "the hero is ONLY the wordmark and its grid, with nothing hung below it" {
     while (row < m.hist_rows and row < s.size.height) : (row += 1) {
         var rb: [512]u8 = undefined;
         const r = std.mem.trim(u8, rowText(s, row, &rb), " ");
-        // A row of the ART: it is drawing and nothing else. The art is the
-        // only place a `#` appears.
-        if (std.mem.indexOf(u8, r, "#") != null and
+        // A row of the ART: it is drawing and nothing else.
+        if (isWordmarkRow(r) and
             std.mem.indexOf(u8, r, "zode") == null and
             std.mem.indexOf(u8, r, "code agent") == null) found += 1;
         if (std.mem.indexOf(u8, r, "a code agent in your terminal") != null) found += 1;
@@ -4462,7 +4808,7 @@ test "the hero has no blank rows between its lines and nothing hung below them" 
     var art_row: u16 = 0;
     while (art_row < 5) : (art_row += 1) {
         const got = std.mem.trim(u8, rowText(s, row, &rb), " ");
-        if (std.mem.indexOf(u8, got, "#") == null) {
+        if (!isWordmarkRow(got)) {
             std.debug.print("hero art row {d}: expected drawing, got '{s}'\n", .{ row, got });
             return error.HeroBroken;
         }
@@ -6231,6 +6577,87 @@ test "ask: the question is on screen AND in the strip with its clock" {
     try std.testing.expect(findRow(s, "Waiting for your answer") != null);
 }
 
+test "ask: a click on an option row answers it" {
+    // The rows are buttons: the pointer answers the row it is on, and it can
+    // only answer a row the last draw actually painted.
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try openAskForTest(&m, "pick one", "", &.{ "alpha", "beta" });
+    _ = try drawTest(&m, arena, 100, 30);
+    try std.testing.expect(m.ask_hit.valid[1]);
+
+    const row: u16 = m.ask_hit.rows[1];
+    // Hover highlights the row under the pointer.
+    try std.testing.expect(m.askHandleMouse(.{
+        .type = .motion, .row = @intCast(row), .col = @intCast(m.ask_hit.left + 1), .button = .none, .mods = .{},
+    }));
+    try std.testing.expectEqual(@as(usize, 1), m.askSelection());
+
+    // A click answers it, exactly like Enter.
+    try std.testing.expect(m.askHandleMouse(.{
+        .type = .press, .row = @intCast(row), .col = @intCast(m.ask_hit.left + 1), .button = .left, .mods = .{},
+    }));
+    try std.testing.expect(!m.askActive());
+    try std.testing.expectEqualStrings("beta", m.ask_answer.?);
+}
+
+
+test "mouse shape: a hand over clickable rows, an I-beam over the composer" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.frame_w = 80;
+    m.frame_h = 24;
+
+    // Palette row: a hand. Outside the box: the default arrow.
+    m.pal.active = true;
+    m.pal.mode = .commands;
+    const pal_items = [_]palette.Item{.{ .kind = .command, .label = "/help" }};
+    m.pal.setItems(&pal_items, &.{});
+    const box = palette.boxFor(&m.pal, 80, 24);
+    try std.testing.expectEqual(vaxis.Mouse.Shape.pointer, m.mouseShape(.{
+        .type = .motion, .button = .none, .row = @intCast(box.y + 3), .col = @intCast(box.x + 2), .mods = .{},
+    }));
+    try std.testing.expectEqual(vaxis.Mouse.Shape.default, m.mouseShape(.{
+        .type = .motion, .button = .none, .row = 0, .col = 0, .mods = .{},
+    }));
+    m.pal.active = false;
+
+    // Composer text: the I-beam. The row map comes from a real draw.
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    var buf: [512]u8 = undefined;
+    var row: u16 = 0;
+    while (row < s.size.height) : (row += 1) {
+        if (std.mem.indexOf(u8, rowText(s, row, &buf), "▌") != null) break;
+    }
+    try std.testing.expect(row < s.size.height);
+    try std.testing.expectEqual(vaxis.Mouse.Shape.text, m.mouseShape(.{
+        .type = .motion, .button = .none, .row = @intCast(row), .col = 6, .mods = .{},
+    }));
+}
+
+test "ask: the selected option is painted as a band" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try openAskForTest(&m, "pick one", "", &.{ "alpha", "beta" });
+    const s = try drawTest(&m, arena, 100, 30);
+    try std.testing.expect(m.ask_hit.valid[0]);
+    const row = m.ask_hit.rows[0];
+    var col: u16 = m.ask_hit.left;
+    while (col < m.ask_hit.right) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, row).style.bg);
+    }
+}
+
 test "ask: the strip warns of the wait WITH SECONDS, not just that it waits" {
     // The number is what answers "is it hung?". Without it, "waiting for your
     // answer" is indistinguishable from a freeze two seconds in.
@@ -7945,24 +8372,21 @@ test "the ? key opens the shortcut list" {
 test "the wordmark: every row is the same width, and the O is not the D" {
     // Box-drawing art is a MAP of cells: if the rows do not land on the same
     // columns there is nothing to read, and comparing the WHOLE row is the
-    // only thing that tells you. A byte count is not a column count, and a
-    // row that is one column short shifts everything to its right.
+    // only thing that tells you. A byte count is not a column count (every
+    // line glyph here is three bytes and one column), and a row that is one
+    // column short shifts everything to its right.
     //
     // The five rows are checked at COMPTIME, because `bannerRow` takes a
     // comptime row: the art is composed at comptime on purpose (the padding
     // on the right gets stripped by an editor, and a stripped row is a
     // shifted row).
-    //
-    // The art is PURE ASCII (`#` and a space), so a byte IS a column here.
-    // The general measurement — the terminal's own rules — is for the fonts;
-    // this is for a drawing we control.
     const widths = comptime blk: {
         var out: [5]usize = undefined;
-        out[0] = std.mem.trimEnd(u8, bannerRow(0), " ").len;
-        out[1] = std.mem.trimEnd(u8, bannerRow(1), " ").len;
-        out[2] = std.mem.trimEnd(u8, bannerRow(2), " ").len;
-        out[3] = std.mem.trimEnd(u8, bannerRow(3), " ").len;
-        out[4] = std.mem.trimEnd(u8, bannerRow(4), " ").len;
+        out[0] = bannerColumns(bannerRow(0));
+        out[1] = bannerColumns(bannerRow(1));
+        out[2] = bannerColumns(bannerRow(2));
+        out[3] = bannerColumns(bannerRow(3));
+        out[4] = bannerColumns(bannerRow(4));
         break :blk out;
     };
     for (widths) |w| {
@@ -7974,29 +8398,31 @@ test "the wordmark: every row is the same width, and the O is not the D" {
     }
     // The composed rows are all the same width, trailing spaces included:
     // that is what the composition is for.
-    try std.testing.expectEqual(banner_art_width, bannerRow(0).len);
-    try std.testing.expectEqual(banner_art_width, bannerRow(1).len);
-    try std.testing.expectEqual(banner_art_width, bannerRow(2).len);
-    try std.testing.expectEqual(banner_art_width, bannerRow(3).len);
-    try std.testing.expectEqual(banner_art_width, bannerRow(4).len);
+    try std.testing.expectEqual(banner_art_width, bannerColumns(bannerRow(0)));
+    try std.testing.expectEqual(banner_art_width, bannerColumns(bannerRow(1)));
+    try std.testing.expectEqual(banner_art_width, bannerColumns(bannerRow(2)));
+    try std.testing.expectEqual(banner_art_width, bannerColumns(bannerRow(3)));
+    try std.testing.expectEqual(banner_art_width, bannerColumns(bannerRow(4)));
 
     // The O and the D are different LETTERS and they have to look it: the
-    // v3 wordmark's whole point was "O and D are distinguishable at a
-    // glance", and a D with a rounded stem is an O with another name.
+    // wordmark's whole point was "O and D are distinguishable at a glance",
+    // and a D with a rounded stem is an O with another name.
     //
-    // The D has a FLAT left stem: its rows start with two columns of `#`
-    // every time. The O's do not: its top and bottom rows start with a space.
-    const o_top = std.mem.trimEnd(u8, glyph_o[0], " ");
-    const d_top = std.mem.trimEnd(u8, glyph_d[0], " ");
-    try std.testing.expectEqualStrings(" ####", o_top);
-    try std.testing.expectEqualStrings("####", d_top);
-    try std.testing.expect(!std.mem.eql(u8, glyph_o[1], glyph_d[1]));
+    // The O is ROUNDED on both sides; the D has a FLAT left stem (square
+    // corners on the left, the bowl on the right).
+    try std.testing.expectEqualStrings("╭────╮", glyph_o[0]);
+    try std.testing.expectEqualStrings("┌────╮", glyph_d[0]);
+    // The stem rows are identical (both are a straight left edge); it is the
+    // corners that tell the letters apart.
+    try std.testing.expectEqualStrings("╰────╯", glyph_o[4]);
+    try std.testing.expectEqualStrings("└────╯", glyph_d[4]);
 }
 
 test "the wordmark is drawn as FIVE rows of art, and it is not read as headings" {
-    // The `#` at the start of a row is a markdown HEADING, and the parser
-    // eats it: the art came out as "####  ####   *zode*". The `.banner` kind
-    // is the one that does not look for structure, and this is what pins it.
+    // The art is a DRAWING, not prose: the `.banner` kind is the one that
+    // does not look for structure. (When the art was `#`, a row starting with
+    // it was eaten as a markdown heading. The line font cannot hit that, but
+    // the block still has to arrive whole.)
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -8008,15 +8434,16 @@ test "the wordmark is drawn as FIVE rows of art, and it is not read as headings"
     const s = try drawTest(&m, arena, 92, 26);
     var rb: [512]u8 = undefined;
 
-    // Five rows of drawing, in a row, and the first one still has its six
-    // `#` in it.
+    // Five rows of drawing, in a row: the first one carries the top corners.
     var row: u16 = 0;
     while (row < m.hist_rows and std.mem.trim(u8, rowText(s, row, &rb), " ").len == 0) : (row += 1) {}
     const first = std.mem.trim(u8, rowText(s, row, &rb), " ");
-    try std.testing.expect(std.mem.startsWith(u8, first, "######"));
+    try std.testing.expect(std.mem.indexOf(u8, first, "╭") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "┌") != null);
     // And the LAST row of the art is a full one: the art is not cut.
     const last = std.mem.trim(u8, rowText(s, row + banner_art_height - 1, &rb), " ");
-    try std.testing.expect(std.mem.startsWith(u8, last, "######"));
+    try std.testing.expect(std.mem.indexOf(u8, last, "╰") != null);
+    try std.testing.expect(std.mem.indexOf(u8, last, "└") != null);
 }
 
 test "detectLinks finds URLs and file paths" {
@@ -8528,6 +8955,46 @@ test "permissions: arrows move over visible answers and Enter cannot approve uns
     m.perm_allow_always = true;
 }
 
+test "permissions: a click on an option answers it" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+
+    m.streamStart();
+    @memcpy(m.perm_tool[0..4], "bash");
+    m.perm_tool_len = 4;
+    const detail = "rm -rf /tmp/x";
+    @memcpy(m.perm_detail[0..detail.len], detail);
+    m.perm_detail_len = detail.len;
+    m.perm_active = true;
+    m.perm_focus = .deny;
+
+    const s = try drawTest(&m, arena, 92, 26);
+    // The allow segment was painted, so the pointer can reach it.
+    var allow_ix: ?usize = null;
+    for (0..m.perm_hit.n) |i| {
+        if (m.perm_hit.answers[i] == .allow) allow_ix = i;
+    }
+    const ix = allow_ix orelse return error.ExpectedAllowHit;
+    // The options row is one toolbar band: every cell of the segment carries it.
+    var x: u16 = m.perm_hit.x0[ix];
+    while (x < m.perm_hit.x1[ix]) : (x += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(x, m.perm_hit.rows[ix]).style.bg);
+    }
+    const row: i16 = @intCast(m.perm_hit.rows[ix]);
+    const col: i16 = @intCast(m.perm_hit.x0[ix] + 1);
+
+    // Hover focuses it...
+    try std.testing.expect(m.permHandleMouse(.{ .type = .motion, .row = row, .col = col, .button = .none, .mods = .{} }));
+    try std.testing.expectEqual(Model.PermAnswer.allow, m.perm_focus);
+    // ...and a click sends the answer through the same path as Enter.
+    try std.testing.expect(m.permHandleMouse(.{ .type = .press, .row = row, .col = col, .button = .left, .mods = .{} }));
+    try std.testing.expectEqual(Model.PermAnswer.allow, m.perm_answer);
+    m.perm_active = false;
+}
+
 test "input: Ctrl+S stashes and restores text and staged images" {
     // Without a stash, switching to a quick follow-up meant either losing the
     // draft or sending the staged image with the wrong message.
@@ -8587,6 +9054,48 @@ test "ask: number keys answer a choice directly while the panel is open" {
     m.askLock();
     defer m.askUnlock();
     try std.testing.expectEqualStrings("beta", m.ask_answer.?);
+}
+
+test "input: a selection is a visible band" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("hello world");
+    m.ed.moveTo(0, false);
+    m.ed.moveTo(5, true); // select "hello"
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const row = findRow(s, "hello") orelse return error.TestExpectedEqual;
+    // The composer's text starts at column 3.
+    var col: u16 = 3;
+    while (col < 8) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, row).style.bg);
+    }
+    // Right after the selection the band stops.
+    try std.testing.expect(!std.meta.eql(s.readCell(9, row).style.bg, theme.brand_faint.fg));
+}
+
+test "input: the caret stays visible when only an image is staged" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+
+    m.draft_images.images[0] = .{
+        .mime = "image/png",
+        .data_b64 = "AAAA",
+        .path = try arena.dupe(u8, "clipboard.png"),
+    };
+    m.draft_images.len = 1;
+    m.draft_images.total_bytes = 4;
+
+    const s = try drawTest(&m, arena, 80, 24);
+    // The tag row is painted AND the caret still has a row: the composer
+    // used to be sized from the text alone, so on an empty draft the caret's
+    // row fell outside the box and it was not drawn at all.
+    try std.testing.expect(s.cursor != null);
 }
 
 test "input: a click in the composer places the caret at that row and column" {
@@ -8895,12 +9404,12 @@ test "footer shows the active output mode as a small chip" {
     var buf: [512]u8 = undefined;
     const s = try drawTest(&m, arena_state.allocator(), 110, 30);
     const foot = rowText(s, s.size.height - 1, &buf);
-    try std.testing.expect(std.mem.indexOf(u8, foot, "cmp") != null);
+    try std.testing.expect(std.mem.indexOf(u8, foot, "compact") != null);
 
     m.setOutputMode(.verbose);
     const s2 = try drawTest(&m, arena_state.allocator(), 110, 30);
     const foot2 = rowText(s2, s2.size.height - 1, &buf);
-    try std.testing.expect(std.mem.indexOf(u8, foot2, "verb") != null);
+    try std.testing.expect(std.mem.indexOf(u8, foot2, "verbose") != null);
 }
 
 test "Ctrl+Y cycles compact → clean → verbose with the same structured history" {
@@ -9162,6 +9671,11 @@ test "queue editor: lists, reorders, drops and pulls a prompt for editing" {
     try std.testing.expect(findRow(s, "QUEUE") != null);
     try std.testing.expect(findRow(s, "2 prompts waiting") != null);
     try std.testing.expect(findRow(s, "second prompt") != null);
+    // The selected row is one band: every cell keeps the background.
+    var qcol: u16 = 1;
+    while (qcol < 60 - 1) : (qcol += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(qcol, 2).style.bg);
+    }
 
     // J moves the selected row down WITH its item.
     try std.testing.expect(m.queueViewHandleKey(.{ .codepoint = 'J', .text = "J" }));

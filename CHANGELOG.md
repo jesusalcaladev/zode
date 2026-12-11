@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- mouse-driven pickers, ask options and provider preview (tui) [`6d993d4a`](https://github.com/jesusalcaladev/zode/commit/6d993d4a)
+- clickable permission answers and an ASCII fast path in the measurer (tui) [`1bf84863`](https://github.com/jesusalcaladev/zode/commit/1bf84863)
+- clickable autocomplete rows and stale-click guards (tui) [`c323eb88`](https://github.com/jesusalcaladev/zode/commit/c323eb88)
+- mouse in the file editor, and a timing-based compaction test (tui) [`443190e8`](https://github.com/jesusalcaladev/zode/commit/443190e8)
+- the pointer tells you what is clickable (tui) [`1884df06`](https://github.com/jesusalcaladev/zode/commit/1884df06)
+- mark the model in use (model palette) [`d186538c`](https://github.com/jesusalcaladev/zode/commit/d186538c)
+- the selected autocomplete row is one full-width band (tui) [`b483f73b`](https://github.com/jesusalcaladev/zode/commit/b483f73b)
+- open on the model in use (model palette) [`2219f4f9`](https://github.com/jesusalcaladev/zode/commit/2219f4f9)
+- one selection band in the palette, and an honest picker window (tui) [`a18ab95a`](https://github.com/jesusalcaladev/zode/commit/a18ab95a)
+- a visible selection band in the composer and a contextual editor hint (tui) [`4a23e995`](https://github.com/jesusalcaladev/zode/commit/4a23e995)
+- banded ask and permission option rows (tui) [`f51014e7`](https://github.com/jesusalcaladev/zode/commit/f51014e7)
+- the picker's selected row is one full-width band (tui) [`6f1ab679`](https://github.com/jesusalcaladev/zode/commit/6f1ab679)
+- the band is continuous in the queue, board and listening views (tui) [`1c9799fd`](https://github.com/jesusalcaladev/zode/commit/1c9799fd)
+- hover band on the line under the pointer (file editor) [`9f1c2cca`](https://github.com/jesusalcaladev/zode/commit/9f1c2cca)
+
+### Bug Fixes
+
+- provider search, readable toasts and a line-font wordmark (tui) [`a10e54fc`](https://github.com/jesusalcaladev/zode/commit/a10e54fc)
+- size the composer with the staged-image tags (tui) [`0f6d9215`](https://github.com/jesusalcaladev/zode/commit/0f6d9215)
+
+### Performance
+
+- resolve the caret in the paint walk (tui) [`a6718fd7`](https://github.com/jesusalcaladev/zode/commit/a6718fd7)
+
 ## [0.3.0-beta.4] - 2026-12-11
 
 ### Features

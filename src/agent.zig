@@ -6526,6 +6526,9 @@ fn openModelPalette(m: *tui.Model, list: []models_mod.Model) void {
     }
 
     m.pal.setItemsOwned(items.?, &model_groups);
+    // Start on the model in use: with row 0 selected, Enter on a list you
+    // opened to LOOK would silently change the model.
+    if (model_palette.currentModelPos(&m.pal, curModel())) |pos| m.pal.sel[1] = pos;
 }
 
 /// Fallback: builds model items from the active provider's list only.
@@ -6538,6 +6541,7 @@ fn paletteCtx() model_palette.Ctx {
         .all_providers = allProviders,
         .active_def = activeProviderDef,
         .cur_provider = struct { fn f() []const u8 { return cur_provider_id; } }.f,
+        .cur_model = curModel,
     };
 }
 fn buildModelItems(m: *tui.Model, list: []models_mod.Model) ?[]palette.Item {
@@ -6615,6 +6619,10 @@ fn modelApplyOps() model_apply.Ops {
 }
 pub fn applyProvider(m: *tui.Model, id: []const u8) !void {
     return model_apply.applyProvider(m, id, modelApplyOps());
+}
+/// Provider switch without a toast (the caller announces the model instead).
+pub fn applyProviderQuiet(m: *tui.Model, id: []const u8) !void {
+    return model_apply.applyProviderQuiet(m, id, modelApplyOps());
 }
 pub fn applyModel(m: *tui.Model, name: []const u8, ctx_tokens: u32) !void {
     return model_apply.applyModel(m, name, ctx_tokens, modelApplyOps());

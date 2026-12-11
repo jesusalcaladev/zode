@@ -173,6 +173,17 @@ pub const Palette = struct {
     pub fn queryText(self: *const Palette) []const u8 {
         return self.query[0..self.query_len];
     }
+
+    /// Replaces the search text. Used when a provider row is activated in the
+    /// two-column models modal: the provider id becomes the query and the
+    /// models column answers it (`providerHas` in `refilter`), so every model
+    /// of that provider is shown without a second round of typing.
+    pub fn setQuery(self: *Palette, text: []const u8) void {
+        self.query_len = appendPrintable(self.query[0..], text);
+        self.sel = .{ 0, 0 };
+        self.scroll = .{ 0, 0 };
+        self.refilter();
+    }
     pub fn keyText(self: *const Palette) []const u8 {
         return self.key_input[0..self.key_len];
     }
@@ -342,6 +353,16 @@ pub const Palette = struct {
         // provider query: then both columns must answer, otherwise typing a
         // provider name looks like the search does nothing.
         const focus = self.column();
+        // No query and the providers column focused: the models column
+        // PREVIEWS the highlighted provider, so moving through providers
+        // updates the right side. Without this the left column was decoration
+        // and Tab only changed where the arrows landed.
+        var preview_provider: ?[]const u8 = null;
+        if (self.mode == .models and q.len == 0 and focus == 0) {
+            if (self.selectedIn(0)) |it| {
+                if (it.kind == .provider) preview_provider = it.label;
+            }
+        }
         var provider_ids: [32][]const u8 = undefined;
         var provider_count: usize = 0;
         if (self.mode == .models and q.len > 0) {
@@ -395,6 +416,11 @@ pub const Palette = struct {
                     else
                         (it.kind == .model);
                     if (!in_col) continue;
+                    // Browsing providers with no query: the models column is
+                    // the highlighted provider's list.
+                    if (preview_provider) |pp| {
+                        if (c == 1 and (it.kind != .model or !std.ascii.eqlIgnoreCase(it.provider, pp))) continue;
+                    }
                     if (!single and c != focus and q.len > 0) {
                         self.filtered[c].append(self.gpa, @intCast(i)) catch return;
                         continue;
@@ -644,6 +670,78 @@ test "refilter: in two columns it only filters the one with the focus" {
     pal.col = 0;
     pal.refilter();
     try t.expectEqual(@as(usize, 0), pal.countIn(0));
+    try t.expectEqual(@as(usize, 2), pal.countIn(1));
+}
+
+test "handleKey: tab moves focus and a provider query lists only its models" {
+    // The user path: Tab into the providers column, type a provider. Before
+    // the fix the providers column was empty (the builder never emitted
+    // provider rows), so the query filtered nothing and the models column
+    // stayed complete: it looked like the search was dead.
+    var pal = Palette.init(t.allocator);
+    defer pal.deinit();
+    pal.mode = .models;
+    const groups = [_]Group{ .{ .name = "Providers" }, .{ .name = "Models" } };
+    const items = [_]Item{
+        .{ .kind = .provider, .group = 1, .label = "openrouter" },
+        .{ .kind = .provider, .group = 1, .label = "groq" },
+        .{ .kind = .model, .group = 2, .label = "or-a", .provider = "openrouter" },
+        .{ .kind = .model, .group = 2, .label = "or-b", .provider = "openrouter" },
+        .{ .kind = .model, .group = 2, .label = "gq-a", .provider = "groq" },
+    };
+    pal.setItems(&items, &groups);
+    // Tab: from the models column to the providers one.
+    _ = handleKey(&pal, .{ .codepoint = vaxis.Key.tab });
+    try t.expectEqual(@as(u8, 0), pal.col);
+    for ("openrouter") |ch| {
+        const buf = [1]u8{ch};
+        _ = handleKey(&pal, .{ .codepoint = ch, .text = &buf });
+    }
+    // The providers column keeps only the matching provider...
+    try t.expectEqual(@as(usize, 1), pal.countIn(0));
+    // ...and the models column shows ONLY that provider's models.
+    try t.expectEqual(@as(usize, 2), pal.countIn(1));
+    try t.expectEqualStrings("openrouter", pal.selectedIn(1).?.provider);
+}
+
+test "handleKey: ctrl+a in the model palette opens the connect flow" {
+    // The footer advertises "ctrl+a connect"; the key used to die in the
+    // palette's key handler because the TUI's Ctrl+A is gated behind it.
+    var pal = Palette.init(t.allocator);
+    defer pal.deinit();
+    pal.mode = .models;
+    const items = [_]Item{.{ .kind = .provider, .label = "openrouter" }};
+    pal.setItems(&items, &.{});
+    const act = handleKey(&pal, .{ .codepoint = 'a', .mods = .{ .ctrl = true } });
+    try t.expect(std.meta.activeTag(act) == .open_connect);
+}
+
+test "refilter: browsing providers previews their models" {
+    var pal = Palette.init(t.allocator);
+    defer pal.deinit();
+    pal.mode = .models;
+    const groups = [_]Group{ .{ .name = "Providers" }, .{ .name = "Models" } };
+    const items = [_]Item{
+        .{ .kind = .provider, .group = 1, .label = "openrouter" },
+        .{ .kind = .provider, .group = 1, .label = "groq" },
+        .{ .kind = .model, .group = 2, .label = "or-a", .provider = "openrouter" },
+        .{ .kind = .model, .group = 2, .label = "gq-a", .provider = "groq" },
+    };
+    pal.setItems(&items, &groups);
+    // The models column starts complete (it is the focused one).
+    try t.expectEqual(@as(usize, 2), pal.countIn(1));
+
+    // Move to the providers column and highlight groq: the right column
+    // previews groq's models only.
+    pal.col = 0;
+    pal.sel[0] = 1;
+    pal.refilter();
+    try t.expectEqual(@as(usize, 1), pal.countIn(1));
+    try t.expectEqualStrings("gq-a", pal.selectedIn(1).?.label);
+
+    // Back on the models column there is no preview: the full list again.
+    pal.col = 1;
+    pal.refilter();
     try t.expectEqual(@as(usize, 2), pal.countIn(1));
 }
 
@@ -1083,7 +1181,24 @@ fn drawColumn(p: *Painter, pal: *Palette, box: Box, c: usize, x0: u16, w: u16, n
                 // the list does not exist.
                 const is_sel = r.item == pal.sel[c];
                 const focused = c == pal.column();
-                if (is_sel) _ = p.putText(x0, row, "\u{25b8}", if (focused) theme.brand_bold else theme.brand_soft);
+                // A selected row of the FOCUSED column is one band across the
+                // column: the same faint brand fill the autocomplete popup
+                // uses. Every run on the row keeps that background below, so
+                // no segment punches a hole in the highlight.
+                const has_band = is_sel and focused;
+                const band = theme.brand_faint.fg;
+                if (has_band) p.fillRange(x0, x0 + w, row, " ", .{ .bg = band });
+                var st_marker = if (focused) theme.brand_bold else theme.brand_soft;
+                var st_label = if (is_sel) theme.item_sel else if (focused) theme.item else theme.dim;
+                var st_match = theme.brand_bold;
+                var st_hint = if (is_sel) theme.item_sel else theme.brand_faint;
+                if (has_band) {
+                    st_marker.bg = band;
+                    st_label.bg = band;
+                    st_match.bg = band;
+                    st_hint.bg = band;
+                }
+                if (is_sel) _ = p.putText(x0, row, "\u{25b8}", st_marker);
                 // Two columns for the marker slot: `▸ help`, not `▸help`, and
                 // every row's label starts at the same column.
                 // The label is clipped to its column: `putText` inside the
@@ -1097,8 +1212,8 @@ fn drawColumn(p: *Painter, pal: *Palette, box: Box, c: usize, x0: u16, w: u16, n
                     row,
                     shown_label,
                     pal.queryText(),
-                    if (is_sel) theme.item_sel else if (focused) theme.item else theme.dim,
-                    if (is_sel) theme.brand_bold else theme.brand,
+                    st_label,
+                    st_match,
                 );
 
                 // Right column aligned to the edge: shortcut, "free", price…
@@ -1119,7 +1234,7 @@ fn drawColumn(p: *Painter, pal: *Palette, box: Box, c: usize, x0: u16, w: u16, n
                         x0 + w - 1 - @as(u16, @intCast(hint_w)),
                         row,
                         it.hint,
-                        if (is_sel) theme.item_sel else theme.brand_faint,
+                        st_hint,
                     );
                 }
             },
@@ -1513,6 +1628,9 @@ pub fn handleMouse(pal: *Palette, width: u16, height: u16, m: vaxis.Mouse) Mouse
             const hit = hitTest(pal, width, height, row, col) orelse return .{};
             if (pal.sel[hit.col] == hit.slot) return .{};
             pal.sel[hit.col] = hit.slot;
+            // Hovering the providers column updates the models preview, the
+            // same way the arrow keys do.
+            if (pal.mode == .models and hit.col == 0 and pal.query_len == 0) pal.refilter();
             return .{ .changed = true };
         },
         .press => switch (m.button) {
@@ -1570,6 +1688,16 @@ fn activateItem(pal: *Palette, item_index: u32) Action {
                 pal.setKeyMessage("paste key + enter (empty = remove key)", false);
                 break :blk Action{ .none = {} };
             }
+            // In the two-column models modal a provider row is a SEARCH, not a
+            // provider switch: the id goes into the query and the focus moves
+            // to the models column, which then lists every model of that
+            // provider. Switching the active provider from here was a
+            // surprise (it also reset the current model).
+            if (pal.mode == .models) {
+                pal.setQuery(it.label);
+                pal.col = 1;
+                break :blk Action{ .none = {} };
+            }
             break :blk Action{ .set_provider = it.label };
         },
         .model => .{ .set_model = .{ .id = it.label, .ctx_tokens = it.ctx_tokens, .provider = it.provider } },
@@ -1617,18 +1745,22 @@ pub fn handleKey(pal: *Palette, key: vaxis.Key) Action {
     // ── navigation ──
     if (key.matches(vaxis.Key.up, .{})) {
         pal.move(c, -1);
+        if (pal.mode == .models and c == 0) pal.refilter();
         return .{ .none = {} };
     }
     if (key.matches(vaxis.Key.down, .{})) {
         pal.move(c, 1);
+        if (pal.mode == .models and c == 0) pal.refilter();
         return .{ .none = {} };
     }
     if (key.matches(vaxis.Key.page_up, .{})) {
         pal.move(c, -8);
+        if (pal.mode == .models and c == 0) pal.refilter();
         return .{ .none = {} };
     }
     if (key.matches(vaxis.Key.page_down, .{})) {
         pal.move(c, 8);
+        if (pal.mode == .models and c == 0) pal.refilter();
         return .{ .none = {} };
     }
     if (key.matches(vaxis.Key.escape, .{})) {
@@ -1656,6 +1788,12 @@ pub fn handleKey(pal: *Palette, key: vaxis.Key) Action {
         // Ctrl+R: refresh model list
         if (key.matches('r', .{ .ctrl = true })) {
             return .{ .refresh_models = {} };
+        }
+        // Ctrl+A: the connect flow. The footer has promised it for a while
+        // and it was never wired: the TUI's own Ctrl+A handler is gated
+        // behind the palette, so the key died here in silence.
+        if (key.matches('a', .{ .ctrl = true })) {
+            return .{ .open_connect = {} };
         }
     }
 
@@ -2043,6 +2181,33 @@ test "draw: models mode paints both columns and the footer" {
     try t.expect(std.mem.indexOf(u8, all, "free") != null);
     // The footer announces the connect shortcut, which is the short way.
     try t.expect(std.mem.indexOf(u8, all, "ctrl+a connect") != null);
+}
+
+test "draw: the selected row of the focused column is one full-row band" {
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    var m = tui.Model.init(t.allocator);
+    defer m.deinit();
+
+    m.pal.mode = .commands;
+    const items = [_]Item{
+        .{ .kind = .command, .label = "/help", .hint = "show keys" },
+        .{ .kind = .command, .label = "/model", .hint = "pick one" },
+    };
+    m.pal.setItems(&items, &.{});
+    m.pal.active = true;
+    m.pal.col = 0;
+    m.pal.sel[0] = 0;
+
+    const s = try tui.drawTest(&m, arena_state.allocator(), 90, 26);
+    const box = boxFor(&m.pal, 90, 26);
+    // The first item row of the single column: every cell of the column band
+    // carries the same background, marker and hint included.
+    const row = box.y + 3;
+    var col: u16 = box.x + 1;
+    while (col < box.x + box.w - 2) : (col += 1) {
+        try t.expectEqual(theme.brand_faint.fg, s.readCell(col, row).style.bg);
+    }
 }
 
 test "draw: the hint does not overlap the label" {

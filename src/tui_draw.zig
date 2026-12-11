@@ -104,7 +104,13 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     const chrome: u16 = 1 + ac_rows + plan_rows; // hairline, autocomplete, plan
     const avail: u16 = if (height > chrome + 2) height - chrome - 2 else 1;
     const ed_w: u16 = if (text_w > 0) text_w else 1;
-    const input_h: u16 = @max(@min(@as(u16, @intCast(@min(self.ed.displayLines(ed_w, tui.editorMeasurer(&p)), max_input_lines))), avail), 1);
+    // Height: the text rows PLUS the staged-image tag rows. Sizing from the
+    // text alone left the tags (and the caret on an empty draft) outside the
+    // window; the cap is still the same.
+    const meas_in = tui.editorMeasurer(&p);
+    const text_rows: u16 = @intCast(@min(self.ed.displayLines(ed_w, meas_in), max_input_lines));
+    const tag_rows: u16 = @intCast(@min(self.imageTagRows(ed_w, meas_in, p.arena), @as(usize, max_input_lines)));
+    const input_h: u16 = @max(@min(text_rows +| tag_rows, @min(max_input_lines, avail)), 1);
     // The footer is ALWAYS reserved, even when it has nothing to say: a row
     // that appears and disappears with the state is a row that makes the input
     // jump, and the input is the one thing the user is looking at.
@@ -469,6 +475,7 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
             self.permSuggestion(),
             self.perm_detail_scroll,
             self.perm_focus,
+            &self.perm_hit,
         );
     }
 
@@ -481,7 +488,7 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     // over a question — you pressed ctrl+p while waiting — and then the palette
     // must win, because it is what you are typing into.
     if (self.askSnapshot(ctx.arena)) |snap| {
-        if (!self.pal.active) tui.drawAskPanel(&p, width, history_h, snap, self.askMillis());
+        if (!self.pal.active) tui.drawAskPanel(&p, width, history_h, snap, self.askMillis(), &self.ask_hit);
     }
 
     // ── modal palette (Ctrl+P): last, on top of everything ──
@@ -528,8 +535,8 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
                 continue;
             }
             self.notifications[i].frames -= 1;
-            tui.drawNotificationToast(&p, width, height, self.notifications[i].slice(), self.notifications[i].tone, notif_y);
-            notif_y +|= 4;
+            const used = tui.drawNotificationToast(&p, width, height, self.notifications[i].slice(), self.notifications[i].tone, notif_y);
+            if (used > 0) notif_y +|= used + 1;
             i += 1;
         }
     }

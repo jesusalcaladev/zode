@@ -153,27 +153,22 @@ fn moodStyle(kind: StatusKind) vaxis.Style {
 /// The letters are drawn to be READ, and the two that used to be confusable
 /// are the two that were fixed:
 ///
-/// - **D** has a FLAT left stem and a curved right bowl. It used to be a
-///   rounded blob, and the v3 wordmark's whole point was that "O and D are
-///   distinguishable at a glance" — a rounded D is an O with a different
-///   letter's name.
-/// - **E** has a FIVE-wide middle bar. With a three-wide one it read as an F
+/// - **D** has a FLAT left stem and a curved right bowl (`┌ └` on the left,
+///   `╮ ╯` on the right). The O is rounded on both sides: a D with a rounded
+///   stem is an O with a different letter's name.
+/// - **E** has a five-wide middle bar. With a three-wide one it read as an F
 ///   with a stub.
 ///
-/// The strokes are two columns wide, except where the shape of the letter
-/// needs one (the D's bowl). A drawing whose strokes change weight halfway
-/// reads as a mistake, and there is no way to see it in a terminal that
-/// substitutes the font.
-///
-/// It is plain ASCII (`#` and a space) and NOT box drawing, and that is a
-/// decision that was paid for: a v2 built of `█ ╗ ╝ ═ ║` was illegible in
-/// the user's terminal — a relief smudge that read as nothing — because the
-/// strokes depend on how the font draws the full block. Plain ASCII reads
-/// the same in every terminal there is.
+/// It is a LINE font (`─ │ ╭ ╮ ╰ ╯ ╱`), all single-width glyphs on a fixed
+/// grid. An earlier v2 mixed FULL BLOCKS with box corners (`█ ╗ ╝ ═ ║`) and
+/// was illegible in the user's terminal: a relief smudge that read as
+/// nothing. A flat line drawing does not depend on how the font fills a cell,
+/// which is the difference that matters.
 /// The wordmark lives in `tui_banner.zig`.
 const tui_banner = @import("tui_banner.zig");
 pub const banner_art_height = tui_banner.banner_art_height;
 pub const banner_art_width = tui_banner.banner_art_width;
+pub const bannerColumns = tui_banner.columns;
 pub const bannerRow = tui_banner.bannerRow;
 pub const banner = tui_banner.banner;
 pub const glyph_o = tui_banner.glyph_o;
@@ -549,6 +544,15 @@ pub const AskSnapshot = struct {
     sel: usize = 0,
 };
 
+/// Which screen rows of the open ask menu are clickable. Recorded by
+/// `drawAskPanel` (the layout owner) and read by `askHandleMouse`.
+pub const AskHit = struct {
+    rows: [16]u16 = @splat(0),
+    valid: [16]bool = @splat(false),
+    left: u16 = 0,
+    right: u16 = 0,
+};
+
 /// Label of the last row of the `ask` menu: the way out of the model's options.
 ///
 /// It is an INDEX now, not a prefix compared against a string: the row IS the
@@ -702,6 +706,12 @@ pub const Model = struct {
     file_ed_visual: bool = false,
     file_ed_anchor: usize = 0,
     file_ed_sel: ?filerange.Range = null,
+    /// Where the text pane landed on screen, recorded by the draw and read by
+    /// the mouse (click a row = put the caret on that line).
+    file_ed_geom: FileEdGeom = .{},
+    /// Line (1-based) under the pointer, painted with a subtle band distinct
+    /// from the selection. Cleared when the pointer leaves the text pane.
+    file_ed_hover_line: ?usize = null,
     /// `Ctrl+G` mini prompt inside the modal: `40` jumps, `40-120` selects.
     file_ed_goto_active: bool = false,
     file_ed_goto: [32]u8 = undefined,
@@ -931,6 +941,10 @@ pub const Model = struct {
 
     /// `/` command autocompletion: visible + selection.
     ac: Autocomplete = .{},
+    /// Screen row where the autocomplete popup starts, recorded by the draw
+    /// and read by the mouse (the popup's position depends on the composer's
+    /// height, which only the layout knows).
+    ac_top: u16 = 0,
 
     /// Ctrl+P modal palette (commands and models in two columns).
     pal: palette.Palette = undefined,
@@ -1194,6 +1208,10 @@ pub const Model = struct {
     /// stale index could point at a hidden (therefore trap) option. Starts on
     /// deny, so Enter without reading the command never approves it.
     perm_focus: PermAnswer = .deny,
+    /// Clickable spans of the options row, recorded by the draw and read by
+    /// the mouse: the dialog's layout depends on the wrapped detail text, so
+    /// recomputing it in the event handler would be a second copy that drifts.
+    perm_hit: PermHit = .{},
     perm_active: bool = false,
     /// The rule that matched and caused this permission question.
     ///
@@ -1278,6 +1296,11 @@ pub const Model = struct {
     /// options (`ask.max_options`) a filter-and-scroll picker was a widget with
     /// a scrollbar for a menu that cannot scroll, drawn on top of the question.
     ask_sel: usize = 0,
+    /// Screen rows of the ask menu's clickable rows, recorded by the draw and
+    /// read by the mouse handler (index i = option i, the "Other" row is
+    /// `ask_options.len`). The draw owns the layout; recomputing it in the
+    /// event handler would be a second copy that drifts.
+    ask_hit: AskHit = .{},
     /// Fixed buffer for `askTitle` (see the comment there).
     ask_title_buf: [48]u8 = undefined,
     ask_title_len: usize = 0,
@@ -1635,6 +1658,16 @@ pub const Model = struct {
 
     pub const PermAnswer = enum { none, allow, allow_always, allow_sandbox, deny };
 
+    /// Clickable spans of the permission dialog's options row. `answers[i]`
+    /// is what a click on `x0[i]..x1[i]` at `rows[i]` decides.
+    pub const PermHit = struct {
+        rows: [4]u16 = @splat(0),
+        x0: [4]u16 = @splat(0),
+        x1: [4]u16 = @splat(0),
+        answers: [4]PermAnswer = @splat(.none),
+        n: usize = 0,
+    };
+
     const CachedPara = struct {
         arena: ?*std.heap.ArenaAllocator, // owns the lines + cells
         lines: []const PLine,
@@ -1944,6 +1977,36 @@ pub const Model = struct {
     /// still treat an empty text box as empty even when an image is staged.
     pub fn hasDraft(self: *const Model) bool {
         return !self.ed.isEmpty() or !self.draft_images.isEmpty();
+    }
+
+    /// Appends the `[name] ` tags of the staged images to `out` (the same
+    /// text the composer paints above the prompt).
+    pub fn appendImageTags(self: *const Model, out: *std.ArrayList(u8), gpa: std.mem.Allocator) void {
+        var i: usize = 0;
+        while (i < self.draft_images.len) : (i += 1) {
+            const img = self.draft_images.images[i];
+            const base = if (img.path.len > 0) std.fs.path.basename(img.path) else "image";
+            out.appendSlice(gpa, "[") catch return;
+            out.appendSlice(gpa, base) catch return;
+            out.appendSlice(gpa, "] ") catch return;
+        }
+    }
+
+    /// Rows the staged-image tag block adds above the prompt.
+    ///
+    /// The layout used to size the composer from the TEXT alone, so with an
+    /// image staged the tags were painted into a window that did not have
+    /// room for them (and on an empty draft the caret was not drawn at all:
+    /// its row fell past the box).
+    pub fn imageTagRows(self: *const Model, width: u16, m: ed.Measurer, arena: std.mem.Allocator) usize {
+        if (self.draft_images.len == 0) return 0;
+        var tags: std.ArrayList(u8) = .empty;
+        self.appendImageTags(&tags, arena);
+        if (tags.items.len == 0) return 0;
+        var it = ed.RowIter.init(tags.items, width, m);
+        var n: usize = 0;
+        while (it.next() != null) n += 1;
+        return n;
     }
 
     /// Replaces the editor's in-memory history with the persisted one. Called
@@ -2900,6 +2963,7 @@ pub const Model = struct {
         self.file_ed_dirty_ack = false;
         self.file_ed_visual = false;
         self.file_ed_sel = null;
+        self.file_ed_hover_line = null;
         self.file_ed_goto_active = false;
         self.file_ed_goto_len = 0;
         self.file_ed_search_active = false;
@@ -2981,6 +3045,22 @@ pub const Model = struct {
         self.closeFileEditor();
         insertIntoInput(self, msg);
         self.pushInfoFmt("file: selected lines {d}-{d} added to the prompt", .{ r.first, r.last });
+    }
+
+    /// Ctrl+C in the file editor: copies the selected lines to the clipboard
+    /// (OSC 52 through the render, like every other copy). Returns false when
+    /// there is no selection, so the key can keep its "close" meaning.
+    pub fn fileEditorCopySelection(self: *Model) bool {
+        if (!self.file_ed_visual and self.file_ed_sel == null) return false;
+        const r = self.fileEditorSelection() orelse return false;
+        const text = self.file_ed.text();
+        const start = fileview.offsetOfLine(text, r.first);
+        const end = if (r.last >= filerange.lineCount(text)) text.len else fileview.offsetOfLine(text, r.last + 1);
+        if (start >= end) return false;
+        // setCopyPending COPIES the bytes: the editor buffer stays free to
+        // change before the copy is flushed with the next render.
+        self.setCopyPending(text[start..end]);
+        return true;
     }
 
     fn fileEditorDeleteSelection(self: *Model) void {
@@ -3112,6 +3192,32 @@ pub const Model = struct {
         if (!self.file_ed_active) return false;
         const ctrl = key.mods.ctrl;
         const alt = key.mods.alt;
+
+        // Ctrl+C is COPY in an editor, not "close the modal" (the global
+        // handler used to close the whole file editor on a copy). It also
+        // cancels the two mini prompts. With nothing to copy it returns
+        // false, so Ctrl+C keeps its old "close" meaning.
+        if (key.matches('c', .{ .ctrl = true })) {
+            if (self.file_ed_goto_active) {
+                self.file_ed_goto_active = false;
+                self.file_ed_goto_len = 0;
+                self.requestRedraw();
+                return true;
+            }
+            if (self.file_ed_search_active) {
+                self.file_ed_search_active = false;
+                self.file_ed_search_len = 0;
+                self.requestRedraw();
+                return true;
+            }
+            return self.fileEditorCopySelection();
+        }
+        // Ctrl+X: cut. Copy first, then delete the same range.
+        if (key.matches('x', .{ .ctrl = true })) {
+            if (!self.fileEditorCopySelection()) return false;
+            self.fileEditorDeleteSelection();
+            return true;
+        }
 
         // The go-to-line mini prompt owns keys until Enter or Esc.
         if (self.file_ed_goto_active) {
@@ -3293,7 +3399,13 @@ pub const Model = struct {
             return true;
         }
         if (key.matches(vaxis.Key.delete, .{})) {
-            if (self.file_ed_visual) self.fileEditorDeleteSelection() else self.file_ed.deleteAfter();
+            if (self.file_ed_visual) {
+                self.fileEditorDeleteSelection();
+            } else if (ctrl or alt) {
+                self.file_ed.deleteWordAfter();
+            } else {
+                self.file_ed.deleteAfter();
+            }
             self.fileEditorAfterEdit();
             return true;
         }
@@ -3354,6 +3466,86 @@ pub const Model = struct {
             self.fileEditorAfterEdit();
         }
         return true;
+    }
+
+    /// Line under a screen row of the file editor's text pane, or null when
+    /// the row is not part of it. 1-based, clamped to the file.
+    fn fileEditorLineAt(self: *const Model, row: u16) ?usize {
+        const g = self.file_ed_geom;
+        if (!g.active) return null;
+        const rows: u16 = @intCast(g.rows);
+        if (row < g.top_row or row >= g.top_row +| rows) return null;
+        const text = self.file_ed.text();
+        const line = g.first_line + @as(usize, row - g.top_row);
+        return fileview.clampLine(text, line);
+    }
+
+    /// Mouse in the file editor: the wheel scrolls (the caret is the scroll
+    /// anchor), a click puts the caret on the clicked line and Shift+click or
+    /// a drag extends the line selection.
+    ///
+    /// Column-precise placement is deliberately not attempted: the row-to-line
+    /// map is exact, but the column would have to re-measure graphemes without
+    /// the terminal, and a caret one cell off is worse than one on the line.
+    pub fn fileEditorHandleMouse(self: *Model, m: vaxis.Mouse) bool {
+        if (!self.file_ed_active) return false;
+        switch (m.type) {
+            .motion => {
+                // Hover feedback: the line under the pointer gets a subtle
+                // band. Leaving the text pane clears it.
+                const line: ?usize = if (m.row < 0) null else self.fileEditorLineAt(@intCast(m.row));
+                if (self.file_ed_hover_line == line) return false;
+                self.file_ed_hover_line = line;
+                self.requestRedraw();
+                return true;
+            },
+            .press => switch (m.button) {
+                .wheel_up, .wheel_down => {
+                    var i: usize = 0;
+                    while (i < 3) : (i += 1) {
+                        if (m.button == .wheel_up) self.file_ed.moveUp() else self.file_ed.moveDown();
+                    }
+                    self.requestRedraw();
+                    return true;
+                },
+                .left => {
+                    if (m.row < 0) return false;
+                    const line = self.fileEditorLineAt(@intCast(m.row)) orelse return false;
+                    const text = self.file_ed.text();
+                    const old_cursor = self.file_ed.cursor;
+                    self.file_ed.cursor = fileview.offsetOfLine(text, line);
+                    if (m.mods.shift) {
+                        if (!self.file_ed_visual) {
+                            self.file_ed_visual = true;
+                            self.file_ed_anchor = old_cursor;
+                        }
+                    } else {
+                        self.file_ed_visual = false;
+                        self.file_ed_sel = null;
+                    }
+                    if (self.file_ed_visual) {
+                        self.file_ed_sel = fileview.rangeForOffsets(text, self.file_ed_anchor, self.file_ed.cursor);
+                    }
+                    self.requestRedraw();
+                    return true;
+                },
+                else => return false,
+            },
+            .drag => {
+                if (m.row < 0) return false;
+                const line = self.fileEditorLineAt(@intCast(m.row)) orelse return false;
+                const text = self.file_ed.text();
+                if (!self.file_ed_visual) {
+                    self.file_ed_visual = true;
+                    self.file_ed_anchor = self.file_ed.cursor;
+                }
+                self.file_ed.cursor = fileview.offsetOfLine(text, line);
+                self.file_ed_sel = fileview.rangeForOffsets(text, self.file_ed_anchor, self.file_ed.cursor);
+                self.requestRedraw();
+                return true;
+            },
+            else => return false,
+        }
     }
 
     pub fn openListening(self: *Model) bool {
@@ -3759,7 +3951,7 @@ pub const Model = struct {
             return false;
         }
         const is_sessions = self.picker_tag == sessions_picker_tag;
-        const visible: usize = 10;
+        const visible: usize = self.pickerVisibleRows();
 
         // Session picker chords (29.4/29.5): must not become filter text.
         if (is_sessions) {
@@ -4201,11 +4393,19 @@ pub const Model = struct {
 
 
     /// Per-frame snapshot: copies into ctx.arena (≤10 visible items).
+    /// Rows the picker list paints right now (the same number the draw uses).
+    /// `frame_h` is 0 before the first frame; the fallback keeps the math sane
+    /// for tests that never draw.
+    fn pickerVisibleRows(self: *const Model) usize {
+        const preview = self.session_picker_preview and self.picker_tag == sessions_picker_tag;
+        return @max(pickerRowsFor(if (self.frame_h > 0) self.frame_h else 24, preview), 1);
+    }
+
     pub fn pickerSnapshot(self: *Model, arena: std.mem.Allocator) ?PickerSnapshot {
         self.lock();
         defer self.unlock();
         if (!self.picker_active) return null;
-        const visible: usize = 10;
+        const visible: usize = self.pickerVisibleRows();
         const total = self.picker_filtered.items.len;
         const start = @min(self.picker_scroll, if (total > visible) total - visible else 0);
         const end = @min(start + visible, total);
@@ -4250,8 +4450,100 @@ pub const Model = struct {
         };
     }
 
+    /// Row under the pointer in the modal picker, as an index into
+    /// `picker_filtered`, or null. Mirrors `drawPicker`'s geometry exactly:
+    /// same box, same content rows, same first visible item.
+    pub fn pickerHitTest(self: *Model, width: u16, height: u16, row: u16) ?usize {
+        _ = width;
+        if (!self.picker_active) return null;
+        const preview = self.session_picker_preview and self.picker_tag == sessions_picker_tag;
+        const desired_h: u16 = @as(u16, if (preview) 20 else 13);
+        const bottom: u16 = if (height > 4) height - 4 else height;
+        var box_h: u16 = @min(desired_h, bottom);
+        if (box_h < 7) box_h = @min(@as(u16, 7), bottom);
+        if (box_h < 6 or height < 8) return null;
+        const y0: u16 = bottom - box_h;
+        const content_top = y0 + 3;
+        const item_rows: usize = pickerRowsFor(height, preview);
+        if (row < content_top) return null;
+        const shown: usize = @as(usize, row - content_top);
+        if (shown >= item_rows) return null;
+        const visible: usize = @max(item_rows, 1);
+        const total = self.picker_filtered.items.len;
+        const start = @min(self.picker_scroll, if (total > visible) total - visible else 0);
+        if (shown >= visible) return null;
+        const target = start + shown;
+        if (target >= total) return null;
+        return target;
+    }
+
+    /// Mouse over the modal picker: motion moves the highlight, the wheel
+    /// moves the selection and a left click activates the row, exactly like
+    /// Enter. Returns true when something changed.
+    pub fn pickerHandleMouse(self: *Model, width: u16, height: u16, m: vaxis.Mouse) bool {
+        if (m.row < 0 or m.col < 0) return false;
+        const row: u16 = @intCast(m.row);
+        switch (m.type) {
+            .motion => {
+                const target = self.pickerHitTest(width, height, row) orelse return false;
+                if (self.picker_sel == target) return false;
+                self.picker_sel = target;
+                return true;
+            },
+            .press => switch (m.button) {
+                .wheel_up => {
+                    _ = self.pickerHandleKey(.{ .codepoint = 57352 });
+                    return true;
+                },
+                .wheel_down => {
+                    _ = self.pickerHandleKey(.{ .codepoint = 57353 });
+                    return true;
+                },
+                .left => {
+                    const target = self.pickerHitTest(width, height, row) orelse return false;
+                    self.picker_sel = target;
+                    _ = self.pickerHandleKey(.{ .codepoint = 13 });
+                    return true;
+                },
+                else => return false,
+            },
+            else => return false,
+        }
+    }
+
     pub fn status(self: *const Model) []const u8 {
         return self.status_buf[0..self.status_len];
+    }
+
+    /// Mouse over the autocomplete popup: hover selects the row, a click
+    /// accepts it (the same as Tab). Returns true when something changed.
+    pub fn acHandleMouse(self: *Model, m: vaxis.Mouse) bool {
+        if (!self.ac.active or m.row < 0) return false;
+        const n = matchCount(self);
+        if (n == 0) return false;
+        const row: u16 = @intCast(m.row);
+        if (row < self.ac_top) return false;
+        const item_rows: u16 = @intCast(@min(n, self.ac.max_visible));
+        const off: u16 = row - self.ac_top;
+        if (off >= item_rows) return false;
+        const index: usize = self.ac.first + @as(usize, off);
+        if (index >= n) return false;
+        switch (m.type) {
+            .motion => {
+                if (self.ac.sel == index) return false;
+                self.ac.sel = index;
+                recomputeMatches(self);
+                return true;
+            },
+            .press => {
+                if (m.button != .left) return false;
+                self.ac.sel = index;
+                recomputeMatches(self);
+                _ = acceptAutocomplete(self);
+                return true;
+            },
+            else => return false,
+        }
     }
 
     pub fn setStatusText(self: *Model, text: []const u8) void {
@@ -4457,6 +4749,17 @@ pub const Model = struct {
         return self.perm_sandbox_available;
     }
 
+    /// The answers the open dialog actually offers, in paint order. One
+    /// source for the painter, the arrow keys and the mouse: a click can
+    /// never send an answer the dialog is not showing.
+    pub fn permOfferedAnswers(self: *Model, out: *[4]PermAnswer) usize {
+        self.permLock();
+        defer self.permUnlock();
+        const tool = self.perm_tool[0..self.perm_tool_len];
+        const sandbox = self.perm_sandbox_available and std.ascii.eqlIgnoreCase(tool, "bash");
+        return permissionAnswers(self.perm_allow_always, sandbox, out);
+    }
+
     /// UI: answers the open dialog.
     pub fn answerPermission(self: *Model, a: PermAnswer) void {
         self.permLock();
@@ -4494,6 +4797,50 @@ pub const Model = struct {
         self.permLock();
         defer self.permUnlock();
         return self.perm_active;
+    }
+
+    /// Mouse over the permission dialog: hover moves the focus and a left
+    /// click answers, through the same `answerPermission` the keys use. The
+    /// clickable spans come from the last draw (`perm_hit`), so the pointer can
+    /// never approve a row that is not painted.
+    pub fn permHandleMouse(self: *Model, m: vaxis.Mouse) bool {
+        if (m.row < 0 or m.col < 0) return false;
+        if (!self.permActive()) return false;
+        const row: u16 = @intCast(m.row);
+        const col: u16 = @intCast(m.col);
+        var answer: ?PermAnswer = null;
+        for (0..self.perm_hit.n) |i| {
+            if (self.perm_hit.rows[i] != row) continue;
+            if (col < self.perm_hit.x0[i] or col >= self.perm_hit.x1[i]) continue;
+            answer = self.perm_hit.answers[i];
+            break;
+        }
+        const a = answer orelse return false;
+        // The map can be one frame old (the answer set changes with sandbox/
+        // always availability): never send an answer the dialog no longer
+        // offers.
+        var offered: [4]PermAnswer = undefined;
+        const n = self.permOfferedAnswers(&offered);
+        var offered_now = false;
+        for (offered[0..n]) |o| {
+            if (o == a) offered_now = true;
+        }
+        if (!offered_now) return false;
+        switch (m.type) {
+            .motion => {
+                self.permLock();
+                const changed = self.perm_focus != a;
+                if (changed) self.perm_focus = a;
+                self.permUnlock();
+                return changed;
+            },
+            .press => {
+                if (m.button != .left) return false;
+                self.answerPermission(a);
+                return true;
+            },
+            else => return false,
+        }
     }
 
     pub fn permView(self: *Model, tool: *[]const u8, detail: *[]const u8) bool {
@@ -5613,6 +5960,50 @@ pub const Model = struct {
         self.dirty = true;
     }
 
+    /// Highlights `index` (mouse hover). Returns true when the highlight
+    /// moved. Clamped to the selectable rows like `askMove` is.
+    pub fn askSelect(self: *Model, index: usize) bool {
+        self.askLock();
+        defer self.askUnlock();
+        if (!self.ask_active or self.ask_typing) return false;
+        const rows = self.ask_options.items.len + 1; // + the "Other" row
+        if (index >= rows) return false;
+        if (self.ask_sel == index) return false;
+        self.ask_sel = index;
+        self.dirty = true;
+        return true;
+    }
+
+    /// Mouse over the open ask menu: hover highlights, a left click answers
+    /// the row (the same as Enter on it). The rows come from the last draw
+    /// (`ask_hit`), so the pointer can never answer a row that is not painted.
+    pub fn askHandleMouse(self: *Model, m: vaxis.Mouse) bool {
+        if (m.row < 0 or m.col < 0) return false;
+        const row: u16 = @intCast(m.row);
+        const col: u16 = @intCast(m.col);
+        if (col < self.ask_hit.left or col >= self.ask_hit.right) return false;
+        var hit_index: ?usize = null;
+        for (self.ask_hit.valid, 0..) |ok, i| {
+            if (ok and self.ask_hit.rows[i] == row) {
+                hit_index = i;
+                break;
+            }
+        }
+        const idx = hit_index orelse return false;
+        switch (m.type) {
+            .motion => return self.askSelect(idx),
+            .press => {
+                if (m.button != .left) return false;
+                _ = self.askSelect(idx);
+                // A stale click map must not answer whatever happens to be
+                // selected now.
+                if (self.askSelection() != idx) return false;
+                return self.askAnswerSelected();
+            },
+            else => return false,
+        }
+    }
+
     /// Answers option `index` directly (the `1..5` keys). The panel owns those
     /// keys while a choice is open, so a numbered shortcut cannot leak into the
     /// composer. Returns false for an index that is not on the table.
@@ -5885,18 +6276,17 @@ pub const Model = struct {
     }
 
 
-    /// The opening screen: a hero, not a logo.
+    /// The opening screen: a hero with the wordmark on top.
     ///
-    /// This replaces a five-row ASCII wordmark. The measurements that killed
-    /// the art are in AGENTS.md and they still hold: `▀` and `▄` paint HALF a
-    /// cell, `#` at 12 rows high reads as a smudge, and "a TUI header is read in
-    /// the first half second" — five rows of `#` is five rows of nothing before
-    /// the user has typed anything.
+    /// The art is a LINE font (`─ │ ╭ ╮ ╰ ╯ ╱`, six columns per letter), not a
+    /// `#` raster and not full blocks: AGENTS.md records that `▀`/`▄` paint
+    /// HALF a cell and that a 12-row `#` reads as a smudge. A flat line drawing
+    /// does not depend on how the font fills a cell.
     ///
-    /// What replaces it is TYPE, and a reason to be here: the wordmark, one
-    /// line of what this is, and the four commands that are actually useful in
-    /// the first thirty seconds. That last part is the part the ASCII never was:
-    /// it earned its rows.
+    /// Below it is TYPE, and a reason to be here: one line of what this is,
+    /// and the four commands that are actually useful in the first thirty
+    /// seconds. That last part is the part the ASCII never was: it earned its
+    /// rows.
     ///
     /// Three tones, from the paragraph's own `base` and `mood` slots plus the
     /// `*…*` mark. The `.banner` kind used to paint EVERYTHING in the brand
@@ -9242,6 +9632,41 @@ pub const Model = struct {
             self.askActive() or self.permActive();
     }
 
+    /// Shape of the mouse pointer for the cell under it: a hand over anything
+    /// clickable, a text cursor over the composer's text. Cosmetic and allowed
+    /// to be approximate: it decides nothing, the hit tests do.
+    pub fn mouseShape(self: *Model, m: vaxis.Mouse) vaxis.Mouse.Shape {
+        if (m.row < 0 or m.col < 0) return .default;
+        const row: u16 = @intCast(m.row);
+        const col: u16 = @intCast(m.col);
+        if (self.pal.active) {
+            return if (palette.hitTest(&self.pal, self.frame_w, self.frame_h, row, col) != null) .pointer else .default;
+        }
+        if (self.pickerActive()) {
+            return if (self.pickerHitTest(self.frame_w, self.frame_h, row) != null) .pointer else .default;
+        }
+        if (self.askActive()) {
+            for (self.ask_hit.valid, 0..) |ok, i| {
+                if (ok and self.ask_hit.rows[i] == row and col >= self.ask_hit.left and col < self.ask_hit.right) return .pointer;
+            }
+            return .default;
+        }
+        if (self.permActive()) {
+            for (0..self.perm_hit.n) |i| {
+                if (self.perm_hit.rows[i] == row and col >= self.perm_hit.x0[i] and col < self.perm_hit.x1[i]) return .pointer;
+            }
+            return .default;
+        }
+        if (self.file_ed_active) {
+            return if (self.fileEditorLineAt(row) != null) .text else .default;
+        }
+        if (self.ac.active and matchCount(self) > 0) {
+            const item_rows: u16 = @intCast(@min(matchCount(self), self.ac.max_visible));
+            if (row >= self.ac_top and row - self.ac_top < item_rows) return .pointer;
+        }
+        return if (self.inputPosAt(m, false) != null) .text else .default;
+    }
+
     /// Wheel inside an open modal. Lists scroll their selection, the pill
     /// viewer pages its body, and every other surface simply consumes it: the
     /// one thing it must never do is move the hidden transcript.
@@ -9487,6 +9912,17 @@ pub const Model = struct {
 
     pub fn pushNotifTone(self: *Model, text: []const u8, tone: Notification.Tone) void {
         if (text.len == 0) return;
+        // The same message twice in a row is ONE message: refresh its clock
+        // instead of stacking a duplicate (two identical boxes read as a bug).
+        if (self.notification_len > 0) {
+            const last = &self.notifications[self.notification_len - 1];
+            if (std.mem.eql(u8, last.slice(), text)) {
+                last.frames = 240;
+                last.tone = tone;
+                self.requestRedraw();
+                return;
+            }
+        }
         if (self.notification_len == max_notifications) {
             // Drop oldest: shift left.
             var i: usize = 1;
@@ -9643,8 +10079,11 @@ pub const Model = struct {
                 // budget is computed from, and dropping it here is what kept the
                 // budget at 128k for every model.
                 // If the model belongs to a different provider, switch to it first.
+                // The switch is QUIET: the model toast below is the one that
+                // matters, and three stacked notifications for one pick read
+                // as noise.
                 if (mo.provider.len > 0 and !std.mem.eql(u8, mo.provider, agent.cur_provider_id)) {
-                    try agent.applyProvider(self, mo.provider);
+                    try agent.applyProviderQuiet(self, mo.provider);
                 }
                 try agent.applyModel(self, mo.id, mo.ctx_tokens);
             },
@@ -10150,7 +10589,14 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
         ctx.redraw = true;
         return true;
     }
-    if (k.matches(vaxis.Key.delete, .{}) or k.matches('d', .{ .ctrl = true })) {
+    if (k.matches(vaxis.Key.delete, .{})) {
+        // Ctrl/Alt+Delete is the forward twin of Ctrl+Backspace.
+        if (k.mods.ctrl or k.mods.alt) self.ed.deleteWordAfter() else self.ed.deleteAfter();
+        syncAutocomplete(self);
+        ctx.redraw = true;
+        return true;
+    }
+    if (k.matches('d', .{ .ctrl = true })) {
         self.ed.deleteAfter();
         syncAutocomplete(self);
         ctx.redraw = true;
@@ -11561,6 +12007,20 @@ fn dimBackdrop(p: *Painter) void {
 
 /// Paints one composer row with the selected range emphasized. `row_off` and
 /// the selection are in the same composed-text coordinates.
+/// Column of byte offset `pos` inside the row `piece`, measured with the same
+/// `Measurer` the wrap used.
+fn columnWithin(text: []const u8, piece: ed.Row, pos: usize, meas: ed.Measurer) u16 {
+    var col: u16 = 0;
+    var i = piece.offset;
+    const stop = @min(pos, piece.offset + piece.bytes.len);
+    while (i < stop) {
+        const st = meas.s(text, i);
+        col += st.cols;
+        i = st.end;
+    }
+    return col;
+}
+
 fn paintComposerRowSel(
     p: *Painter,
     col: u16,
@@ -11702,31 +12162,67 @@ pub fn drawCopyToast(p: *Painter, width: u16, height: u16, text: []const u8) voi
 }
 
 /// 33.9: transient notification toast, absolutely positioned at (top-right, y).
-pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const u8, tone: Notification.Tone, y: u16) void {
-    if (width < 10 or height < 4) return;
+///
+/// The text is WRAPPED (up to three lines) instead of cut at a fixed column,
+/// and every toast is the same width: a message clipped mid-sentence ("That
+/// model was from another provider; /model picks one from") reads as a
+/// rendering bug, and a stack of differently-sized boxes reads as debris
+/// instead of a stack. Returns the rows consumed (0 = nothing was drawn).
+pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const u8, tone: Notification.Tone, y: u16) u16 {
+    if (width < 10 or height < 4) return 0;
     const pad: u16 = 2;
-    const toast_h: u16 = 3;
-    if (y + toast_h >= height) return;
-    const max_text_w: u16 = if (width > 2 * pad + 10) width - 2 * pad - 6 else 8;
-    // Measure COLUMNS, not bytes: clipping a UTF-8 notification by byte count
-    // cut graphemes in half and painted U+FFFD into the toast.
-    var cols: u16 = 0;
-    var it = vaxis.unicode.graphemeIterator(text);
-    while (it.next()) |g| {
-        cols += p.measure(g.bytes(text));
-        if (cols >= 60) {
-            cols = 60;
-            break;
+    const avail: u16 = width -| 2 * pad;
+    const toast_w: u16 = @min(avail, 66);
+    if (toast_w < 12) return 0;
+    const inner_w: u16 = toast_w - 6;
+
+    // Wrap by COLUMNS and graphemes, breaking at spaces when there is one.
+    var lines: [3][]const u8 = undefined;
+    var line_count: usize = 0;
+    var rest = text;
+    while (rest.len > 0 and line_count < lines.len) {
+        var cols: u16 = 0;
+        var cut: usize = 0;
+        var last_space: ?usize = null;
+        var it = vaxis.unicode.graphemeIterator(rest);
+        while (it.next()) |g| {
+            const b = g.bytes(rest);
+            const gw = p.measure(b);
+            if (cols + gw > inner_w) break;
+            cols += gw;
+            cut += b.len;
+            if (b.len == 1 and b[0] == ' ') last_space = cut;
         }
+        if (cut == 0) break;
+        var take = cut;
+        if (cut < rest.len) {
+            if (last_space) |sp| take = sp;
+        }
+        lines[line_count] = rest[0..take];
+        line_count += 1;
+        rest = rest[take..];
+        while (rest.len > 0 and rest[0] == ' ') rest = rest[1..];
     }
-    const text_w: u16 = @min(cols, max_text_w);
-    const toast_w: u16 = @min(@max(text_w + 6, 22), width -| 2 * pad);
+    if (line_count == 0) return 0;
+    // There is more text than the three lines can hold: say so on the last one
+    // instead of silently dropping it.
+    var last_line_buf: [96]u8 = undefined;
+    if (rest.len > 0) {
+        const last = lines[line_count - 1];
+        const n = @min(last.len, last_line_buf.len - 3);
+        @memcpy(last_line_buf[0..n], last[0..n]);
+        @memcpy(last_line_buf[n .. n + 3], "\u{2026}");
+        lines[line_count - 1] = last_line_buf[0 .. n + 3];
+    }
+
+    const toast_h: u16 = @intCast(line_count + 2);
+    if (y + toast_h > height) return 0;
     const toast_x: u16 = width -| toast_w -| pad;
 
     drawRoundedBox(p, toast_x, y, toast_w, toast_h, theme.code_bg, theme.line_bright);
 
-    // A structured tone glyph, then left-aligned text clipped by GRAPHEMES
-    // through putClipped. No severity is sniffed out of the rendered string.
+    // A structured tone glyph, then left-aligned text. No severity is sniffed
+    // out of the rendered string.
     const glyph: []const u8 = switch (tone) {
         .info => "·",
         .ok => "✓",
@@ -11739,10 +12235,11 @@ pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const
         .warn => theme.warn,
         .err => theme.err,
     };
-    const inner_w: u16 = if (toast_w > 6) toast_w - 6 else 0;
-    if (inner_w == 0) return;
     _ = p.putClipped(toast_x + 2, y + 1, glyph, 2, glyph_style);
-    _ = p.putClipped(toast_x + 4, y + 1, text, inner_w, theme.ink);
+    for (lines[0..line_count], 0..) |line, i| {
+        _ = p.putClipped(toast_x + 4, y + 1 + @as(u16, @intCast(i)), line, inner_w, theme.ink);
+    }
+    return toast_h;
 }
 
 /// The prompt. No box, no borders, no top rule of its own: the hairline above
@@ -11859,28 +12356,14 @@ pub fn drawInput(
     var tags: std.ArrayList(u8) = .empty;
     var tag_count: usize = 0;
     {
-        var i: usize = 0;
-        while (i < self.draft_images.len) : (i += 1) {
-            const img = self.draft_images.images[i];
-            const base = if (img.path.len > 0) std.fs.path.basename(img.path) else "image";
-            tags.appendSlice(p.arena, "[") catch {};
-            tags.appendSlice(p.arena, base) catch {};
-            tags.appendSlice(p.arena, "] ") catch {};
-            tag_count += 1;
-        }
+        self.appendImageTags(&tags, p.arena);
+        tag_count = self.draft_images.len;
     }
     const tag_text: []const u8 = if (tag_count == 0) "" else tags.items;
     var disp_all: []const u8 = disp_text;
     if (tag_count > 0) {
         const sep: []const u8 = if (disp_text.len > 0) "\n" else "";
         disp_all = std.mem.concat(p.arena, u8, &.{ tag_text, sep, disp_text }) catch disp_text;
-    }
-    // Rows the tag block costs, for the cursor mapping: the tags wrap too at
-    // narrow widths, and the typed text starts one row after wherever they end.
-    var tag_rows: usize = 0;
-    if (tag_count > 0) {
-        var tri = ed.RowIter.init(tag_text, ed_w, meas);
-        while (tri.next() != null) tag_rows += 1;
     }
     // Wrap the text into rows, counting them FIRST so the window can be
     // bottom-anchored: the cursor is at the end of what you are typing, and
@@ -11908,10 +12391,28 @@ pub fn drawInput(
     // A selection wins over the pill and find paints: it is the range the next
     // key will replace.
     const sel_now = self.ed.selectionRange();
+    // The caret in DISPLAY coordinates (tags included) and the row/col it
+    // lands on. It is resolved during the paint walk below instead of with a
+    // second full `cursorRowCol` pass: the window is bottom-anchored, so every
+    // row up to the caret is visited before the walk can stop.
+    const cursor_disp = self.input_text_start + self.ed.cursor;
+    var caret: ?ed.CursorPos = null;
+    var caret_boundary: ?ed.CursorPos = null;
     {
         var rit = ed.RowIter.init(disp_all, ed_w, meas);
         var idx: usize = 0;
         while (rit.next()) |piece| : (idx += 1) {
+            const piece_end = piece.offset + piece.bytes.len;
+            if (caret == null) {
+                if (cursor_disp < piece_end) {
+                    caret = .{ .row = idx, .col = columnWithin(disp_all, piece, cursor_disp, meas) };
+                } else if (cursor_disp == piece_end) {
+                    // A wrap point belongs to the END of this row unless a
+                    // later row actually contains the caret (same rule as
+                    // `cursorRowCol`).
+                    caret_boundary = .{ .row = idx, .col = columnWithin(disp_all, piece, piece_end, meas) };
+                }
+            }
             if (idx < first) continue;
             const i = idx - first;
             if (i >= input_h) break;
@@ -11924,7 +12425,12 @@ pub fn drawInput(
             const row = top + @as(u16, @intCast(i));
             const text_style: vaxis.Style = .{ .fg = theme.input_text.fg };
             if (sel_now) |r| {
-                paintComposerRowSel(p, 3, row, piece.bytes, piece.offset, ed_w, text_style, theme.selected, r.start + self.input_text_start, r.end + self.input_text_start);
+                // A selection is a BAND, not just brighter text: it is the
+                // range the next key replaces, and it has to be obvious at a
+                // glance. Same faint brand fill as the selected rows.
+                var sel_style = theme.selected;
+                sel_style.bg = theme.brand_faint.fg;
+                paintComposerRowSel(p, 3, row, piece.bytes, piece.offset, ed_w, text_style, sel_style, r.start + self.input_text_start, r.end + self.input_text_start);
             } else if (find_q) |q| {
                 paintComposerRowFind(p, 3, row, piece.bytes, piece.offset, ed_w, text_style, theme.search_match_current, disp_text, self.input_text_start, q);
             } else {
@@ -11955,14 +12461,20 @@ pub fn drawInput(
     // visible window (the user moved it above the scrolled rows) there is no
     // cell to anchor it to, and the accent bar already marks the composer.
     {
-        const cc = self.ed.cursorRowCol(ed_w, meas);
-        // The typed text sits `tag_rows` below the top of the box: the visual
-        // row of the cursor is the editor's row PLUS the tag block.
-        const vrow = cc.row + tag_rows;
-        if (vrow >= first and vrow < first + input_h and vrow < total_rows) {
+        // An empty draft with tags: the caret sits on the row AFTER the tags,
+        // because the first typed character opens a new row (the separator is
+        // only added once there is text).
+        const after_tags = tag_count > 0 and disp_text.len == 0;
+        const cc = if (caret) |c|
+            c
+        else if (after_tags)
+            ed.CursorPos{ .row = total_rows, .col = 0 }
+        else
+            caret_boundary orelse ed.CursorPos{ .row = total_rows, .col = 0 };
+        if (cc.row >= first and cc.row < first + input_h) {
             const col = 3 + @min(cc.col, ed_w - 1);
             surface.cursor = .{
-                .row = top + @as(u16, @intCast(vrow - first)),
+                .row = top + @as(u16, @intCast(cc.row - first)),
                 .col = col,
             };
         }
@@ -12067,11 +12579,15 @@ fn putStyled(
     return x;
 }
 
-/// A file path: directories dim, file name in the accent, matches bold.
-fn putMatchPath(p: *Painter, col: u16, row: u16, path: []const u8, positions: []const u32, selected: bool) u16 {
+/// A file path: directories dim, file name in the accent, matches bold. `bg`
+/// is the band of the selected row (`.default` when the row is not selected),
+/// carried into every run so the highlight has no holes.
+fn putMatchPath(p: *Painter, col: u16, row: u16, path: []const u8, positions: []const u32, selected: bool, bg: vaxis.Color) u16 {
     const name_start: usize = if (std.mem.lastIndexOfScalar(u8, path, '/')) |s| s + 1 else 0;
-    const base = if (selected) theme.selected else theme.dim;
-    const name = if (selected) theme.selected else theme.accent;
+    var base = if (selected) theme.selected else theme.dim;
+    var name = if (selected) theme.selected else theme.accent;
+    base.bg = bg;
+    name.bg = bg;
     return putStyled(p, col, row, path, positions, base, name, name_start);
 }
 
@@ -12085,6 +12601,7 @@ pub fn drawAutocomplete(
     total: usize,
 ) void {
     if (width < 10 or rows < 2) return;
+    self.ac_top = top;
     p.fillRange(0, width, top, " ", .{});
     // The bottom row is the FOOTER, not a bare rule: it carries the count. The
     // rule is kept underneath the text of that same row so the popup still has a
@@ -12103,6 +12620,11 @@ pub fn drawAutocomplete(
     // of files" report. A picker that lies about its size is worse than none.
     const item_rows = rows - 1;
     const hidden = if (total > item_rows) total - item_rows else 0;
+    // The band of a selected row: the same faint brand fill the file editor
+    // uses for its selection. It is a BACKGROUND here (not only a brighter
+    // foreground) because a list of buttons has to show which button is
+    // pressed, and the terminal's own background is not a highlight.
+    const sel_bg = theme.brand_faint.fg;
     for (0..item_rows) |i| {
         const label = matchLabel(self, first + i) orelse break;
         const y = top + @as(u16, @intCast(i));
@@ -12110,20 +12632,32 @@ pub fn drawAutocomplete(
         // The marker has its own column: `▸ label`, and every row's label
         // starts at the same place.
         const label_col: u16 = 2;
-        if (is_sel) _ = p.putText(0, y, "▸", theme.brand_bold);
+        // Every run on the selected row carries the SAME background: the row is
+        // filled first and each style below keeps that bg, so no segment
+        // punches a hole in the highlight.
+        var st_marker = theme.brand_bold;
+        var st_label = if (is_sel) theme.selected else theme.accent;
+        var st_desc = theme.dim;
+        if (is_sel) {
+            p.fillRange(0, width, y, " ", .{ .bg = sel_bg });
+            st_marker.bg = sel_bg;
+            st_label.bg = sel_bg;
+            st_desc.bg = sel_bg;
+            _ = p.putText(0, y, "▸", st_marker);
+        }
         // `@` paths are already prefixed in the label? No: the label is the raw
         // path, the `@` is drawn dim so the mention form is visible. The path is
         // painted run by run so that the characters the query matched are bold:
         // with 40 candidates, "this row is here because of `edt`" is the thing
         // that lets you pick without reading every one.
         if (self.ac.mode == .file) {
-            _ = p.putText(label_col, y, "@", if (is_sel) theme.selected else theme.dim);
+            _ = p.putText(label_col, y, "@", if (is_sel) st_label else theme.dim);
             var hbuf: [128]u32 = undefined;
             const q = acPrefix(self) orelse "";
             const hn = fuzzy.highlightPositions(label, q, &hbuf) orelse 0;
-            _ = putMatchPath(p, label_col + 1, y, label, hbuf[0..hn], is_sel);
+            _ = putMatchPath(p, label_col + 1, y, label, hbuf[0..hn], is_sel, if (is_sel) sel_bg else .default);
         } else {
-            _ = p.putText(label_col, y, label, if (is_sel) theme.selected else theme.accent);
+            _ = p.putText(label_col, y, label, st_label);
         }
         const desc: []const u8 = switch (self.ac.mode) {
             .command => agentCommandDesc(label),
@@ -12147,7 +12681,7 @@ pub fn drawAutocomplete(
                 const avail: u16 = width - start - 1;
                 var db: [textcap.scratchFor(160)]u8 = undefined;
                 const d = textcap.clipInto(desc, avail, &db);
-                _ = p.putClipped(start, y, d, avail, theme.dim);
+                _ = p.putClipped(start, y, d, avail, st_desc);
             }
         }
     }
@@ -12681,7 +13215,11 @@ pub fn drawPermissionModal(
     suggestion: []const u8,
     detail_scroll: usize,
     focus: Model.PermAnswer,
+    hit: ?*Model.PermHit,
 ) void {
+    // The click map is rebuilt every frame: a stale span would answer an
+    // option that is no longer painted there.
+    if (hit) |h| h.* = .{};
     // Backdrop: everything under the dialog fades. Without it the hero text
     // peeks around the box at the same strength as the question, and two text
     // layers on one row read as a rendering bug.
@@ -12842,17 +13380,27 @@ pub fn drawPermissionModal(
     const suggestion_label_text = if (allow_always) suggestion_label(suggestion, &suggestion_buf) else "";
     var ox: u16 = x + inner_x_pad;
     const right_edge: u16 = x + w -| 2;
+    // The options row is ONE toolbar band: the answers are buttons, and a
+    // row of buttons on the terminal's own background reads as prose. Every
+    // run painted on it below keeps this background.
+    const opts_band = theme.brand_faint.fg;
+    p.fillRange(x + inner_x_pad, right_edge, opts_y, " ", .{ .bg = opts_band });
     for (opts, 0..) |o, i| {
         if (ox >= right_edge) break;
+        const seg_start = ox;
         const focused = !o.is_cancel and o.answer == focus;
         var key_x = ox;
         if (focused and ox + 2 < right_edge) {
-            _ = p.putClipped(ox, opts_y, "▸ ", 2, theme.brand);
+            var marker_style = theme.brand;
+            marker_style.bg = opts_band;
+            _ = p.putClipped(ox, opts_y, "▸ ", 2, marker_style);
             key_x += 2;
         }
         const key_w = p.measure(o.key);
         if (key_x +| key_w > right_edge) break;
-        _ = p.putClipped(key_x, opts_y, o.key, right_edge -| key_x, if (focused) theme.brand_hi else theme.brand_bold);
+        var key_style = if (focused) theme.brand_hi else theme.brand_bold;
+        key_style.bg = opts_band;
+        _ = p.putClipped(key_x, opts_y, o.key, right_edge -| key_x, key_style);
         ox = key_x +| key_w +| 1;
         if (ox >= right_edge) break;
         var label: []const u8 = if (o.is_always and suggestion_label_text.len > 0) suggestion_label_text else o.label;
@@ -12866,7 +13414,7 @@ pub fn drawPermissionModal(
             if (label.len + tail_w > room) label = "Always allow";
             if (label.len + tail_w > room) label = "allow";
         }
-        const label_style = if (focused)
+        var label_style = if (focused)
             theme.brand
         else if (o.answer == .allow_sandbox)
             theme.ok
@@ -12874,10 +13422,27 @@ pub fn drawPermissionModal(
             theme.err
         else
             theme.brand_soft;
+        label_style.bg = opts_band;
         const label_room: u16 = right_edge -| ox;
         ox = p.putClipped(ox, opts_y, label, label_room, label_style);
+        // Record what this segment decides, for the mouse. Cancel is not a row
+        // the pointer can take: ESC cancels the turn and that path is not
+        // `answerPermission`.
+        if (!o.is_cancel) {
+            if (hit) |cmap| {
+                if (cmap.n < cmap.rows.len and ox > seg_start) {
+                    cmap.rows[cmap.n] = opts_y;
+                    cmap.x0[cmap.n] = seg_start;
+                    cmap.x1[cmap.n] = ox;
+                    cmap.answers[cmap.n] = o.answer;
+                    cmap.n += 1;
+                }
+            }
+        }
         if (i + 1 < opts.len and ox + 4 < right_edge) {
-            ox = p.putClipped(ox, opts_y, "   ", 3, theme.brand_faint);
+            var sep_style = theme.brand_faint;
+            sep_style.bg = opts_band;
+            ox = p.putClipped(ox, opts_y, "   ", 3, sep_style);
         }
     }
 }
@@ -13136,8 +13701,12 @@ pub fn drawAskPanel(
     height: u16,
     snap: AskSnapshot,
     waited_ms: u64,
+    hit: ?*AskHit,
 ) void {
     if (width < 6 or height == 0) return;
+    // The click map is rebuilt every frame: a stale row would answer an
+    // option that is no longer painted there.
+    if (hit) |h| h.* = .{};
 
     // The panel is ONE widget: the question and the options are in the same box,
     // which is what makes it impossible for one to erase the other. It used to be
@@ -13208,10 +13777,23 @@ pub fn drawAskPanel(
             const option = normalizeAskOption(p.arena, raw_label);
             var marker: [16]u8 = undefined;
             const prefix = std.mem.print(&marker, "▸ {d} ", .{idx + 1}) catch "▸ ";
-            const used = p.putClipped(1, compact_row, prefix, compact_w, theme.selected);
+            // The one visible option is the selected button: a band under it.
+            const band = theme.brand_faint.fg;
+            p.fillRange(1, width -| 1, compact_row, " ", .{ .bg = band });
+            var st = theme.selected;
+            st.bg = band;
+            const used = p.putClipped(1, compact_row, prefix, compact_w, st);
             const marker_cols = used - 1;
             const label = askLineForWidth(p, option, compact_w -| marker_cols, p.arena);
-            _ = p.putClipped(used, compact_row, label, compact_w -| marker_cols, theme.selected);
+            _ = p.putClipped(used, compact_row, label, compact_w -| marker_cols, st);
+            if (hit) |h| {
+                if (idx < h.rows.len) {
+                    h.rows[idx] = compact_row;
+                    h.valid[idx] = true;
+                    h.left = 1;
+                    h.right = width -| 1;
+                }
+            }
             compact_row += 1;
         }
         if (compact_row < compact_rows) {
@@ -13301,7 +13883,14 @@ pub fn drawAskPanel(
             if (row >= last_row) break;
             const is_sel = (i == sel);
             const is_other = (i == opts);
-            const style: vaxis.Style = if (is_sel) theme.selected else if (is_other) theme.hint else vaxis.Style{};
+            // The highlighted option is a BUTTON: a band across the panel's
+            // inner width, and every run on it keeps that background.
+            const band = theme.brand_faint.fg;
+            var style: vaxis.Style = if (is_sel) theme.selected else if (is_other) theme.hint else vaxis.Style{};
+            if (is_sel) {
+                p.fillRange(left + 1, left + box_w - 1, row, " ", .{ .bg = band });
+                style.bg = band;
+            }
             var marker: [8]u8 = undefined;
             // Every row is NUMBERED, including the way out of the menu: an
             // unnumbered last row is the one that reads as chrome ("type your own
@@ -13324,7 +13913,19 @@ pub fn drawAskPanel(
             // guidance tells the model to put its own pick first, so row 1 is
             // what Enter takes. It used to be printed INSTEAD of the option (as
             // the picker's `desc`, which also made it read like a longer label).
-            if (keep_tag) _ = p.putClipped(after, row, tag_text, tag_cols, if (is_sel) theme.ok else theme.hint);
+            if (keep_tag) {
+                var tag_style = if (is_sel) theme.ok else theme.hint;
+                if (is_sel) tag_style.bg = band;
+                _ = p.putClipped(after, row, tag_text, tag_cols, tag_style);
+            }
+            if (hit) |h| {
+                if (i < h.rows.len) {
+                    h.rows[i] = row;
+                    h.valid[i] = true;
+                    h.left = inner_col;
+                    h.right = left + box_w - 1;
+                }
+            }
             row += 1;
         }
         // The recommendation is stated, not implied: the guidance tells the model
@@ -13580,6 +14181,8 @@ fn paintEditorColumn(
     label: ?[]const u8,
     search: []const u8,
     search_icase: bool,
+    geom: ?*FileEdGeom,
+    hover_line: ?usize,
 ) void {
     if (width < 8 or rows == 0) return;
     const gutter_digits = @max(diffview.digits(win.last), 1);
@@ -13598,6 +14201,16 @@ fn paintEditorColumn(
         _ = p.putClipped(x + 1, y, name, width -| 2, theme.code_lang);
         start_y = y + 1;
         body_rows = rows -| 1;
+    }
+    // Publish the click-to-line map: same geometry the rows below are painted
+    // with, so a click can never land on a line that is not there.
+    if (geom) |g| {
+        g.* = .{
+            .active = body_rows > 0,
+            .top_row = start_y,
+            .rows = body_rows,
+            .first_line = win.first,
+        };
     }
 
     var state = hl.State{};
@@ -13621,12 +14234,18 @@ fn paintEditorColumn(
         if (changed) bg = change_bg;
         if (selected) bg = select_bg;
         if (is_cursor and !selected) bg = theme.code_border.bg;
+        // Hover is the lightest band of the three (selection > cursor line >
+        // hover), so pointing at a line never hides which line is selected.
+        const is_hover = !selected and !is_cursor and hover_line != null and hover_line.? == ln;
+        if (is_hover) bg = theme.line.fg;
         p.fillRange(x, x + width, row, " ", .{ .bg = bg });
 
         // Sign column: a real change marker, never a decoration on unchanged
         // lines. Without colour the `+` still says what happened.
+        var sign_style = if (changed) theme.diff_add else theme.code_gutter;
+        if (is_hover) sign_style.bg = bg;
         const sign: []const u8 = if (changed) "+" else " ";
-        _ = p.putClipped(x, row, sign, 1, if (changed) theme.diff_add else theme.code_gutter);
+        _ = p.putClipped(x, row, sign, 1, sign_style);
 
         // Right-aligned line number. Manual padding keeps this independent of
         // how many digits the longest line in THIS window has.
@@ -13634,12 +14253,15 @@ fn paintEditorColumn(
         const num = std.fmt.bufPrint(&num_buf, "{d}", .{ln}) catch "";
         const pad = gutter_digits -| num.len;
         var gx = x + 1;
+        var pad_style = theme.code_gutter;
+        if (is_hover) pad_style.bg = bg;
         var k: usize = 0;
         while (k < pad) : (k += 1) {
-            _ = p.putClipped(gx, row, " ", 1, theme.code_gutter);
+            _ = p.putClipped(gx, row, " ", 1, pad_style);
             gx += 1;
         }
-        const num_style: vaxis.Style = if (is_cursor or selected) theme.selected else theme.code_gutter;
+        var num_style: vaxis.Style = if (is_cursor or selected) theme.selected else theme.code_gutter;
+        if (is_hover) num_style.bg = bg;
         _ = p.putClipped(gx, row, num, @intCast(gutter_digits - pad), num_style);
 
         // One highlighter state walks the visible window, so a block comment
@@ -13672,6 +14294,27 @@ fn paintEditorColumn(
                 _ = p.putClipped(text_x + col, row, shown, text_w -| col, hit_style);
             }
         }
+    }
+}
+
+/// One-column scrollbar for the picker when the list does not fit.
+///
+/// The footer says HOW MANY there are; the bar says WHERE you are in them.
+/// Without it a picker showing 9 of 21 rows looks complete.
+fn drawPickerScrollbar(p: *Painter, box_w: u16, content_top: u16, item_rows: usize, first: usize, total: usize, visible: usize) void {
+    if (item_rows == 0 or visible == 0 or total <= visible) return;
+    const x = box_w - 1;
+    var i: usize = 0;
+    while (i < item_rows) : (i += 1) {
+        _ = p.putStable(x, content_top + @as(u16, @intCast(i)), "│", 1, theme.rule);
+    }
+    const h = item_rows;
+    const thumb_len: usize = @max(1, visible * h / total);
+    const max_first: usize = total - visible;
+    const thumb_start: usize = @min(h - thumb_len, first * (h - thumb_len) / @max(max_first, 1));
+    var t: usize = 0;
+    while (t < thumb_len) : (t += 1) {
+        _ = p.putStable(x, content_top + @as(u16, @intCast(thumb_start + t)), "█", 1, theme.brand);
     }
 }
 
@@ -13733,17 +14376,34 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
         const op = Model.fileIntelOpWord(e);
         const selected = i == self.file_board_sel;
         const y = 2 + @as(u16, @intCast(shown * 3));
-        const card_bg: vaxis.Style = if (selected) .{ .bg = theme.brand_faint.fg } else .{ .bg = theme.code_bg.bg };
+        // The selected card is a BAND: the two rows are filled first and every
+        // run painted on them keeps that background, so no text punches a hole.
+        const band = theme.brand_faint.fg;
+        const card_bg: vaxis.Style = if (selected) .{ .bg = band } else .{ .bg = theme.code_bg.bg };
         p.fillRange(1, width -| 1, y, " ", card_bg);
         p.fillRange(1, width -| 1, y + 1, " ", card_bg);
+        var st_marker = if (selected) theme.brand else theme.gutter;
+        var st_text = theme.ink;
+        var st_chip = theme.code_lang;
+        var st_path = if (selected) theme.selected else theme.ink;
+        var st_stat = theme.diff_stat_add;
+        var st_hint = theme.hint;
+        if (selected) {
+            st_marker.bg = band;
+            st_text.bg = band;
+            st_chip.bg = band;
+            st_path.bg = band;
+            st_stat.bg = band;
+            st_hint.bg = band;
+        }
 
-        _ = p.putClipped(2, y, if (selected) "▸" else " ", 1, if (selected) theme.brand else theme.gutter);
-        _ = p.putClipped(4, y, op, 9, theme.ink);
+        _ = p.putClipped(2, y, if (selected) "▸" else " ", 1, st_marker);
+        _ = p.putClipped(4, y, op, 9, st_text);
         var col: u16 = 14;
         if (chip.has) {
-            col = p.putClipped(col, y, "[", 1, theme.code_lang);
-            col = p.putClipped(col, y, chip.label, @intCast(@min(chip.label.len, 12)), theme.code_lang);
-            col = p.putClipped(col, y, "]", 1, theme.code_lang) + 1;
+            col = p.putClipped(col, y, "[", 1, st_chip);
+            col = p.putClipped(col, y, chip.label, @intCast(@min(chip.label.len, 12)), st_chip);
+            col = p.putClipped(col, y, "]", 1, st_chip) + 1;
         }
         // The stats are placed first and the path gets only what is left:
         // shortening to a guessed reserve let the name run INTO the numbers
@@ -13763,9 +14423,9 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
             // into the stats column.
             var clip_buf: [200]u8 = undefined;
             const clipped = textcap.clipInto(shown_path, path_room, &clip_buf);
-            putLinkedText(p, col, y, clipped, if (selected) theme.selected else theme.ink, uri);
+            putLinkedText(p, col, y, clipped, st_path, uri);
         }
-        _ = p.putClipped(stat_x, y, stat, width, theme.diff_stat_add);
+        _ = p.putClipped(stat_x, y, stat, width, st_stat);
 
         // Magnitude bar: proportional to the largest change in THIS board,
         // never an invented number or a fake percentage.
@@ -13773,9 +14433,11 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
         const cells: usize = @min(16, @max(1, total_change * 16 / max_change));
         var bar: std.ArrayList(u8) = .empty;
         for (0..16) |k| bar.appendSlice(p.arena, if (k < cells) "█" else "░") catch {};
-        _ = p.putClipped(5, y + 1, bar.items, 16, if (total_change == 0) theme.gutter else theme.diff_stat_add);
+        var st_bar = if (total_change == 0) theme.gutter else theme.diff_stat_add;
+        if (selected) st_bar.bg = band;
+        _ = p.putClipped(5, y + 1, bar.items, 16, st_bar);
         const add_bar: []const u8 = if (e.added > 0) "added" else "unchanged";
-        _ = p.putClipped(24, y + 1, add_bar, 16, theme.hint);
+        _ = p.putClipped(24, y + 1, add_bar, 16, st_hint);
         shown += 1;
     }
     const foot = height - 1;
@@ -13835,8 +14497,17 @@ pub fn drawListening(p: *Painter, width: u16, height: u16, self: *const Model) v
     for (self.listening.items.items) |*w| {
         if (shown + 2 >= height) break;
         const y = 2 + @as(u16, @intCast(shown * 2));
-        p.fillRange(1, width -| 1, y, " ", .{ .bg = theme.brand_faint.fg });
-        _ = p.putClipped(2, y, "◉", 1, theme.brand);
+        // The watched-task row is a band, and every run on it keeps the band
+        // background: a fill with foreground-only text punches holes in it.
+        const band = theme.brand_faint.fg;
+        p.fillRange(1, width -| 1, y, " ", .{ .bg = band });
+        var st_icon = theme.brand;
+        var st_text = theme.ink;
+        var st_age = theme.hint;
+        st_icon.bg = band;
+        st_text.bg = band;
+        st_age.bg = band;
+        _ = p.putClipped(2, y, "◉", 1, st_icon);
         var label: [160]u8 = undefined;
         const text = std.mem.print(&label, "{s} {d} · {s}", .{ w.kind.word(), w.id, w.labelOf() }) catch "";
         var dur_buf: [24]u8 = undefined;
@@ -13852,9 +14523,9 @@ pub fn drawListening(p: *Painter, width: u16, height: u16, self: *const Model) v
         const avail: u16 = if (width > label_x + right_pad) width - label_x - right_pad else 1;
         var cbuf: [textcap.scratchFor(200)]u8 = undefined;
         const clipped = textcap.clipInto(text, avail, &cbuf);
-        _ = p.putClipped(label_x, y, clipped, avail, theme.ink);
+        _ = p.putClipped(label_x, y, clipped, avail, st_text);
         if (age.len > 0) {
-            _ = p.putClipped(width -| (age_w + 2), y, age, width, theme.hint);
+            _ = p.putClipped(width -| (age_w + 2), y, age, width, st_age);
         }
         shown += 1;
     }
@@ -13894,21 +14565,34 @@ pub fn drawQueueView(p: *Painter, width: u16, height: u16, self: *const Model) v
         const it = self.queue_view_items.items[idx];
         const y = 2 + @as(u16, @intCast(i));
         const sel = idx == self.queue_view_sel;
-        if (sel) p.fillRange(1, width -| 1, y, " ", .{ .bg = theme.brand_faint.fg });
-        _ = p.putClipped(2, y, if (sel) "\u{25b8}" else " ", 1, theme.brand);
+        const band = theme.brand_faint.fg;
+        var st_marker = theme.brand;
+        var st_num = theme.hint;
+        var st_mode = theme.dim;
+        var st_text = if (sel) theme.selected else theme.ink;
+        var st_more = theme.hint;
+        if (sel) {
+            p.fillRange(1, width -| 1, y, " ", .{ .bg = band });
+            st_marker.bg = band;
+            st_num.bg = band;
+            st_mode.bg = band;
+            st_text.bg = band;
+            st_more.bg = band;
+        }
+        _ = p.putClipped(2, y, if (sel) "\u{25b8}" else " ", 1, st_marker);
         var nb: [16]u8 = undefined;
         const num = std.mem.print(&nb, "{d}", .{idx + 1}) catch "";
-        _ = p.putClipped(4, y, num, 4, theme.hint);
+        _ = p.putClipped(4, y, num, 4, st_num);
         const mode: []const u8 = switch (it.mode) {
             .normal => "turn",
             .pipeline => "pipe",
             .review => "review",
         };
-        _ = p.putClipped(8, y, mode, 7, theme.dim);
+        _ = p.putClipped(8, y, mode, 7, st_mode);
         // One line per row: the first one. The full text is what Enter edits.
         const end = std.mem.indexOfScalar(u8, it.text, '\n') orelse it.text.len;
-        const x = p.putClipped(16, y, it.text[0..end], width -| 18, if (sel) theme.selected else theme.ink);
-        if (end < it.text.len and x + 1 < width) _ = p.putText(x, y, "\u{2026}", theme.hint);
+        const x = p.putClipped(16, y, it.text[0..end], width -| 18, st_text);
+        if (end < it.text.len and x + 1 < width) _ = p.putText(x, y, "\u{2026}", st_more);
     }
 
     const foot = height - 1;
@@ -14221,8 +14905,20 @@ pub fn drawDashboard(p: *Painter, width: u16, height: u16, self: *Model) void {
     }
 }
 
-pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) void {
+/// Where the file editor's text pane landed on screen: the click-to-line map.
+/// The draw owns the layout, so it is the one that publishes it.
+pub const FileEdGeom = struct {
+    active: bool = false,
+    top_row: u16 = 0,
+    rows: usize = 0,
+    first_line: usize = 0,
+};
+
+pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *Model) void {
     if (!self.file_ed_active) return;
+    // The click map is rebuilt every frame: a stale row would jump the caret
+    // to a line that is no longer painted there.
+    self.file_ed_geom = .{};
     if (width < 30 or height < 10) {
         // Never make an interactive surface vanish silently. A full-surface
         // review view needs room for a gutter, a code row and two bars, and
@@ -14262,8 +14958,19 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
     // ── always-visible shortcuts: discoverability is the UX ──────
     p.fillRange(0, width, 1, " ", .{ .bg = status_bg });
     {
+        // Contextual, not a wall: the keys that matter in the mode you are
+        // in. The old single line was longer than most terminals and got
+        // clipped, so the tail (the ones you needed) was the part lost.
+        const hint: []const u8 = if (self.file_ed_visual)
+            "visual: y stage in prompt · d delete · Ctrl+C copy · Shift+click extends · Esc cancel"
+        else if (self.file_ed_search_active or self.file_ed_search_len > 0)
+            "search: n/N next/prev · Ctrl+F new search · Ctrl+I case · Esc close"
+        else switch (self.file_ed_pane) {
+            .code => "Ctrl+S save · Ctrl+F find · v select · Ctrl+G line · Ctrl+D del line · Alt+↑↓ move · Ctrl+Enter prompt · Esc close",
+            .diff => "diff vs opened · Ctrl+R split · v select · Ctrl+Enter prompt · Esc close",
+            .split => "opened | current · Ctrl+R code · v select · Ctrl+Enter prompt · Esc close",
+        };
         // Ellipsis, not a half word: the hint is the discoverability.
-        const hint = "Ctrl+S save · Ctrl+R view · Ctrl+F find · v select · Ctrl+G line · Ctrl+D del line · Alt+↑↓ move · Ctrl+Enter prompt · Esc close";
         var hbuf: [textcap.scratchFor(200)]u8 = undefined;
         const shown = textcap.clipInto(hint, width -| 2, &hbuf);
         _ = p.putClipped(1, 1, shown, width -| 2, theme.key_hint);
@@ -14285,15 +14992,15 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
         const no_marks: []const fileview.Mark = &.{};
         p.fillRange(0, width, 2, " ", theme.code_bg);
         _ = p.putClipped(1, 2, "OPENED", half -| 2, theme.code_lang);
-        _ = p.putClipped(half + 2, 2, "CURRENT", half -| 2, theme.code_lang);
+        _ = p.putClipped(half + 2, 2, "CURRENT", width -| (half + 2), theme.code_lang);
         const body_y: u16 = 3;
-        const body_rows: usize = if (height > 5) height - 5 else 1;
+        const body_rows: usize = if (height > 4) height - 4 else 1;
         const left_win = fileview.windowFor(baseline, cursor_line, body_rows);
-        paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null, "", false);
-        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, half -| 1, sel, cursor_line, null, search_text, self.file_ed_search_icase);
+        paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null, "", false, null, null);
+        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, width -| (half + 1), sel, cursor_line, null, search_text, self.file_ed_search_icase, &self.file_ed_geom, self.file_ed_hover_line);
     } else {
         paintEditorColumn(p, text, self.file_ed_marks, lang, win, 0, 2, rows, width, sel, cursor_line,
-            if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null, search_text, self.file_ed_search_icase);
+            if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null, search_text, self.file_ed_search_icase, &self.file_ed_geom, self.file_ed_hover_line);
     }
 
     // ── status bar: notice + selection + mode ────────────────────
@@ -14656,10 +15363,12 @@ pub fn drawStateFooter(
         right[rn] = .{ .text = owned, .style = theme.brand };
         rn += 1;
     }
+    // Full words, not `cmp`/`verb`: the chip is the only place the mode is
+    // named, and an abbreviation nobody can expand is not a label.
     const mode_label: []const u8 = switch (self.outputMode()) {
-        .compact => "cmp",
+        .compact => "compact",
         .clean => "clean",
-        .verbose => "verb",
+        .verbose => "verbose",
     };
     if (rn + 2 < right.len) {
         right[rn] = .{ .text = " · ", .style = theme.line };
@@ -15519,6 +16228,21 @@ pub fn drawSettingsScreen(p: *Painter, m: *Model, width: u16, height: u16) void 
     _ = p.putText(2, height - 1, "Esc: close · changes apply now and are saved to config.json", theme.ink3);
 }
 
+/// Rows available for the picker list, from the same box geometry
+/// `drawPicker` uses (divider, title and filter above; footer below).
+///
+/// It is a function because THREE places have to agree: the draw, the
+/// selection/scroll math and the mouse hit test. They were hard-coded to 10
+/// while only 9 rows were painted, so the highlighted row could be off screen.
+fn pickerRowsFor(height: u16, preview: bool) usize {
+    const desired_h: u16 = @as(u16, if (preview) 20 else 13);
+    const bottom: u16 = if (height > 4) height - 4 else height;
+    var box_h: u16 = @min(desired_h, bottom);
+    if (box_h < 7) box_h = @min(@as(u16, 7), bottom);
+    if (box_h < 6) return 0;
+    return box_h - 4;
+}
+
 pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void {
     const is_sessions = ps.tag == sessions_picker_tag;
     // Bottom-anchored modal pane (33.5): keeps 2 transcript rows visible above a ▔ divider.
@@ -15569,7 +16293,7 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
     // Layout: divider/title/filter/content/footer
     const content_top = y0 + 3;
     const footer_row = y0 + box_h - 1;
-    const item_rows: usize = if (footer_row > content_top) footer_row - content_top else 0;
+    const item_rows: usize = pickerRowsFor(height, ps.preview);
 
     if (ps.preview and ps.preview_lines.len > 0) {
         // In-place preview (29.4): same markdown parser/styles, never a summary.
@@ -15598,9 +16322,18 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
             const row = content_top + @as(u16, @intCast(i));
             if (row >= footer_row) break;
             const is_sel = ps.first_visible + i == ps.sel;
+            // A selected row is ONE band: the row is filled first and every
+            // run below keeps that background, so no segment punches a hole.
+            const band = theme.brand_faint.fg;
+            var st_marker = theme.brand_bold;
+            var st_label = if (is_sel) theme.selected else theme.text;
+            var st_desc = theme.dim;
             if (is_sel) {
-                p.fillRange(x0, x0 + box_w, row, " ", theme.selected);
-                _ = p.putText(x0 + 1, row, "▸", theme.brand_bold);
+                p.fillRange(x0, x0 + box_w, row, " ", .{ .bg = band });
+                st_marker.bg = band;
+                st_label.bg = band;
+                st_desc.bg = band;
+                _ = p.putText(x0 + 1, row, "▸", st_marker);
             } else {
                 p.fillRange(x0, x0 + box_w, row, " ", .{});
             }
@@ -15614,18 +16347,19 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
                 row,
                 it.label,
                 hbuf[0..hn],
-                if (is_sel) theme.selected else theme.text,
+                st_label,
                 null,
                 0,
             );
             if (it.desc.len > 0) {
-                after = p.putText(after, row, "  ", if (is_sel) theme.selected else theme.dim);
+                after = p.putText(after, row, "  ", st_desc);
                 const avail: u16 = if (after < box_w - 2) box_w - 2 - after else 0;
                 var dbuf: [textcap.scratchFor(256)]u8 = undefined;
                 const shown = textcap.clipInto(it.desc, avail, &dbuf);
-                _ = p.putClipped(after, row, shown, avail, if (is_sel) theme.selected else theme.dim);
+                _ = p.putClipped(after, row, shown, avail, st_desc);
             }
         }
+        drawPickerScrollbar(p, box_w, content_top, item_rows, ps.first_visible, ps.total, ps.items.len);
     }
 
     // footer (29.4): must say when esc clears filter
