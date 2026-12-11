@@ -2170,6 +2170,37 @@ test "file editor: Ctrl+C copies the selection and does not close the editor" {
 }
 
 
+test "file editor: a click puts the caret on that line and a drag selects lines" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const path = "/tmp/zode-file-editor-mouse.txt";
+    const io = std.testing.io;
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "one\ntwo\nthree\nfour" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    _ = try drawTest(&m, a, 100, 24);
+    try std.testing.expect(m.file_ed_geom.active);
+
+    const g = m.file_ed_geom;
+    // Third painted row = third line.
+    const third_row: i16 = @intCast(g.top_row + 2);
+    try std.testing.expect(m.fileEditorHandleMouse(.{ .type = .press, .button = .left, .row = third_row, .col = 5, .mods = .{} }));
+    try std.testing.expectEqual(@as(usize, 2), m.file_ed.cursorLine()); // 0-based
+    try std.testing.expect(!m.file_ed_visual);
+
+    // Drag back to the first row: lines 1..3 selected.
+    const first_row: i16 = @intCast(g.top_row);
+    try std.testing.expect(m.fileEditorHandleMouse(.{ .type = .drag, .button = .left, .row = first_row, .col = 5, .mods = .{} }));
+    try std.testing.expect(m.file_ed_visual);
+    try std.testing.expectEqual(@as(usize, 1), m.file_ed_sel.?.first);
+    try std.testing.expectEqual(@as(usize, 3), m.file_ed_sel.?.last);
+}
+
 test "file editor: Ctrl+G 2-3 selects a range and Ctrl+Enter stages it in the prompt" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

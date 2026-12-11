@@ -706,6 +706,9 @@ pub const Model = struct {
     file_ed_visual: bool = false,
     file_ed_anchor: usize = 0,
     file_ed_sel: ?filerange.Range = null,
+    /// Where the text pane landed on screen, recorded by the draw and read by
+    /// the mouse (click a row = put the caret on that line).
+    file_ed_geom: FileEdGeom = .{},
     /// `Ctrl+G` mini prompt inside the modal: `40` jumps, `40-120` selects.
     file_ed_goto_active: bool = false,
     file_ed_goto: [32]u8 = undefined,
@@ -3429,6 +3432,77 @@ pub const Model = struct {
             self.fileEditorAfterEdit();
         }
         return true;
+    }
+
+    /// Line under a screen row of the file editor's text pane, or null when
+    /// the row is not part of it. 1-based, clamped to the file.
+    fn fileEditorLineAt(self: *const Model, row: u16) ?usize {
+        const g = self.file_ed_geom;
+        if (!g.active) return null;
+        const rows: u16 = @intCast(g.rows);
+        if (row < g.top_row or row >= g.top_row +| rows) return null;
+        const text = self.file_ed.text();
+        const line = g.first_line + @as(usize, row - g.top_row);
+        return fileview.clampLine(text, line);
+    }
+
+    /// Mouse in the file editor: the wheel scrolls (the caret is the scroll
+    /// anchor), a click puts the caret on the clicked line and Shift+click or
+    /// a drag extends the line selection.
+    ///
+    /// Column-precise placement is deliberately not attempted: the row-to-line
+    /// map is exact, but the column would have to re-measure graphemes without
+    /// the terminal, and a caret one cell off is worse than one on the line.
+    pub fn fileEditorHandleMouse(self: *Model, m: vaxis.Mouse) bool {
+        if (!self.file_ed_active) return false;
+        switch (m.type) {
+            .press => switch (m.button) {
+                .wheel_up, .wheel_down => {
+                    var i: usize = 0;
+                    while (i < 3) : (i += 1) {
+                        if (m.button == .wheel_up) self.file_ed.moveUp() else self.file_ed.moveDown();
+                    }
+                    self.requestRedraw();
+                    return true;
+                },
+                .left => {
+                    if (m.row < 0) return false;
+                    const line = self.fileEditorLineAt(@intCast(m.row)) orelse return false;
+                    const text = self.file_ed.text();
+                    const old_cursor = self.file_ed.cursor;
+                    self.file_ed.cursor = fileview.offsetOfLine(text, line);
+                    if (m.mods.shift) {
+                        if (!self.file_ed_visual) {
+                            self.file_ed_visual = true;
+                            self.file_ed_anchor = old_cursor;
+                        }
+                    } else {
+                        self.file_ed_visual = false;
+                        self.file_ed_sel = null;
+                    }
+                    if (self.file_ed_visual) {
+                        self.file_ed_sel = fileview.rangeForOffsets(text, self.file_ed_anchor, self.file_ed.cursor);
+                    }
+                    self.requestRedraw();
+                    return true;
+                },
+                else => return false,
+            },
+            .drag => {
+                if (m.row < 0) return false;
+                const line = self.fileEditorLineAt(@intCast(m.row)) orelse return false;
+                const text = self.file_ed.text();
+                if (!self.file_ed_visual) {
+                    self.file_ed_visual = true;
+                    self.file_ed_anchor = self.file_ed.cursor;
+                }
+                self.file_ed.cursor = fileview.offsetOfLine(text, line);
+                self.file_ed_sel = fileview.rangeForOffsets(text, self.file_ed_anchor, self.file_ed.cursor);
+                self.requestRedraw();
+                return true;
+            },
+            else => return false,
+        }
     }
 
     pub fn openListening(self: *Model) bool {
@@ -13944,6 +14018,7 @@ fn paintEditorColumn(
     label: ?[]const u8,
     search: []const u8,
     search_icase: bool,
+    geom: ?*FileEdGeom,
 ) void {
     if (width < 8 or rows == 0) return;
     const gutter_digits = @max(diffview.digits(win.last), 1);
@@ -13962,6 +14037,16 @@ fn paintEditorColumn(
         _ = p.putClipped(x + 1, y, name, width -| 2, theme.code_lang);
         start_y = y + 1;
         body_rows = rows -| 1;
+    }
+    // Publish the click-to-line map: same geometry the rows below are painted
+    // with, so a click can never land on a line that is not there.
+    if (geom) |g| {
+        g.* = .{
+            .active = body_rows > 0,
+            .top_row = start_y,
+            .rows = body_rows,
+            .first_line = win.first,
+        };
     }
 
     var state = hl.State{};
@@ -14585,8 +14670,20 @@ pub fn drawDashboard(p: *Painter, width: u16, height: u16, self: *Model) void {
     }
 }
 
-pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) void {
+/// Where the file editor's text pane landed on screen: the click-to-line map.
+/// The draw owns the layout, so it is the one that publishes it.
+pub const FileEdGeom = struct {
+    active: bool = false,
+    top_row: u16 = 0,
+    rows: usize = 0,
+    first_line: usize = 0,
+};
+
+pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *Model) void {
     if (!self.file_ed_active) return;
+    // The click map is rebuilt every frame: a stale row would jump the caret
+    // to a line that is no longer painted there.
+    self.file_ed_geom = .{};
     if (width < 30 or height < 10) {
         // Never make an interactive surface vanish silently. A full-surface
         // review view needs room for a gutter, a code row and two bars, and
@@ -14653,11 +14750,11 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *const Model) 
         const body_y: u16 = 3;
         const body_rows: usize = if (height > 5) height - 5 else 1;
         const left_win = fileview.windowFor(baseline, cursor_line, body_rows);
-        paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null, "", false);
-        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, half -| 1, sel, cursor_line, null, search_text, self.file_ed_search_icase);
+        paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null, "", false, null);
+        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, half -| 1, sel, cursor_line, null, search_text, self.file_ed_search_icase, &self.file_ed_geom);
     } else {
         paintEditorColumn(p, text, self.file_ed_marks, lang, win, 0, 2, rows, width, sel, cursor_line,
-            if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null, search_text, self.file_ed_search_icase);
+            if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null, search_text, self.file_ed_search_icase, &self.file_ed_geom);
     }
 
     // ── status bar: notice + selection + mode ────────────────────

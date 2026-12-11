@@ -1443,7 +1443,11 @@ test "compaction: a background result survives the caller's arena being freed" {
     arena_state.deinit();
 
     var result: ?CompactBgResult = null;
-    for (0..500) |_| {
+    // Time-based, not iteration-based: under a loaded test runner 500 yields
+    // can pass before the worker thread is even scheduled, and the test then
+    // failed with a bare `BackgroundNeverFinished` that looked like a real bug.
+    const deadline = std.Io.Timestamp.now(std.testing.io, .boot).nanoseconds + 10 * std.time.ns_per_s;
+    while (std.Io.Timestamp.now(std.testing.io, .boot).nanoseconds < deadline) {
         result = tryCollectBg(&state);
         if (result != null) break;
         std.Thread.yield() catch {};
