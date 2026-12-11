@@ -9,6 +9,13 @@ pub const harness_pipeline_marker = "[zode-harness:pipeline]";
 /// The wire of every iteration IS the session, so a prompt that is not appended
 /// is one the model cannot read.
 pub fn appendHarnessPromptToSession(s: *session_mod.Session, text: []const u8) void {
+    // The same prompt twice in a row is one prompt: nothing was said in
+    // between, so the model already has it and the second copy is tokens the
+    // user pays for. A reply in between makes the next one legitimate.
+    if (s.messages.items.len > 0) {
+        const last = s.messages.items[s.messages.items.len - 1];
+        if (last.role == .user and std.mem.eql(u8, last.content, text)) return;
+    }
     s.append(.user, text) catch |err| {
         models_mod.dbg("harness prompt: could not be appended to the session ({t})\n", .{err});
     };
@@ -89,4 +96,18 @@ pub fn isHarnessInternalUserMessage(content: []const u8) bool {
     if (std.mem.startsWith(u8, content, "[Pipeline review]")) return true;
     if (std.mem.startsWith(u8, content, "[Pipeline]")) return true;
     return false;
+}
+
+test "harness prompt: a back-to-back duplicate is not appended twice" {
+    var s = session_mod.Session.init(std.testing.allocator);
+    defer s.deinit();
+    appendHarnessPromptToSession(&s, "the build is red");
+    appendHarnessPromptToSession(&s, "the build is red");
+    try std.testing.expectEqual(@as(usize, 1), s.messages.items.len);
+    appendHarnessPromptToSession(&s, "a different reason");
+    try std.testing.expectEqual(@as(usize, 2), s.messages.items.len);
+    // A reply in between means the model may need the reminder again.
+    s.append(.assistant, "ok") catch return error.Append;
+    appendHarnessPromptToSession(&s, "a different reason");
+    try std.testing.expectEqual(@as(usize, 4), s.messages.items.len);
 }
