@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the prompt manifest - what the prompt carries, as chips (tui) [`478638c9`](https://github.com/jesusalcaladev/zode/commit/478638c9)
 - the project's own test suite as evidence before a turn ends (gate) [`612056b2`](https://github.com/jesusalcaladev/zode/commit/612056b2)
 - text objects and the change operator in the composer (vim) [`eb0d6b09`](https://github.com/jesusalcaladev/zode/commit/eb0d6b09)
+- named registers a-z and a correct dot-repeat for objects (vim) [`bd3bd22a`](https://github.com/jesusalcaladev/zode/commit/bd3bd22a)
 
 ### Bug Fixes
 
@@ -49,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - resolve the caret in the paint walk (tui) [`a6718fd7`](https://github.com/jesusalcaladev/zode/commit/a6718fd7)
 - never append the same harness prompt twice in a row (agent) [`1cf001d4`](https://github.com/jesusalcaladev/zode/commit/1cf001d4)
-- do not ask the exit gate mid-work (loop) [`074623da`](https://github.com/jesusalcaladev/zode/commit/074623da)
+- do not ask the exit gate mid-work (loop) [`b9df2d24`](https://github.com/jesusalcaladev/zode/commit/b9df2d24)
 
 ### Tests
 

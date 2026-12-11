@@ -772,6 +772,17 @@ pub const Model = struct {
     /// One unnamed register, enough for `x`/`d`/`y` then `p`.
     vim_register: [512]u8 = undefined,
     vim_register_len: usize = 0,
+    /// Pending register name from `"` (0 = none), consumed by the next op.
+    vim_reg_name: u8 = 0,
+    /// Named registers a-z: `"ayy`, `"ap`, `"adiw`…
+    vim_named: [26][512]u8 = undefined,
+    vim_named_len: [26]usize = @splat(0),
+    /// Dot-repeat of an operator over a text object (`diw` then `.`), which
+    /// is NOT the same as `dd`: the old code stored 'd' and `.` deleted a
+    /// whole line.
+    vim_dot_obj: u8 = 0,
+    vim_dot_mod: u8 = 0,
+    vim_dot_op: u8 = 0,
     /// Last mutating command for `.` (one key + the count it had).
     vim_dot: u8 = 0,
     vim_dot_count: usize = 0,
@@ -984,6 +995,10 @@ pub const Model = struct {
     /// the model is asked for its final word with every tool removed from
     /// the schema.
     deny_all_tools: bool = false,
+    /// The exit gate refused the turn until its limit. The turn still gets a
+    /// closing no-tools call, so it ends with the model's own summary instead
+    /// of a harness note the model never read.
+    gate_exhausted: bool = false,
     /// Which pipeline stage is active right now: "explorer", "investigator",
     /// "implementer", "tester", "reviewer", or null when not in a pipeline.
     /// Zo paints this so the user always knows what the harness is doing.
@@ -11275,6 +11290,14 @@ fn vimYankRange(self: *Model, start: usize, end: usize) void {
     const n = @min(end - start, self.vim_register.len);
     @memcpy(self.vim_register[0..n], text[start..end][0..n]);
     self.vim_register_len = n;
+    // A named register gets the same text: `"a` applies to THIS op only.
+    if (self.vim_reg_name >= 'a' and self.vim_reg_name <= 'z') {
+        const r = self.vim_reg_name - 'a';
+        const nn = @min(n, self.vim_named[r].len);
+        @memcpy(self.vim_named[r][0..nn], text[start..end][0..nn]);
+        self.vim_named_len[r] = nn;
+        self.vim_reg_name = 0;
+    }
     // A yank is a COPY: it goes to the system clipboard too (OSC 52), not
     // only to the in-process register. `d`/`x` yank before deleting, so a
     // deleted line is recoverable outside zode as well.
@@ -11386,10 +11409,13 @@ fn vimApplyObject(self: *Model, ctx: *vxfw.EventContext, op: u8, modifier: u8, o
     vimYankRange(self, r.start, r.end);
     if (op == 'd' or op == 'c') {
         self.ed.deleteRange(r.start, r.end) catch {};
-        if (op == 'd') {
-            self.vim_dot = 'd';
-            self.vim_dot_count = 1;
-        }
+        // Repeat with the SAME object: `.` after `diw` deletes the next word,
+        // not a whole line.
+        self.vim_dot = 'o';
+        self.vim_dot_op = op;
+        self.vim_dot_mod = modifier;
+        self.vim_dot_obj = obj;
+        self.vim_dot_count = 1;
     }
     if (op == 'c') self.vim_normal = false;
     syncAutocomplete(self);
@@ -11509,6 +11535,17 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
         self.vim_count = 0;
         ctx.redraw = true;
         return true;
+    }
+
+    // Register prefix: `"a` applies to the next yank/delete/paste.
+    if (self.vim_pending == '"') {
+        self.vim_pending = 0;
+        if (c >= 'a' and c <= 'z') {
+            self.vim_reg_name = c;
+            ctx.redraw = true;
+            return true;
+        }
+        return false;
     }
 
     // Pending 'y' (yy, yiw, yi"): yank the whole line INCLUDING its newline,
@@ -11670,6 +11707,11 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
             ctx.redraw = true;
             return true;
         },
+        '"' => {
+            self.vim_pending = '"';
+            ctx.redraw = true;
+            return true;
+        },
         'x' => {
             var i: usize = 0;
             while (i < count) : (i += 1) {
@@ -11699,6 +11741,17 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
             return true;
         },
         'p' => {
+            // `"ap` pastes register a and makes it the unnamed one (vim's
+            // behaviour), so `.` repeats what was actually pasted.
+            if (self.vim_reg_name >= 'a' and self.vim_reg_name <= 'z') {
+                const r = self.vim_reg_name - 'a';
+                if (self.vim_named_len[r] > 0) {
+                    const named = self.vim_named[r][0..self.vim_named_len[r]];
+                    @memcpy(self.vim_register[0..named.len], named);
+                    self.vim_register_len = named.len;
+                }
+                self.vim_reg_name = 0;
+            }
             if (self.vim_register_len > 0) {
                 vimRepeatMotion(self, 'l', 1);
                 self.ed.insert(self.vim_register[0..self.vim_register_len]) catch {};
@@ -11726,6 +11779,8 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
             } else if (dot == 'p' and self.vim_register_len > 0) {
                 vimRepeatMotion(self, 'l', 1);
                 self.ed.insert(self.vim_register[0..self.vim_register_len]) catch {};
+            } else if (dot == 'o' and self.vim_dot_obj != 0) {
+                _ = try vimApplyObject(self, ctx, self.vim_dot_op, self.vim_dot_mod, self.vim_dot_obj);
             } else if (dot == 'd') {
                 var i: usize = 0;
                 while (i < n) : (i += 1) self.ed.deleteLine();

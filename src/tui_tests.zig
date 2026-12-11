@@ -384,6 +384,50 @@ test "vim composer: text objects (diw, ci\") and the change operator" {
     try std.testing.expectEqualStrings("hello world", m.vim_register[0..m.vim_register_len]);
 }
 
+test "vim composer: named registers and dot-repeat of a text object" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+    m.vim_mode = true;
+    m.vim_normal = true;
+
+    // `"ayy` yanks the line into register a.
+    try m.ed.load("alpha beta gamma");
+    for ("\"ayy") |ch| {
+        var kb: [1]u8 = .{ch};
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = ch, .text = &kb } });
+    }
+    try std.testing.expectEqualStrings("alpha beta gamma", m.vim_named['a' - 'a'][0..m.vim_named_len['a' - 'a']]);
+
+    // `"ap` pastes it somewhere else.
+    try m.ed.load("one\ntwo");
+    m.ed.setCursor(0);
+    for ("\"ap") |ch| {
+        var kb: [1]u8 = .{ch};
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = ch, .text = &kb } });
+    }
+    try std.testing.expect(std.mem.indexOf(u8, m.ed.text(), "alpha beta gamma") != null);
+
+    // `.` after `di"` repeats the OBJECT: it empties the next quoted string,
+    // it does not delete a line.
+    try m.ed.load("a \"one\" b \"two\" c");
+    m.ed.setCursor(4);
+    for ("di\"") |ch| {
+        var kb: [1]u8 = .{ch};
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = ch, .text = &kb } });
+    }
+    try std.testing.expectEqualStrings("a \"\" b \"two\" c", m.ed.text());
+    m.ed.setCursor(9);
+    var dot: [1]u8 = .{'.'};
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = '.', .text = &dot } });
+    try std.testing.expectEqualStrings("a \"\" b \"\" c", m.ed.text());
+}
+
 test "composer: whole-line shortcuts work through the real key handler" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
