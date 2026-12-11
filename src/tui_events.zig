@@ -978,6 +978,12 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 if (self.fileBoardHandleMouse(self.frame_h, m)) ctx.redraw = true;
                 return;
             }
+            // The diff viewer: the file list selects on hover/click and the
+            // wheel scrolls the diff content.
+            if (self.diff_viewer_active) {
+                if (self.diffViewerHandleMouse(self.frame_w, self.frame_h, m)) ctx.redraw = true;
+                return;
+            }
             // Every other open surface owns the mouse too. Without this gate
             // the wheel kept scrolling the transcript the modal was covering,
             // and a click in the hidden area started a text selection there.

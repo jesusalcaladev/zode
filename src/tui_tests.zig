@@ -1881,6 +1881,47 @@ test "diff viewer: f folds a hunk into a one-line marker" {
     try std.testing.expect(findRow(s, "folded") != null);
 }
 
+test "diff viewer: gutter, word diff, band and mouse wheel" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    agent.setAnswering("");
+    defer m.deinit();
+    _ = m.pushDiffLang("const x = 1;\n", "const x = 42;\n", "zig", "src/a.zig");
+    m.recordFileIntel("src/a.zig", 0, 1, 1, false, .modified);
+    try std.testing.expect(m.openDiffViewer());
+    const s = try drawTest(&m, arena, 100, 24);
+
+    // The content is the ANALYZED diff: line numbers in the gutter and a
+    // word-level background on the changed words.
+    var saw_gutter = false;
+    var saw_word = false;
+    var r: u16 = 0;
+    while (r < 24) : (r += 1) {
+        var c: u16 = 0;
+        while (c < 100) : (c += 1) {
+            const st = s.readCell(c, r).style;
+            if (std.meta.eql(st.fg, theme.diff_gutter.fg)) saw_gutter = true;
+            if (std.meta.eql(st.bg, theme.diff_add_bg.bg) or std.meta.eql(st.bg, theme.diff_del_bg.bg)) saw_word = true;
+        }
+    }
+    try std.testing.expect(saw_gutter);
+    try std.testing.expect(saw_word);
+
+    // The selected file row is one continuous band.
+    const x0: u16 = (100 - 96) / 2;
+    const y0: u16 = (24 - 20) / 6;
+    var col: u16 = x0 + 1;
+    while (col < x0 + 96 - 1) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, y0 + 1).style.bg);
+    }
+
+    // The wheel scrolls the content.
+    try std.testing.expect(m.diffViewerHandleMouse(100, 24, .{ .type = .press, .button = .wheel_down, .row = 15, .col = 5, .mods = .{} }));
+    try std.testing.expectEqual(@as(usize, 3), m.diff_viewer_scroll);
+}
+
 test "nested tree: a structured subagent tree renders task and tool rows" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -5173,6 +5214,67 @@ test "clicking a prompt dot scrolls to that prompt instead of selecting text" {
     // A click on the rail is a control, not the start of a selection.
     try std.testing.expect(!m.selecting_text);
     try std.testing.expect(m.selection_start == null);
+}
+
+test "a click on the PAINTED dot cell jumps to that prompt" {
+    // The older test drives the click from `m.prompt_dot_col`, which is the
+    // model's own idea of where the rail is. This one reads the column from
+    // the painted SURFACE: if the drawing and the hit test disagree, this is
+    // the test that notices.
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.show_prompt_dots = true;
+
+    for (0..8) |i| {
+        var text: [32]u8 = undefined;
+        m.pushKind(.user, try std.mem.print(&text, "prompt {d}", .{i}));
+        m.pushKind(.assistant, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten");
+    }
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    try std.testing.expect(m.max_offset > 0);
+
+    // The TOPMOST painted dot: the oldest of the ones on the rail, so it is
+    // above the current view and the jump has somewhere to go.
+    var dot_row: ?u16 = null;
+    var dot_col: u16 = 0;
+    var r: u16 = 0;
+    while (r < s.size.height and dot_row == null) : (r += 1) {
+        var c: u16 = 0;
+        while (c < s.size.width) : (c += 1) {
+            const g = s.readCell(c, r).char.grapheme;
+            if (std.mem.eql(u8, g, "○") or std.mem.eql(u8, g, "●")) {
+                dot_row = r;
+                dot_col = c;
+                break;
+            }
+        }
+    }
+    const row = dot_row orelse return error.NoPaintedDot;
+    try std.testing.expectEqual(m.prompt_dot_col, dot_col);
+    // One column of slack to the left is still the rail (the scrollbar owns
+    // the column to the right).
+    try std.testing.expect(m.promptDotAt(.{
+        .type = .motion, .row = @intCast(row), .col = @intCast(dot_col - 1), .button = .none, .mods = .{},
+    }) != null);
+
+    var target: ?tui.PromptDot = null;
+    for (m.prompt_dots[0..m.prompt_dot_len]) |d| {
+        if (d.row == row) target = d;
+    }
+    const d = target orelse return error.NoDotAtRow;
+
+    var ctx = testCtx();
+    defer ctx.cmds.deinit(ctx.alloc);
+    try typeErasedEventHandler(&m, &ctx, .{ .mouse = .{
+        .col = @intCast(dot_col),
+        .row = @intCast(row),
+        .button = .left,
+        .mods = .{},
+        .type = .press,
+    } });
+    try std.testing.expectEqual(d.line -| 1, m.first_visible);
 }
 
 test "the prompt rail acknowledges the pointer and forgets it when it leaves" {

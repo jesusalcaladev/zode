@@ -2795,6 +2795,56 @@ pub const Model = struct {
         return true; // consume other keys while modal is open
     }
 
+    /// File row under the pointer in the diff viewer, or null. Mirrors the
+    /// geometry in `drawDiffViewer`.
+    pub fn diffViewerHitTest(self: *const Model, width: u16, height: u16, row: u16, col: u16) ?usize {
+        if (!self.diff_viewer_active or self.file_intel_len == 0) return null;
+        const box_w: u16 = @min(width -| 4, 120);
+        const box_h: u16 = @min(height -| 4, 32);
+        if (box_w < 40 or box_h < 10) return null;
+        const x0 = (width - box_w) / 2;
+        const y0 = (height - box_h) / 6;
+        if (col < x0 + 1 or col >= x0 + box_w - 1) return null;
+        const n = self.file_intel_len;
+        const list_rows: u16 = @min(@as(u16, @intCast(@min(n, 6))), box_h -| 8);
+        if (row < y0 + 1 or row >= y0 + 1 + list_rows) return null;
+        const i: usize = row - (y0 + 1);
+        if (i >= n) return null;
+        return i;
+    }
+
+    /// Mouse in the diff viewer: motion selects the file under the pointer,
+    /// a click does the same, and the wheel scrolls the diff content.
+    pub fn diffViewerHandleMouse(self: *Model, width: u16, height: u16, m: vaxis.Mouse) bool {
+        if (!self.diff_viewer_active or m.row < 0) return false;
+        const row: u16 = @intCast(m.row);
+        switch (m.type) {
+            .motion, .press => {
+                if (m.col >= 0) {
+                    if (self.diffViewerHitTest(width, height, row, @intCast(m.col))) |i| {
+                        if (m.type == .press and m.button != .left) return false;
+                        if (self.diff_viewer_sel == i) return false;
+                        self.diff_viewer_sel = i;
+                        self.diff_viewer_scroll = 0;
+                        return true;
+                    }
+                }
+                if (m.type == .press) {
+                    if (m.button == .wheel_up) {
+                        self.diff_viewer_scroll -|= 3;
+                        return true;
+                    }
+                    if (m.button == .wheel_down) {
+                        self.diff_viewer_scroll +|= 3;
+                        return true;
+                    }
+                }
+                return false;
+            },
+            else => return false,
+        }
+    }
+
     /// Closes and frees. UI thread.
     pub fn closePicker(self: *Model) void {
         self.lock();
@@ -9546,7 +9596,11 @@ pub const Model = struct {
         if (!self.show_prompt_dots) return null;
         if (self.prompt_dot_len == 0 or self.prompt_dot_col == 0) return null;
         if (m.row < 0 or m.col < 0) return null;
-        if (@as(u16, @intCast(m.col)) != self.prompt_dot_col) return null;
+        const col: u16 = @intCast(m.col);
+        // One column of slack to the LEFT: the dot is a single cell and the
+        // scrollbar owns the column to its right, so a near miss should still
+        // hit the rail.
+        if (col != self.prompt_dot_col and col + 1 != self.prompt_dot_col) return null;
         const row: u16 = @intCast(m.row);
         for (self.prompt_dots[0..self.prompt_dot_len]) |d| {
             if (d.row == row) return d;
@@ -15761,7 +15815,13 @@ pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) voi
         const path = e.pathOf();
         const row = y0 + 1 + @as(u16, @intCast(i));
         const selected = i == sel;
-        if (selected) p.fillRange(x0 + 1, x0 + box_w - 1, row, " ", theme.selected);
+        var style = if (selected) theme.selected else theme.ink;
+        if (selected) {
+            // One continuous band, like every other selected row.
+            const band = theme.brand_faint.fg;
+            p.fillRange(x0 + 1, x0 + box_w - 1, row, " ", .{ .bg = band });
+            style.bg = band;
+        }
         var line_buf: [256]u8 = undefined;
         const marker: []const u8 = if (selected) "▸ " else "  ";
         const info = m.fileIntelLabel(path);
@@ -15775,7 +15835,6 @@ pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) voi
             (std.mem.print(&line_buf, "{s}{s} [{s}] {s}  +{d} -{d}", .{ marker, op_word, info.label, path, e.added, e.removed }) catch path)
         else
             (std.mem.print(&line_buf, "{s}{s} {s}  +{d} -{d}", .{ marker, op_word, path, e.added, e.removed }) catch path);
-        const style = if (selected) theme.selected else theme.ink;
         _ = p.putClipped(x0 + 2, row, text, box_w -| 4, style);
     }
 
@@ -15801,30 +15860,17 @@ pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) voi
         return;
     }
 
-    // Count lines and render visible window. Folding is applied to a COPY of
-    // the line list in the frame arena: the paragraph itself is the wire truth
-    // and must never be mutated by a presentation choice.
-    var raw_lines: std.ArrayList([]const u8) = .empty;
-    {
-        var it = std.mem.splitScalar(u8, para.text, '\n');
-        while (it.next()) |line| raw_lines.append(p.arena, line) catch {};
-    }
-    const view_lines = if (m.folded_hunks.items.len > 0)
-        diffhunks.fold(p.arena, raw_lines.items, m.folded_hunks.items) catch raw_lines.items
-    else
-        raw_lines.items;
-    const total_lines = view_lines.len;
-    const max_scroll = if (total_lines > diff_rows) total_lines - diff_rows else 0;
-    const scroll = @min(m.diff_viewer_scroll, max_scroll);
-
-    var drawn: usize = 0;
     if (m.diff_side_by_side) {
         // Two columns from the pure pairing layer. Each side keeps its own
         // diff style; a `@@` header spans both columns.
         const sides = diffview.sideBySide(p.arena, para.text) catch &.{};
+        const total_lines = sides.len;
+        const max_scroll = if (total_lines > diff_rows) total_lines - diff_rows else 0;
+        const scroll = @min(m.diff_viewer_scroll, max_scroll);
         const half: u16 = (box_w -| 6) / 2;
         const divider = x0 + 3 + half;
         p.fillRange(divider, divider + 1, diff_top, "│", theme.rule);
+        var drawn: usize = 0;
         for (sides, 0..) |row, line_idx| {
             if (line_idx < scroll) continue;
             if (drawn >= diff_rows) break;
@@ -15851,20 +15897,123 @@ pub fn drawDiffViewer(p: *Painter, m: *const Model, width: u16, height: u16) voi
         }
         return;
     }
-    for (view_lines, 0..) |line, line_idx| {
-        if (line_idx < scroll) continue;
+
+    // Unified view: the ANALYZED rows, so every line gets its hunk gutter, its
+    // line number and its word-level changes from the same pure layer the
+    // transcript diff uses. Folding is a PRESENTATION choice applied to the
+    // analyzed copy: the paragraph itself is the wire truth and is never
+    // mutated here.
+    const analyzed = diffview.analyze(p.arena, para.text, .{ .word_diff = true }) catch &.{};
+    const VisRow = union(enum) {
+        line: diffview.Line,
+        folded: usize,
+    };
+    var vis: std.ArrayList(VisRow) = .empty;
+    {
+        var hunk: usize = 0;
+        var li: usize = 0;
+        while (li < analyzed.len) : (li += 1) {
+            const ln = analyzed[li];
+            vis.append(p.arena, .{ .line = ln }) catch {};
+            if (ln.kind != .hunk) continue;
+            var is_folded = false;
+            for (m.folded_hunks.items) |f| {
+                if (f == hunk) is_folded = true;
+            }
+            hunk += 1;
+            if (!is_folded) continue;
+            var j = li + 1;
+            while (j < analyzed.len and analyzed[j].kind != .hunk) : (j += 1) {}
+            if (j > li + 1) vis.append(p.arena, .{ .folded = j - li - 1 }) catch {};
+            li = j - 1;
+        }
+    }
+    const total_rows = vis.items.len;
+    const max_scroll = if (total_rows > diff_rows) total_rows - diff_rows else 0;
+    const scroll = @min(m.diff_viewer_scroll, max_scroll);
+
+    var drawn: usize = 0;
+    for (vis.items[scroll..]) |vrow| {
         if (drawn >= diff_rows) break;
-        const row = diff_top + @as(u16, @intCast(drawn));
-        const style: vaxis.Style = if (line.len > 0) switch (line[0]) {
-            '+' => theme.diff_add,
-            '-' => theme.diff_del,
-            '@' => theme.diff_hunk,
-            '\\' => theme.hint,
-            else => theme.diff_ctx,
-        } else theme.diff_ctx;
-        _ = p.putClipped(x0 + 2, row, line, box_w -| 4, style);
+        const y = diff_top + @as(u16, @intCast(drawn));
+        switch (vrow) {
+            .line => |ln| paintDiffRow(p, x0 + 2, y, box_w -| 5, ln),
+            .folded => |hidden| {
+                var mb: [64]u8 = undefined;
+                const msg = std.mem.print(&mb, "  … {d} line{s} folded · f unfolds", .{ hidden, if (hidden == 1) "" else "s" }) catch "  … folded";
+                _ = p.putClipped(x0 + 2, y, msg, box_w -| 5, theme.hint);
+            },
+        }
         drawn += 1;
     }
+    // The list is cut: the bar says where you are (the footer says how many).
+    if (max_scroll > 0) {
+        const track: usize = diff_rows;
+        const thumb_len: usize = @max(1, track * diff_rows / total_rows);
+        const thumb_top: usize = scroll * (track - thumb_len) / max_scroll;
+        var rr: usize = 0;
+        while (rr < track) : (rr += 1) {
+            const row = diff_top + @as(u16, @intCast(rr));
+            const in_thumb = rr >= thumb_top and rr < thumb_top + thumb_len;
+            p.putStable(x0 + box_w - 2, row, if (in_thumb) "█" else "│", 1, if (in_thumb) theme.brand else theme.rule);
+        }
+    }
+}
+
+/// One analyzed diff row: the hunk gutter, the prefix and the body, with the
+/// changed words on their own background.
+fn paintDiffRow(p: *Painter, x: u16, y: u16, max_w: u16, ln: diffview.Line) void {
+    if (max_w < 4) return;
+    const right = x + max_w;
+    const fg: vaxis.Style = switch (ln.kind) {
+        .add => theme.diff_add,
+        .del => theme.diff_del,
+        .hunk => theme.diff_hunk,
+        .ctx => theme.diff_ctx,
+        .other => theme.diff_ctx,
+    };
+    // Row tint: "this line was added/removed" is a different statement from
+    // "this is what changed in it" (the word range below).
+    switch (ln.kind) {
+        .add => p.fillRange(x, right, y, " ", theme.diff_add_line_bg),
+        .del => p.fillRange(x, right, y, " ", theme.diff_del_line_bg),
+        else => {},
+    }
+
+    var col = x;
+    if (ln.number) |n| {
+        var nb: [24]u8 = undefined;
+        const num = std.mem.print(&nb, "{d}", .{n}) catch "";
+        var pad = ln.gutter_width -| num.len;
+        while (pad > 0 and col < right) : (pad -= 1) {
+            col = p.putClipped(col, y, " ", right -| col, theme.diff_gutter);
+        }
+        col = p.putClipped(col, y, num, right -| col, theme.diff_gutter);
+        col = p.putClipped(col, y, " ", right -| col, theme.diff_gutter);
+    }
+    const text = ln.text;
+    if (text.len == 0 or col >= right) return;
+    // The +/-/space prefix is part of the text; the word ranges index the BODY.
+    var body_at: usize = 0;
+    if (text[0] == '+' or text[0] == '-' or text[0] == ' ') {
+        col = p.putClipped(col, y, text[0..1], right -| col, fg);
+        body_at = 1;
+    }
+    const body = text[body_at..];
+    var off: usize = 0;
+    for (ln.ranges) |r| {
+        if (r.start >= body.len or col >= right) break;
+        const start = @max(r.start, off);
+        const end = @min(r.end, body.len);
+        if (start > off) col = p.putClipped(col, y, body[off..start], right -| col, fg);
+        if (end > start) {
+            var word_style = fg;
+            word_style.bg = if (ln.kind == .del) theme.diff_del_bg.bg else theme.diff_add_bg.bg;
+            col = p.putClipped(col, y, body[start..end], right -| col, word_style);
+        }
+        off = @max(off, end);
+    }
+    if (off < body.len and col < right) _ = p.putClipped(col, y, body[off..], right -| col, fg);
 }
 
 /// A piece of the footer's right-hand group, with its style.

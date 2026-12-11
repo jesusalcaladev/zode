@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the picker's selected row is one full-width band (tui) [`6f1ab679`](https://github.com/jesusalcaladev/zode/commit/6f1ab679)
 - the band is continuous in the queue, board and listening views (tui) [`1c9799fd`](https://github.com/jesusalcaladev/zode/commit/1c9799fd)
 - hover band on the line under the pointer (file editor) [`c1565069`](https://github.com/jesusalcaladev/zode/commit/c1565069)
-- the file board answers to the mouse (tui) [`77628a84`](https://github.com/jesusalcaladev/zode/commit/77628a84)
+- the file board answers to the mouse (tui) [`dcc74a4c`](https://github.com/jesusalcaladev/zode/commit/dcc74a4c)
+- the diff viewer reads like a diff, and the prompt rail tolerates a near miss (tui) [`4049354e`](https://github.com/jesusalcaladev/zode/commit/4049354e)
 
 ### Bug Fixes
 
