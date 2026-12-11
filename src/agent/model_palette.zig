@@ -16,6 +16,8 @@ pub const Ctx = struct {
     all_providers: *const fn (std.mem.Allocator) []const providers.ProviderDef,
     active_def: *const fn (?*const std.process.Environ.Map) *const providers.ProviderDef,
     cur_provider: *const fn () []const u8,
+    /// The model in use, so its row can say `current`.
+    cur_model: *const fn () []const u8,
 };
 
 pub fn buildModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]palette.Item {
@@ -55,7 +57,7 @@ pub fn buildModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]pal
             defer cache_arena.allocator().free(sorted);
             std.mem.sort(models_mod.Model, sorted, {}, model_catalog.freeFirst);
             for (sorted) |mi| {
-                if (appendModelRow(gpa, &items, d.id, mi)) model_count += 1;
+                if (appendModelRow(gpa, &items, d.id, mi, std.mem.eql(u8, mi.id, ctx.cur_model()))) model_count += 1;
             }
         }
     }
@@ -73,7 +75,7 @@ pub fn buildModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]pal
                 std.mem.sort(models_mod.Model, sorted, {}, model_catalog.freeFirst);
                 for (sorted) |mi| {
                     const owner = if (active_id.len > 0) active_id else active_def.id;
-                    if (appendModelRow(gpa, &items, owner, mi)) model_count += 1;
+                    if (appendModelRow(gpa, &items, owner, mi, std.mem.eql(u8, mi.id, ctx.cur_model()))) model_count += 1;
                 }
             }
         }
@@ -112,18 +114,23 @@ fn appendProviderRow(gpa: std.mem.Allocator, items: *std.ArrayList(palette.Item)
 }
 
 /// The right-column row of one model. Returns false when it could not be
-/// appended (the caller then does not count it).
-fn appendModelRow(gpa: std.mem.Allocator, items: *std.ArrayList(palette.Item), provider_id: []const u8, mi: models_mod.Model) bool {
+/// appended (the caller then does not count it). `active` marks the model in
+/// use, so the palette says which one you already have.
+fn appendModelRow(gpa: std.mem.Allocator, items: *std.ArrayList(palette.Item), provider_id: []const u8, mi: models_mod.Model, active: bool) bool {
     var hint_buf: [32]u8 = undefined;
-    const hint: []const u8 = if (mi.is_free) "free" else if (mi.context_length > 0)
+    const tag: []const u8 = if (mi.is_free) "free" else if (mi.context_length > 0)
         std.mem.print(&hint_buf, "{d}k", .{mi.context_length / 1024}) catch ""
     else
         "";
-    const label = gpa.dupe(u8, mi.id) catch return false;
-    const hint_owned = if (hint.len > 0)
-        std.fmt.allocPrint(gpa, "{s} · {s}", .{ provider_id, hint }) catch gpa.dupe(u8, provider_id) catch ""
+    const hint_owned = if (active and tag.len > 0)
+        std.fmt.allocPrint(gpa, "{s} · {s} · current", .{ provider_id, tag }) catch gpa.dupe(u8, provider_id) catch ""
+    else if (active)
+        std.fmt.allocPrint(gpa, "{s} · current", .{provider_id}) catch gpa.dupe(u8, provider_id) catch ""
+    else if (tag.len > 0)
+        std.fmt.allocPrint(gpa, "{s} · {s}", .{ provider_id, tag }) catch gpa.dupe(u8, provider_id) catch ""
     else
         gpa.dupe(u8, provider_id) catch "";
+    const label = gpa.dupe(u8, mi.id) catch return false;
     const prov = gpa.dupe(u8, provider_id) catch "";
     items.append(gpa, .{
         .kind = .model,
@@ -230,9 +237,57 @@ fn activeDef(_: ?*const std.process.Environ.Map) *const providers.ProviderDef {
 fn noProvider() []const u8 {
     return "openrouter";
 }
-fn testCtx() Ctx {
-    return .{ .io = std.testing.io, .all_providers = allDefs, .active_def = activeDef, .cur_provider = noProvider };
+fn noModel() []const u8 {
+    return "";
 }
+fn testCtx() Ctx {
+    return .{ .io = std.testing.io, .all_providers = allDefs, .active_def = activeDef, .cur_provider = noProvider, .cur_model = noModel };
+}
+
+test "buildModelItems: the model in use is marked current" {
+    const root = "/tmp/zode-modelcache-test-current";
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("HOME", root);
+    try env.put("ZODE_OPENROUTER_KEY", "not-a-real-key");
+    try env.put("ZODE_PROVIDER", "openrouter");
+
+    const list = [_]models_mod.Model{
+        .{ .id = "current/model", .owned_by = "?", .context_length = 128000, .is_free = false, .price_prompt = 1, .price_completion = 1 },
+        .{ .id = "other/model", .owned_by = "?", .context_length = 128000, .is_free = true, .price_prompt = 0, .price_completion = 0 },
+    };
+    modelcache.write(std.testing.io, &env, "openrouter", "https://openrouter.ai/api/v1/models", &list);
+
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.environ = &env;
+
+    const ctx = Ctx{
+        .io = std.testing.io,
+        .all_providers = allDefs,
+        .active_def = activeDef,
+        .cur_provider = noProvider,
+        .cur_model = struct {
+            fn f() []const u8 {
+                return "current/model";
+            }
+        }.f,
+    };
+    const items = buildModelItems(&m, &.{}, ctx) orelse return error.ExpectedModelItems;
+    defer palette.freeItems(std.testing.allocator, items);
+    var found = false;
+    for (items) |it| {
+        if (std.mem.eql(u8, it.label, "current/model")) {
+            found = true;
+            try std.testing.expect(std.mem.indexOf(u8, it.hint, "current") != null);
+        }
+        if (std.mem.eql(u8, it.label, "other/model")) {
+            try std.testing.expect(std.mem.indexOf(u8, it.hint, "current") == null);
+        }
+    }
+    try std.testing.expect(found);
+}
+
 
 test "buildModelItems: a free model in the cache does not corrupt the heap [crash]" {
     // Building the Ctrl+T / `/model` list used to free the LITERAL "free" (a

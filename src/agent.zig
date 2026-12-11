@@ -6538,6 +6538,7 @@ fn paletteCtx() model_palette.Ctx {
         .all_providers = allProviders,
         .active_def = activeProviderDef,
         .cur_provider = struct { fn f() []const u8 { return cur_provider_id; } }.f,
+        .cur_model = curModel,
     };
 }
 fn buildModelItems(m: *tui.Model, list: []models_mod.Model) ?[]palette.Item {
