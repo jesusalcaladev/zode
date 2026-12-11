@@ -972,6 +972,12 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     return;
                 }
             }
+            // The file board is a list of cards: hover selects, the wheel
+            // moves and a click opens.
+            if (self.file_board_active) {
+                if (self.fileBoardHandleMouse(self.frame_h, m)) ctx.redraw = true;
+                return;
+            }
             // Every other open surface owns the mouse too. Without this gate
             // the wheel kept scrolling the transcript the modal was covering,
             // and a click in the hidden area started a text selection there.

@@ -3597,6 +3597,53 @@ pub const Model = struct {
         self.requestRedraw();
     }
 
+    /// Card under a screen row of the file board, or null (header, gap
+    /// between cards, or past the list). Mirrors the layout in
+    /// `drawFileBoard`: cards are three rows apart, two rows each, starting
+    /// at row 2.
+    pub fn fileBoardHitTest(self: *const Model, height: u16, row: u16) ?usize {
+        if (!self.file_board_active or height < 10 or row < 2) return null;
+        const body_h: usize = height - 3;
+        const first: usize = if (self.file_board_sel >= body_h / 3) self.file_board_sel - body_h / 3 else 0;
+        const rel: usize = row - 2;
+        if (rel % 3 >= 2) return null; // the gap row between cards
+        const shown = rel / 3;
+        if (shown + 2 >= body_h) return null; // same guard as the draw
+        const idx = first + shown;
+        if (idx >= @min(self.file_intel_len, max_file_intel)) return null;
+        return idx;
+    }
+
+    /// Mouse over the file board: motion selects the card under the pointer,
+    /// the wheel moves and a left click opens it (the same as Enter).
+    pub fn fileBoardHandleMouse(self: *Model, height: u16, m: vaxis.Mouse) bool {
+        if (!self.file_board_active or m.row < 0) return false;
+        const row: u16 = @intCast(m.row);
+        switch (m.type) {
+            .motion => {
+                const idx = self.fileBoardHitTest(height, row) orelse return false;
+                if (self.file_board_sel == idx) return false;
+                self.file_board_sel = idx;
+                self.requestRedraw();
+                return true;
+            },
+            .press => switch (m.button) {
+                .wheel_up, .wheel_down => {
+                    self.fileBoardMove(if (m.button == .wheel_up) -1 else 1);
+                    return true;
+                },
+                .left => {
+                    const idx = self.fileBoardHitTest(height, row) orelse return false;
+                    self.file_board_sel = idx;
+                    _ = self.fileBoardHandleKey(.{ .codepoint = vaxis.Key.enter });
+                    return true;
+                },
+                else => return false,
+            },
+            else => return false,
+        }
+    }
+
     /// Enter opens the selected entry in the review editor; Ctrl+D jumps to
     /// its diff paragraph; Esc closes the board.
     pub fn fileBoardHandleKey(self: *Model, key: vaxis.Key) bool {

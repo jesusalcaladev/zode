@@ -2815,6 +2815,42 @@ test "file board: touched files become cards with real stats and open in the edi
     try std.testing.expectEqualStrings("one\ntwo\n", m.file_ed.text());
 }
 
+test "file board: the pointer selects a card and a click opens it" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const p1 = "/tmp/zode-file-board-mouse-1.txt";
+    const p2 = "/tmp/zode-file-board-mouse-2.txt";
+    defer std.Io.Dir.cwd().deleteFile(io, p1) catch {};
+    defer std.Io.Dir.cwd().deleteFile(io, p2) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = p1, .data = "one\n" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = p2, .data = "two\n" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    m.recordFileIntel(p1, null, 1, 0, false, .modified);
+    m.recordFileIntel(p2, null, 2, 0, false, .modified);
+    try std.testing.expect(m.openFileBoard());
+    m.file_board_sel = 0;
+
+    // Cards start at row 2: two rows each, one gap row between them.
+    try std.testing.expectEqual(@as(?usize, 0), m.fileBoardHitTest(30, 2));
+    try std.testing.expectEqual(@as(?usize, 0), m.fileBoardHitTest(30, 3));
+    try std.testing.expectEqual(@as(?usize, null), m.fileBoardHitTest(30, 4));
+    try std.testing.expectEqual(@as(?usize, 1), m.fileBoardHitTest(30, 5));
+
+    // Hover selects the second card...
+    try std.testing.expect(m.fileBoardHandleMouse(30, .{ .type = .motion, .row = 5, .col = 3, .button = .none, .mods = .{} }));
+    try std.testing.expectEqual(@as(usize, 1), m.file_board_sel);
+    // ...and a click opens the card under the pointer.
+    try std.testing.expect(m.fileBoardHandleMouse(30, .{ .type = .press, .row = 2, .col = 3, .button = .left, .mods = .{} }));
+    try std.testing.expect(!m.file_board_active);
+    try std.testing.expect(m.file_ed_active);
+    try std.testing.expectEqualStrings("one\n", m.file_ed.text());
+}
+
 test "a painted file link resolves to the full path for click-to-open" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

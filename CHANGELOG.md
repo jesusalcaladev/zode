@@ -23,12 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the picker's selected row is one full-width band (tui) [`6f1ab679`](https://github.com/jesusalcaladev/zode/commit/6f1ab679)
 - the band is continuous in the queue, board and listening views (tui) [`1c9799fd`](https://github.com/jesusalcaladev/zode/commit/1c9799fd)
 - hover band on the line under the pointer (file editor) [`c1565069`](https://github.com/jesusalcaladev/zode/commit/c1565069)
+- the file board answers to the mouse (tui) [`77628a84`](https://github.com/jesusalcaladev/zode/commit/77628a84)
 
 ### Bug Fixes
 
 - provider search, readable toasts and a line-font wordmark (tui) [`a10e54fc`](https://github.com/jesusalcaladev/zode/commit/a10e54fc)
 - size the composer with the staged-image tags (tui) [`0f6d9215`](https://github.com/jesusalcaladev/zode/commit/0f6d9215)
-- promoting a prerelease keeps its core version (release) [`ffc8f3b5`](https://github.com/jesusalcaladev/zode/commit/ffc8f3b5)
+- promoting a prerelease keeps its core version (release) [`e0db2c30`](https://github.com/jesusalcaladev/zode/commit/e0db2c30)
 
 ### Performance
 
