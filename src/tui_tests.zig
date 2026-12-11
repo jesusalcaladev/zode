@@ -2158,6 +2158,53 @@ test "picker: the pointer row maps to the painted item and a click is Enter" {
 }
 
 
+test "picker: the selection scrolls with the rows that are actually painted" {
+    // The draw paints box_h - 4 rows (9 in a 24-row terminal), but the
+    // selection and scroll math were hard-coded to 10: the highlighted row
+    // could be off screen on the 10th item.
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.frame_h = 24;
+    const items = try m.allocator.alloc(tui.PickerItem, 30);
+    for (items, 0..) |*it, i| {
+        it.* = .{ .label = try std.fmt.allocPrint(m.allocator, "item {d}", .{i}) };
+    }
+    const noop = struct {
+        fn f(_: *Model, _: u32, _: usize) void {}
+    }.f;
+    m.openPickerIdx(0x1234, "Test", items, noop, null);
+
+    // Nine rows are visible, so the ninth `down` (sel = 9) has to scroll by
+    // one to keep the selection on screen.
+    for (0..9) |_| _ = m.pickerHandleKey(.{ .codepoint = 57353 });
+    try std.testing.expectEqual(@as(usize, 9), m.picker_sel);
+    try std.testing.expectEqual(@as(usize, 1), m.picker_scroll);
+}
+
+test "picker: a cut list shows a scrollbar thumb" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    const items = try m.allocator.alloc(tui.PickerItem, 30);
+    for (items, 0..) |*it, i| {
+        it.* = .{ .label = try std.fmt.allocPrint(m.allocator, "item {d}", .{i}) };
+    }
+    const noop = struct {
+        fn f(_: *Model, _: u32, _: usize) void {}
+    }.f;
+    m.openPickerIdx(0x1234, "Test", items, noop, null);
+
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    var buf: [512]u8 = undefined;
+    var saw_thumb = false;
+    var r: u16 = 0;
+    while (r < s.size.height) : (r += 1) {
+        if (std.mem.indexOf(u8, rowText(s, r, &buf), "█") != null) saw_thumb = true;
+    }
+    try std.testing.expect(saw_thumb);
+}
+
 test "file editor: Ctrl+C copies the selection and does not close the editor" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -2218,6 +2265,27 @@ test "file editor: a click puts the caret on that line and a drag selects lines"
     try std.testing.expect(m.file_ed_visual);
     try std.testing.expectEqual(@as(usize, 1), m.file_ed_sel.?.first);
     try std.testing.expectEqual(@as(usize, 3), m.file_ed_sel.?.last);
+}
+
+test "file editor: split mode uses the full width and height" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const path = "/tmp/zode-file-editor-split.txt";
+    const io = std.testing.io;
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "alpha\nbeta\ngamma" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    m.file_ed_pane = .split;
+    const s = try drawTest(&m, a, 100, 24);
+    try std.testing.expect(findRow(s, "CURRENT") != null);
+    // Body rows: title, hint, labels, then body, and the status bar last.
+    try std.testing.expectEqual(@as(u16, 3), m.file_ed_geom.top_row);
+    try std.testing.expectEqual(@as(usize, 20), m.file_ed_geom.rows);
 }
 
 test "file editor: Ctrl+G 2-3 selects a range and Ctrl+Enter stages it in the prompt" {

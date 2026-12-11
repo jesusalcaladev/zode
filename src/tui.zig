@@ -3908,7 +3908,7 @@ pub const Model = struct {
             return false;
         }
         const is_sessions = self.picker_tag == sessions_picker_tag;
-        const visible: usize = 10;
+        const visible: usize = self.pickerVisibleRows();
 
         // Session picker chords (29.4/29.5): must not become filter text.
         if (is_sessions) {
@@ -4350,11 +4350,19 @@ pub const Model = struct {
 
 
     /// Per-frame snapshot: copies into ctx.arena (≤10 visible items).
+    /// Rows the picker list paints right now (the same number the draw uses).
+    /// `frame_h` is 0 before the first frame; the fallback keeps the math sane
+    /// for tests that never draw.
+    fn pickerVisibleRows(self: *const Model) usize {
+        const preview = self.session_picker_preview and self.picker_tag == sessions_picker_tag;
+        return @max(pickerRowsFor(if (self.frame_h > 0) self.frame_h else 24, preview), 1);
+    }
+
     pub fn pickerSnapshot(self: *Model, arena: std.mem.Allocator) ?PickerSnapshot {
         self.lock();
         defer self.unlock();
         if (!self.picker_active) return null;
-        const visible: usize = 10;
+        const visible: usize = self.pickerVisibleRows();
         const total = self.picker_filtered.items.len;
         const start = @min(self.picker_scroll, if (total > visible) total - visible else 0);
         const end = @min(start + visible, total);
@@ -4413,12 +4421,11 @@ pub const Model = struct {
         if (box_h < 6 or height < 8) return null;
         const y0: u16 = bottom - box_h;
         const content_top = y0 + 3;
-        const footer_row = y0 + box_h - 1;
-        const item_rows: usize = if (footer_row > content_top) footer_row - content_top else 0;
+        const item_rows: usize = pickerRowsFor(height, preview);
         if (row < content_top) return null;
         const shown: usize = @as(usize, row - content_top);
         if (shown >= item_rows) return null;
-        const visible: usize = 10;
+        const visible: usize = @max(item_rows, 1);
         const total = self.picker_filtered.items.len;
         const start = @min(self.picker_scroll, if (total > visible) total - visible else 0);
         if (shown >= visible) return null;
@@ -14180,6 +14187,27 @@ fn paintEditorColumn(
     }
 }
 
+/// One-column scrollbar for the picker when the list does not fit.
+///
+/// The footer says HOW MANY there are; the bar says WHERE you are in them.
+/// Without it a picker showing 9 of 21 rows looks complete.
+fn drawPickerScrollbar(p: *Painter, box_w: u16, content_top: u16, item_rows: usize, first: usize, total: usize, visible: usize) void {
+    if (item_rows == 0 or visible == 0 or total <= visible) return;
+    const x = box_w - 1;
+    var i: usize = 0;
+    while (i < item_rows) : (i += 1) {
+        _ = p.putStable(x, content_top + @as(u16, @intCast(i)), "│", 1, theme.rule);
+    }
+    const h = item_rows;
+    const thumb_len: usize = @max(1, visible * h / total);
+    const max_first: usize = total - visible;
+    const thumb_start: usize = @min(h - thumb_len, first * (h - thumb_len) / @max(max_first, 1));
+    var t: usize = 0;
+    while (t < thumb_len) : (t += 1) {
+        _ = p.putStable(x, content_top + @as(u16, @intCast(thumb_start + t)), "█", 1, theme.brand);
+    }
+}
+
 /// Text with an OSC-8 `file:` target, one grapheme at a time. The TUI reads
 /// these links back from the painted surface to implement click-to-open.
 fn putLinkedText(p: *Painter, col: u16, row: u16, text: []const u8, style: vaxis.Style, uri: []const u8) void {
@@ -14802,12 +14830,12 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *Model) void {
         const no_marks: []const fileview.Mark = &.{};
         p.fillRange(0, width, 2, " ", theme.code_bg);
         _ = p.putClipped(1, 2, "OPENED", half -| 2, theme.code_lang);
-        _ = p.putClipped(half + 2, 2, "CURRENT", half -| 2, theme.code_lang);
+        _ = p.putClipped(half + 2, 2, "CURRENT", width -| (half + 2), theme.code_lang);
         const body_y: u16 = 3;
-        const body_rows: usize = if (height > 5) height - 5 else 1;
+        const body_rows: usize = if (height > 4) height - 4 else 1;
         const left_win = fileview.windowFor(baseline, cursor_line, body_rows);
         paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null, "", false, null);
-        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, half -| 1, sel, cursor_line, null, search_text, self.file_ed_search_icase, &self.file_ed_geom);
+        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, width -| (half + 1), sel, cursor_line, null, search_text, self.file_ed_search_icase, &self.file_ed_geom);
     } else {
         paintEditorColumn(p, text, self.file_ed_marks, lang, win, 0, 2, rows, width, sel, cursor_line,
             if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null, search_text, self.file_ed_search_icase, &self.file_ed_geom);
@@ -16038,6 +16066,21 @@ pub fn drawSettingsScreen(p: *Painter, m: *Model, width: u16, height: u16) void 
     _ = p.putText(2, height - 1, "Esc: close · changes apply now and are saved to config.json", theme.ink3);
 }
 
+/// Rows available for the picker list, from the same box geometry
+/// `drawPicker` uses (divider, title and filter above; footer below).
+///
+/// It is a function because THREE places have to agree: the draw, the
+/// selection/scroll math and the mouse hit test. They were hard-coded to 10
+/// while only 9 rows were painted, so the highlighted row could be off screen.
+fn pickerRowsFor(height: u16, preview: bool) usize {
+    const desired_h: u16 = @as(u16, if (preview) 20 else 13);
+    const bottom: u16 = if (height > 4) height - 4 else height;
+    var box_h: u16 = @min(desired_h, bottom);
+    if (box_h < 7) box_h = @min(@as(u16, 7), bottom);
+    if (box_h < 6) return 0;
+    return box_h - 4;
+}
+
 pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void {
     const is_sessions = ps.tag == sessions_picker_tag;
     // Bottom-anchored modal pane (33.5): keeps 2 transcript rows visible above a ▔ divider.
@@ -16088,7 +16131,7 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
     // Layout: divider/title/filter/content/footer
     const content_top = y0 + 3;
     const footer_row = y0 + box_h - 1;
-    const item_rows: usize = if (footer_row > content_top) footer_row - content_top else 0;
+    const item_rows: usize = pickerRowsFor(height, ps.preview);
 
     if (ps.preview and ps.preview_lines.len > 0) {
         // In-place preview (29.4): same markdown parser/styles, never a summary.
@@ -16145,6 +16188,7 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
                 _ = p.putClipped(after, row, shown, avail, if (is_sel) theme.selected else theme.dim);
             }
         }
+        drawPickerScrollbar(p, box_w, content_top, item_rows, ps.first_visible, ps.total, ps.items.len);
     }
 
     // footer (29.4): must say when esc clears filter

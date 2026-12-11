@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the pointer tells you what is clickable (tui) [`1884df06`](https://github.com/jesusalcaladev/zode/commit/1884df06)
 - mark the model in use (model palette) [`d186538c`](https://github.com/jesusalcaladev/zode/commit/d186538c)
 - the selected autocomplete row is one full-width band (tui) [`b483f73b`](https://github.com/jesusalcaladev/zode/commit/b483f73b)
-- open on the model in use (model palette) [`8599b4e9`](https://github.com/jesusalcaladev/zode/commit/8599b4e9)
+- open on the model in use (model palette) [`2219f4f9`](https://github.com/jesusalcaladev/zode/commit/2219f4f9)
+- one selection band in the palette, and an honest picker window (tui) [`8f0166ce`](https://github.com/jesusalcaladev/zode/commit/8f0166ce)
 
 ### Bug Fixes
 

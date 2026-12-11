@@ -1181,7 +1181,24 @@ fn drawColumn(p: *Painter, pal: *Palette, box: Box, c: usize, x0: u16, w: u16, n
                 // the list does not exist.
                 const is_sel = r.item == pal.sel[c];
                 const focused = c == pal.column();
-                if (is_sel) _ = p.putText(x0, row, "\u{25b8}", if (focused) theme.brand_bold else theme.brand_soft);
+                // A selected row of the FOCUSED column is one band across the
+                // column: the same faint brand fill the autocomplete popup
+                // uses. Every run on the row keeps that background below, so
+                // no segment punches a hole in the highlight.
+                const has_band = is_sel and focused;
+                const band = theme.brand_faint.fg;
+                if (has_band) p.fillRange(x0, x0 + w, row, " ", .{ .bg = band });
+                var st_marker = if (focused) theme.brand_bold else theme.brand_soft;
+                var st_label = if (is_sel) theme.item_sel else if (focused) theme.item else theme.dim;
+                var st_match = theme.brand_bold;
+                var st_hint = if (is_sel) theme.item_sel else theme.brand_faint;
+                if (has_band) {
+                    st_marker.bg = band;
+                    st_label.bg = band;
+                    st_match.bg = band;
+                    st_hint.bg = band;
+                }
+                if (is_sel) _ = p.putText(x0, row, "\u{25b8}", st_marker);
                 // Two columns for the marker slot: `▸ help`, not `▸help`, and
                 // every row's label starts at the same column.
                 // The label is clipped to its column: `putText` inside the
@@ -1195,8 +1212,8 @@ fn drawColumn(p: *Painter, pal: *Palette, box: Box, c: usize, x0: u16, w: u16, n
                     row,
                     shown_label,
                     pal.queryText(),
-                    if (is_sel) theme.item_sel else if (focused) theme.item else theme.dim,
-                    if (is_sel) theme.brand_bold else theme.brand,
+                    st_label,
+                    st_match,
                 );
 
                 // Right column aligned to the edge: shortcut, "free", price…
@@ -1217,7 +1234,7 @@ fn drawColumn(p: *Painter, pal: *Palette, box: Box, c: usize, x0: u16, w: u16, n
                         x0 + w - 1 - @as(u16, @intCast(hint_w)),
                         row,
                         it.hint,
-                        if (is_sel) theme.item_sel else theme.brand_faint,
+                        st_hint,
                     );
                 }
             },
@@ -2164,6 +2181,33 @@ test "draw: models mode paints both columns and the footer" {
     try t.expect(std.mem.indexOf(u8, all, "free") != null);
     // The footer announces the connect shortcut, which is the short way.
     try t.expect(std.mem.indexOf(u8, all, "ctrl+a connect") != null);
+}
+
+test "draw: the selected row of the focused column is one full-row band" {
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    var m = tui.Model.init(t.allocator);
+    defer m.deinit();
+
+    m.pal.mode = .commands;
+    const items = [_]Item{
+        .{ .kind = .command, .label = "/help", .hint = "show keys" },
+        .{ .kind = .command, .label = "/model", .hint = "pick one" },
+    };
+    m.pal.setItems(&items, &.{});
+    m.pal.active = true;
+    m.pal.col = 0;
+    m.pal.sel[0] = 0;
+
+    const s = try tui.drawTest(&m, arena_state.allocator(), 90, 26);
+    const box = boxFor(&m.pal, 90, 26);
+    // The first item row of the single column: every cell of the column band
+    // carries the same background, marker and hint included.
+    const row = box.y + 3;
+    var col: u16 = box.x + 1;
+    while (col < box.x + box.w - 2) : (col += 1) {
+        try t.expectEqual(theme.brand_faint.fg, s.readCell(col, row).style.bg);
+    }
 }
 
 test "draw: the hint does not overlap the label" {
