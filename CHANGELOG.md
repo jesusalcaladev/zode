@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0-beta.4] - 2026-12-11
+
 ### Features
 
 - polish review editor caption and add review/board design scenes (tui) [`6f25be71`](https://github.com/jesusalcaladev/zode/commit/6f25be71)
@@ -101,11 +103,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 80-column layout defects in the palette, board and dashboard (tui) [`78586927`](https://github.com/jesusalcaladev/zode/commit/78586927)
 - free the JSON tree of every parsed line (session) [`53a5dec0`](https://github.com/jesusalcaladev/zode/commit/53a5dec0)
 - the queue editor owns the queue while it is open (tui) [`48299d50`](https://github.com/jesusalcaladev/zode/commit/48299d50)
-- a worker never mutates the listening registry (tui) [`5cedf5bd`](https://github.com/jesusalcaladev/zode/commit/5cedf5bd)
+- a worker never mutates the listening registry (tui) [`d2db56d6`](https://github.com/jesusalcaladev/zode/commit/d2db56d6)
 
 ### Chores
 
 - remove orphaned session fixtures [`4e1fff77`](https://github.com/jesusalcaladev/zode/commit/4e1fff77)
+- record the 0.3.0-beta.4 changeset (release) [`34ee99f5`](https://github.com/jesusalcaladev/zode/commit/34ee99f5)
 
 ### Documentation
 
