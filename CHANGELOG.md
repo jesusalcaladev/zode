@@ -36,10 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - join the parallel batch instead of abandoning it at a deadline (agent) [`2dcbcad6`](https://github.com/jesusalcaladev/zode/commit/2dcbcad6)
 - a cancel answers every remaining tool call (agent) [`2f874ad3`](https://github.com/jesusalcaladev/zode/commit/2f874ad3)
 - the TUI's budget ladder, cancel check and exit-gate reason (headless) [`18d3e0d2`](https://github.com/jesusalcaladev/zode/commit/18d3e0d2)
+- the repetition guard, and a summary prompt that is not a lie (headless) [`a495e54e`](https://github.com/jesusalcaladev/zode/commit/a495e54e)
 
 ### Refactors
 
-- one pass for the repetition guard, shared by the loop (lib) [`4d36cc5b`](https://github.com/jesusalcaladev/zode/commit/4d36cc5b)
+- one pass for the repetition guard, shared by the loop (lib) [`0f082580`](https://github.com/jesusalcaladev/zode/commit/0f082580)
 
 ### Performance
 

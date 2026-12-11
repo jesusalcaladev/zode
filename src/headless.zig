@@ -17,6 +17,7 @@ const agent = @import("app").agent;
 const free_auto = @import("app").free_auto;
 const compaction_mod = @import("compaction.zig");
 const taskloop = @import("lib/taskloop.zig");
+const repeat_guard = @import("lib/repeat_guard.zig");
 const bgproc = @import("bgproc.zig");
 const images_mod = @import("lib/images.zig");
 const plan_mod = @import("lib/plan.zig");
@@ -242,6 +243,10 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
     // Task-scoped budget ladder, same policy as the TUI: the WHOLE budget, not
     // only its hard wall, or `--chat` ignores ZODE_LOOP_GRANT/ZODE_LOOP_EXTENSIONS.
     var policy = taskloop.Policy{ .budget = agent.loopBudgetFor(env) };
+    // The same repetition guard as the TUI: a nudge on the first hit, a stop on
+    // the second. Its state is per RUN here (there is no Model to keep it in).
+    var repeats: repeat_guard.Repeats = .{};
+    var repeat_recovery: repeat_guard.Recovery = .{};
     var iteration: usize = 0;
     var elided_total: usize = 0;
     var gate_continues: u8 = 0;
@@ -502,6 +507,7 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
         // Runs the tools (headless = yolo) and feeds the results back.
         const tc_json = try result.ctx.toolCallsJson(arena);
         try msgs.append(arena, .{ .role = "assistant", .content = "", .tool_calls_json = tc_json });
+        var repeat_hit: ?[]const u8 = null;
         for (result.ctx.parts.items) |*p| {
             models.dbg("\n[tool {s}] {s}\n", .{ p.name.items, p.args.items });
 
@@ -518,6 +524,10 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
                     break;
                 }
                 continue;
+            }
+
+            if (repeats.noteMessage(&.{.{ .name = p.name.items, .args_json = p.args.items }}).hit) |which| {
+                if (repeat_hit == null) repeat_hit = which;
             }
 
             const res = execHeadless(io, &bg, &tasks, &team, &pending_images, p.name.items, p.args.items, arena) catch |err| {
@@ -569,6 +579,32 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
             try msgs.append(arena, .{ .role = "user", .content = note });
             models.dbg("[auto-check] {s}\n", .{note});
         }
+
+        // The repetition guard, applied where the TUI applies it: after the
+        // message's tools ran, before the next request.
+        if (repeat_hit) |which| {
+            const same_file = std.mem.eql(u8, which, "read");
+            switch (repeat_recovery.onRepeat()) {
+                .nudge => try msgs.append(arena, .{
+                    .role = "user",
+                    .content = if (same_file)
+                        "The harness detected the same file being read over and over without a change in between. Its content is already above you; do not read it again unchanged. Use what you have, or read a different file."
+                    else
+                        "The harness detected the same tool call repeated with unchanged arguments. Do not call it again unchanged. Inspect the prior result and choose a materially different next step; if the operation is genuinely necessary, explain why before trying it once with a deliberate change.",
+                }),
+                .stop => {
+                    reason = .stalled;
+                    try msgs.append(arena, .{
+                        .role = "user",
+                        .content = if (same_file)
+                            "The harness stopped this run because the same file was read again after you were asked to change approach. Summarize what you learned and what remains."
+                        else
+                            "The harness stopped this run because the same tool call repeated with unchanged arguments after you were asked to change approach. Summarize what you learned and what remains.",
+                    });
+                    break;
+                },
+            }
+        }
     }
     // The automatic typecheck, waited for at the END of the run.
     //
@@ -591,9 +627,16 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
     // it left open. Without this, a capped run ended silently with tool calls
     // and no verdict, which is a script waiting for an answer that never
     // came.
+    // The ceiling is the only case where "budget exhausted" is true: a stall,
+    // a block or a repetition stop also land here, and telling the model its
+    // budget ran out when the harness stopped it is a false reason.
+    const at_ceiling = iteration >= policy.budget.hard or reason == .ceiling;
     try msgs.append(arena, .{
         .role = "user",
-        .content = "The iteration budget for this session is exhausted. Tools are disabled for this reply — no code can be written now. Write a plain summary of at most 10 lines: what was actually done, what remains unfinished or unverified, which files were touched and the single next step. Do not apologize for stopping.",
+        .content = if (at_ceiling)
+            "The iteration budget for this session is exhausted. Tools are disabled for this reply — no code can be written now. Write a plain summary of at most 10 lines: what was actually done, what remains unfinished or unverified, which files were touched and the single next step. Do not apologize for stopping."
+        else
+            "The run is ending. Tools are disabled for this reply. Write a plain summary of at most 10 lines: what was actually done, what remains unfinished or unverified, which files were touched and the single next step. Do not apologize for stopping.",
     });
     const summary_body = chat.buildBodyMessagesCapped(body_buf, model_name, msgs.items, effort_pref, "", kind, agent.outputCapFor(def, env)) catch null;
     if (summary_body) |sm_body| {
