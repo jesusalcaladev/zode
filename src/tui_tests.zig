@@ -8673,6 +8673,41 @@ test "permissions: arrows move over visible answers and Enter cannot approve uns
     m.perm_allow_always = true;
 }
 
+test "permissions: a click on an option answers it" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+
+    m.streamStart();
+    @memcpy(m.perm_tool[0..4], "bash");
+    m.perm_tool_len = 4;
+    const detail = "rm -rf /tmp/x";
+    @memcpy(m.perm_detail[0..detail.len], detail);
+    m.perm_detail_len = detail.len;
+    m.perm_active = true;
+    m.perm_focus = .deny;
+
+    _ = try drawTest(&m, arena, 92, 26);
+    // The allow segment was painted, so the pointer can reach it.
+    var allow_ix: ?usize = null;
+    for (0..m.perm_hit.n) |i| {
+        if (m.perm_hit.answers[i] == .allow) allow_ix = i;
+    }
+    const ix = allow_ix orelse return error.ExpectedAllowHit;
+    const row: i16 = @intCast(m.perm_hit.rows[ix]);
+    const col: i16 = @intCast(m.perm_hit.x0[ix] + 1);
+
+    // Hover focuses it...
+    try std.testing.expect(m.permHandleMouse(.{ .type = .motion, .row = row, .col = col, .button = .none, .mods = .{} }));
+    try std.testing.expectEqual(Model.PermAnswer.allow, m.perm_focus);
+    // ...and a click sends the answer through the same path as Enter.
+    try std.testing.expect(m.permHandleMouse(.{ .type = .press, .row = row, .col = col, .button = .left, .mods = .{} }));
+    try std.testing.expectEqual(Model.PermAnswer.allow, m.perm_answer);
+    m.perm_active = false;
+}
+
 test "input: Ctrl+S stashes and restores text and staged images" {
     // Without a stash, switching to a quick follow-up meant either losing the
     // draft or sending the staged image with the wrong message.

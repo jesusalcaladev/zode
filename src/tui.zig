@@ -1198,6 +1198,10 @@ pub const Model = struct {
     /// stale index could point at a hidden (therefore trap) option. Starts on
     /// deny, so Enter without reading the command never approves it.
     perm_focus: PermAnswer = .deny,
+    /// Clickable spans of the options row, recorded by the draw and read by
+    /// the mouse: the dialog's layout depends on the wrapped detail text, so
+    /// recomputing it in the event handler would be a second copy that drifts.
+    perm_hit: PermHit = .{},
     perm_active: bool = false,
     /// The rule that matched and caused this permission question.
     ///
@@ -1643,6 +1647,16 @@ pub const Model = struct {
     repeats: agent.Repeats = .{},
 
     pub const PermAnswer = enum { none, allow, allow_always, allow_sandbox, deny };
+
+    /// Clickable spans of the permission dialog's options row. `answers[i]`
+    /// is what a click on `x0[i]..x1[i]` at `rows[i]` decides.
+    pub const PermHit = struct {
+        rows: [4]u16 = @splat(0),
+        x0: [4]u16 = @splat(0),
+        x1: [4]u16 = @splat(0),
+        answers: [4]PermAnswer = @splat(.none),
+        n: usize = 0,
+    };
 
     const CachedPara = struct {
         arena: ?*std.heap.ArenaAllocator, // owns the lines + cells
@@ -4613,6 +4627,40 @@ pub const Model = struct {
         self.permLock();
         defer self.permUnlock();
         return self.perm_active;
+    }
+
+    /// Mouse over the permission dialog: hover moves the focus and a left
+    /// click answers, through the same `answerPermission` the keys use. The
+    /// clickable spans come from the last draw (`perm_hit`), so the pointer can
+    /// never approve a row that is not painted.
+    pub fn permHandleMouse(self: *Model, m: vaxis.Mouse) bool {
+        if (m.row < 0 or m.col < 0) return false;
+        if (!self.permActive()) return false;
+        const row: u16 = @intCast(m.row);
+        const col: u16 = @intCast(m.col);
+        var answer: ?PermAnswer = null;
+        for (0..self.perm_hit.n) |i| {
+            if (self.perm_hit.rows[i] != row) continue;
+            if (col < self.perm_hit.x0[i] or col >= self.perm_hit.x1[i]) continue;
+            answer = self.perm_hit.answers[i];
+            break;
+        }
+        const a = answer orelse return false;
+        switch (m.type) {
+            .motion => {
+                self.permLock();
+                const changed = self.perm_focus != a;
+                if (changed) self.perm_focus = a;
+                self.permUnlock();
+                return changed;
+            },
+            .press => {
+                if (m.button != .left) return false;
+                self.answerPermission(a);
+                return true;
+            },
+            else => return false,
+        }
     }
 
     pub fn permView(self: *Model, tool: *[]const u8, detail: *[]const u8) bool {
@@ -12898,7 +12946,11 @@ pub fn drawPermissionModal(
     suggestion: []const u8,
     detail_scroll: usize,
     focus: Model.PermAnswer,
+    hit: ?*Model.PermHit,
 ) void {
+    // The click map is rebuilt every frame: a stale span would answer an
+    // option that is no longer painted there.
+    if (hit) |h| h.* = .{};
     // Backdrop: everything under the dialog fades. Without it the hero text
     // peeks around the box at the same strength as the question, and two text
     // layers on one row read as a rendering bug.
@@ -13061,6 +13113,7 @@ pub fn drawPermissionModal(
     const right_edge: u16 = x + w -| 2;
     for (opts, 0..) |o, i| {
         if (ox >= right_edge) break;
+        const seg_start = ox;
         const focused = !o.is_cancel and o.answer == focus;
         var key_x = ox;
         if (focused and ox + 2 < right_edge) {
@@ -13093,6 +13146,20 @@ pub fn drawPermissionModal(
             theme.brand_soft;
         const label_room: u16 = right_edge -| ox;
         ox = p.putClipped(ox, opts_y, label, label_room, label_style);
+        // Record what this segment decides, for the mouse. Cancel is not a row
+        // the pointer can take: ESC cancels the turn and that path is not
+        // `answerPermission`.
+        if (!o.is_cancel) {
+            if (hit) |cmap| {
+                if (cmap.n < cmap.rows.len and ox > seg_start) {
+                    cmap.rows[cmap.n] = opts_y;
+                    cmap.x0[cmap.n] = seg_start;
+                    cmap.x1[cmap.n] = ox;
+                    cmap.answers[cmap.n] = o.answer;
+                    cmap.n += 1;
+                }
+            }
+        }
         if (i + 1 < opts.len and ox + 4 < right_edge) {
             ox = p.putClipped(ox, opts_y, "   ", 3, theme.brand_faint);
         }

@@ -943,6 +943,11 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 if (self.askHandleMouse(m)) ctx.redraw = true;
                 return;
             }
+            // The permission dialog's answers are buttons too.
+            if (self.permActive()) {
+                if (self.permHandleMouse(m)) ctx.redraw = true;
+                return;
+            }
             // Every other open surface owns the mouse too. Without this gate
             // the wheel kept scrolling the transcript the modal was covering,
             // and a click in the hidden area started a text selection there.

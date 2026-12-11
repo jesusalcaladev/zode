@@ -469,6 +469,7 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
             self.permSuggestion(),
             self.perm_detail_scroll,
             self.perm_focus,
+            &self.perm_hit,
         );
     }
 

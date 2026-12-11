@@ -1090,6 +1090,11 @@ pub const Measurer = struct {
     step: StepFn,
 
     pub fn s(self: Measurer, text: []const u8, i: usize) Step {
+        // Fast path: printable ASCII is one byte and one column in every
+        // terminal. The wrap walks the whole draft on every frame, so the
+        // common case (an English prompt) must not pay for grapheme
+        // segmentation and a width lookup per character.
+        if (i < text.len and text[i] >= 0x20 and text[i] < 0x7f) return .{ .cols = 1, .end = i + 1 };
         const st = self.step(self.ctx, text, i);
         return .{ .cols = @max(1, st.cols), .end = if (st.end > i) st.end else i + 1 };
     }
@@ -1567,6 +1572,21 @@ test "history does not duplicate a consecutive prompt" {
     e.commit();
 
     try std.testing.expectEqual(@as(usize, 1), e.history.items.len);
+}
+
+test "Measurer: printable ASCII never calls the step function" {
+    // The fast path is what keeps a long ASCII draft cheap to wrap every
+    // frame. If it is removed, this measurer panics instead of silently
+    // measuring: the test fails where the optimization used to be.
+    const boom = struct {
+        fn f(_: *const anyopaque, _: []const u8, _: usize) Step {
+            @panic("the step function was called for printable ASCII");
+        }
+    }.f;
+    const m = Measurer{ .step = boom };
+    const st = m.s("hello", 2);
+    try std.testing.expectEqual(@as(u16, 1), st.cols);
+    try std.testing.expectEqual(@as(usize, 3), st.end);
 }
 
 test "displayLines counts the wrap" {
