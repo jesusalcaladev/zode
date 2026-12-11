@@ -1226,6 +1226,25 @@ test "autocomplete: a click on a popup row accepts that row" {
     try std.testing.expectEqualStrings("/mode ", m.ed.text());
 }
 
+test "autocomplete: the selected row is one full-width highlight" {
+    // A selected row is a BUTTON: the band covers the whole row and every run
+    // on it (marker, label, description) keeps the same background, so no
+    // segment punches a hole in the highlight.
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.ed.insert("/mod") catch {};
+    syncAutocomplete(&m);
+    m.ac.sel = 0;
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const want = theme.brand_faint.fg;
+    var col: u16 = 0;
+    while (col < 80) : (col += 1) {
+        try std.testing.expectEqual(want, s.readCell(col, m.ac_top).style.bg);
+    }
+}
+
 test "autocomplete: a subsequence of a name matches, like in the palettes" {
     // "/cp" is neither a prefix nor a substring of "/copy", and the modal
     // palette would find it — the popup answering "no matches" to the same

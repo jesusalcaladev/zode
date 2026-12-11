@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - clickable autocomplete rows and stale-click guards (tui) [`c323eb88`](https://github.com/jesusalcaladev/zode/commit/c323eb88)
 - mouse in the file editor, and a timing-based compaction test (tui) [`443190e8`](https://github.com/jesusalcaladev/zode/commit/443190e8)
 - the pointer tells you what is clickable (tui) [`1884df06`](https://github.com/jesusalcaladev/zode/commit/1884df06)
-- mark the model in use (model palette) [`4861ae11`](https://github.com/jesusalcaladev/zode/commit/4861ae11)
+- mark the model in use (model palette) [`d186538c`](https://github.com/jesusalcaladev/zode/commit/d186538c)
+- the selected autocomplete row is one full-width band (tui) [`b8fdfdc0`](https://github.com/jesusalcaladev/zode/commit/b8fdfdc0)
 
 ### Bug Fixes
 

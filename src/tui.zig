@@ -12500,11 +12500,15 @@ fn putStyled(
     return x;
 }
 
-/// A file path: directories dim, file name in the accent, matches bold.
-fn putMatchPath(p: *Painter, col: u16, row: u16, path: []const u8, positions: []const u32, selected: bool) u16 {
+/// A file path: directories dim, file name in the accent, matches bold. `bg`
+/// is the band of the selected row (`.default` when the row is not selected),
+/// carried into every run so the highlight has no holes.
+fn putMatchPath(p: *Painter, col: u16, row: u16, path: []const u8, positions: []const u32, selected: bool, bg: vaxis.Color) u16 {
     const name_start: usize = if (std.mem.lastIndexOfScalar(u8, path, '/')) |s| s + 1 else 0;
-    const base = if (selected) theme.selected else theme.dim;
-    const name = if (selected) theme.selected else theme.accent;
+    var base = if (selected) theme.selected else theme.dim;
+    var name = if (selected) theme.selected else theme.accent;
+    base.bg = bg;
+    name.bg = bg;
     return putStyled(p, col, row, path, positions, base, name, name_start);
 }
 
@@ -12537,6 +12541,11 @@ pub fn drawAutocomplete(
     // of files" report. A picker that lies about its size is worse than none.
     const item_rows = rows - 1;
     const hidden = if (total > item_rows) total - item_rows else 0;
+    // The band of a selected row: the same faint brand fill the file editor
+    // uses for its selection. It is a BACKGROUND here (not only a brighter
+    // foreground) because a list of buttons has to show which button is
+    // pressed, and the terminal's own background is not a highlight.
+    const sel_bg = theme.brand_faint.fg;
     for (0..item_rows) |i| {
         const label = matchLabel(self, first + i) orelse break;
         const y = top + @as(u16, @intCast(i));
@@ -12544,20 +12553,32 @@ pub fn drawAutocomplete(
         // The marker has its own column: `▸ label`, and every row's label
         // starts at the same place.
         const label_col: u16 = 2;
-        if (is_sel) _ = p.putText(0, y, "▸", theme.brand_bold);
+        // Every run on the selected row carries the SAME background: the row is
+        // filled first and each style below keeps that bg, so no segment
+        // punches a hole in the highlight.
+        var st_marker = theme.brand_bold;
+        var st_label = if (is_sel) theme.selected else theme.accent;
+        var st_desc = theme.dim;
+        if (is_sel) {
+            p.fillRange(0, width, y, " ", .{ .bg = sel_bg });
+            st_marker.bg = sel_bg;
+            st_label.bg = sel_bg;
+            st_desc.bg = sel_bg;
+            _ = p.putText(0, y, "▸", st_marker);
+        }
         // `@` paths are already prefixed in the label? No: the label is the raw
         // path, the `@` is drawn dim so the mention form is visible. The path is
         // painted run by run so that the characters the query matched are bold:
         // with 40 candidates, "this row is here because of `edt`" is the thing
         // that lets you pick without reading every one.
         if (self.ac.mode == .file) {
-            _ = p.putText(label_col, y, "@", if (is_sel) theme.selected else theme.dim);
+            _ = p.putText(label_col, y, "@", if (is_sel) st_label else theme.dim);
             var hbuf: [128]u32 = undefined;
             const q = acPrefix(self) orelse "";
             const hn = fuzzy.highlightPositions(label, q, &hbuf) orelse 0;
-            _ = putMatchPath(p, label_col + 1, y, label, hbuf[0..hn], is_sel);
+            _ = putMatchPath(p, label_col + 1, y, label, hbuf[0..hn], is_sel, if (is_sel) sel_bg else .default);
         } else {
-            _ = p.putText(label_col, y, label, if (is_sel) theme.selected else theme.accent);
+            _ = p.putText(label_col, y, label, st_label);
         }
         const desc: []const u8 = switch (self.ac.mode) {
             .command => agentCommandDesc(label),
@@ -12581,7 +12602,7 @@ pub fn drawAutocomplete(
                 const avail: u16 = width - start - 1;
                 var db: [textcap.scratchFor(160)]u8 = undefined;
                 const d = textcap.clipInto(desc, avail, &db);
-                _ = p.putClipped(start, y, d, avail, theme.dim);
+                _ = p.putClipped(start, y, d, avail, st_desc);
             }
         }
     }
