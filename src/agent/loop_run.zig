@@ -48,6 +48,7 @@ pub fn init(m: *tui.Model, user_text: []const u8, ops: InitOps) State {
     chat.cancel_current.store(false, .seq_cst);
     // Defensive: a previous path must never leave the schema/tool gate stuck.
     m.deny_all_tools = false;
+    m.gate_exhausted = false;
 
     if (ops.loopV2()) {
         st.policy = taskloop.Policy{ .budget = ops.loopBudget(m) };

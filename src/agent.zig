@@ -3054,12 +3054,14 @@ fn runCeilingSummaryTurn(
     capped: *bool,
     reason: *taskloop.StopReason,
 ) void {
+    const gate_cut = m.gate_exhausted;
     capped.* = true;
-    reason.* = .ceiling;
+    reason.* = if (gate_cut) .stalled else .ceiling;
     m.deny_all_tools = true;
     defer m.deny_all_tools = false;
     const ceiling_prompt = "The iteration budget for this turn is exhausted. Tools are disabled for this reply — no code can be written now. Write a plain summary of at most 10 lines: what was actually done, what remains unfinished or unverified, which files were touched, and the single next step. Do not apologise for stopping.";
-    appendHarnessPrompt(m, ceiling_prompt);
+    const gate_prompt = "The harness is ending this turn because the exit gate was refused until its limit. Tools are disabled for this reply. Write a plain summary of at most 10 lines: what is actually done, what is broken or unverified and why, which files were touched, and the exact next step. Do not claim more than the evidence supports.";
+    appendHarnessPrompt(m, if (gate_cut) gate_prompt else ceiling_prompt);
     _ = runOneTurn(m, user_text, iterations) catch |err| reportErr(m, err);
 }
 

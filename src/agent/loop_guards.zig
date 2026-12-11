@@ -81,6 +81,9 @@ pub fn applyExitGateCheck(
         ops.appendHarnessPrompt(m, refusal);
         ops.pushErrorOwned(m, refusal);
         if (gate_continue_count.* >= gate_continue_limit) {
+            // The closing turn is the model's last word; the note below is for
+            // the next reader, not for a model that will never be asked again.
+            m.gate_exhausted = true;
             ops.pushGateLimit(m, gate_continue_limit);
             // Breaking the loop used to end the turn with NO message to the
             // model: the user saw a TUI error line the model never received.
@@ -167,6 +170,8 @@ test "exit gate: the exact refusal reaches the session, and a limit break is not
     count = 3;
     try std.testing.expect(applyExitGateCheck(&m, &count, 3, ops) == .break_loop);
     try std.testing.expectEqual(@as(u8, 1), cap.gate_limits);
+    // And the turn is marked for its closing no-tools call.
+    try std.testing.expect(m.gate_exhausted);
     try std.testing.expectEqual(@as(usize, 4), cap.prompts.items.len);
     try std.testing.expect(std.mem.indexOf(u8, cap.prompts.items[3], "ending this turn") != null);
 }
