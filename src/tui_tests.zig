@@ -6428,6 +6428,41 @@ test "ask: a click on an option row answers it" {
 }
 
 
+test "mouse shape: a hand over clickable rows, an I-beam over the composer" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.frame_w = 80;
+    m.frame_h = 24;
+
+    // Palette row: a hand. Outside the box: the default arrow.
+    m.pal.active = true;
+    m.pal.mode = .commands;
+    const pal_items = [_]palette.Item{.{ .kind = .command, .label = "/help" }};
+    m.pal.setItems(&pal_items, &.{});
+    const box = palette.boxFor(&m.pal, 80, 24);
+    try std.testing.expectEqual(vaxis.Mouse.Shape.pointer, m.mouseShape(.{
+        .type = .motion, .button = .none, .row = @intCast(box.y + 3), .col = @intCast(box.x + 2), .mods = .{},
+    }));
+    try std.testing.expectEqual(vaxis.Mouse.Shape.default, m.mouseShape(.{
+        .type = .motion, .button = .none, .row = 0, .col = 0, .mods = .{},
+    }));
+    m.pal.active = false;
+
+    // Composer text: the I-beam. The row map comes from a real draw.
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    var buf: [512]u8 = undefined;
+    var row: u16 = 0;
+    while (row < s.size.height) : (row += 1) {
+        if (std.mem.indexOf(u8, rowText(s, row, &buf), "▌") != null) break;
+    }
+    try std.testing.expect(row < s.size.height);
+    try std.testing.expectEqual(vaxis.Mouse.Shape.text, m.mouseShape(.{
+        .type = .motion, .button = .none, .row = @intCast(row), .col = 6, .mods = .{},
+    }));
+}
+
 test "ask: the strip warns of the wait WITH SECONDS, not just that it waits" {
     // The number is what answers "is it hung?". Without it, "waiting for your
     // answer" is indistinguishable from a freeze two seconds in.

@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - mouse-driven pickers, ask options and provider preview (tui) [`6d993d4a`](https://github.com/jesusalcaladev/zode/commit/6d993d4a)
 - clickable permission answers and an ASCII fast path in the measurer (tui) [`1bf84863`](https://github.com/jesusalcaladev/zode/commit/1bf84863)
 - clickable autocomplete rows and stale-click guards (tui) [`c323eb88`](https://github.com/jesusalcaladev/zode/commit/c323eb88)
-- mouse in the file editor, and a timing-based compaction test (tui) [`f1e16a10`](https://github.com/jesusalcaladev/zode/commit/f1e16a10)
+- mouse in the file editor, and a timing-based compaction test (tui) [`443190e8`](https://github.com/jesusalcaladev/zode/commit/443190e8)
+- the pointer tells you what is clickable (tui) [`384c549a`](https://github.com/jesusalcaladev/zode/commit/384c549a)
 
 ### Bug Fixes
 

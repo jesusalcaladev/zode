@@ -9582,6 +9582,41 @@ pub const Model = struct {
             self.askActive() or self.permActive();
     }
 
+    /// Shape of the mouse pointer for the cell under it: a hand over anything
+    /// clickable, a text cursor over the composer's text. Cosmetic and allowed
+    /// to be approximate: it decides nothing, the hit tests do.
+    pub fn mouseShape(self: *Model, m: vaxis.Mouse) vaxis.Mouse.Shape {
+        if (m.row < 0 or m.col < 0) return .default;
+        const row: u16 = @intCast(m.row);
+        const col: u16 = @intCast(m.col);
+        if (self.pal.active) {
+            return if (palette.hitTest(&self.pal, self.frame_w, self.frame_h, row, col) != null) .pointer else .default;
+        }
+        if (self.pickerActive()) {
+            return if (self.pickerHitTest(self.frame_w, self.frame_h, row) != null) .pointer else .default;
+        }
+        if (self.askActive()) {
+            for (self.ask_hit.valid, 0..) |ok, i| {
+                if (ok and self.ask_hit.rows[i] == row and col >= self.ask_hit.left and col < self.ask_hit.right) return .pointer;
+            }
+            return .default;
+        }
+        if (self.permActive()) {
+            for (0..self.perm_hit.n) |i| {
+                if (self.perm_hit.rows[i] == row and col >= self.perm_hit.x0[i] and col < self.perm_hit.x1[i]) return .pointer;
+            }
+            return .default;
+        }
+        if (self.file_ed_active) {
+            return if (self.fileEditorLineAt(row) != null) .text else .default;
+        }
+        if (self.ac.active and matchCount(self) > 0) {
+            const item_rows: u16 = @intCast(@min(matchCount(self), self.ac.max_visible));
+            if (row >= self.ac_top and row - self.ac_top < item_rows) return .pointer;
+        }
+        return if (self.inputPosAt(m, false) != null) .text else .default;
+    }
+
     /// Wheel inside an open modal. Lists scroll their selection, the pill
     /// viewer pages its body, and every other surface simply consumes it: the
     /// one thing it must never do is move the hidden transcript.

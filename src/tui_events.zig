@@ -920,6 +920,10 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             ctx.redraw = true;
         },
         .mouse => |m| {
+            // The pointer itself says what is clickable (a hand) and what is
+            // text (an I-beam). Only on motion: that is when the shape can
+            // change, and a click must not add commands to the event context.
+            if (m.type == .motion) ctx.setMouseShape(self.mouseShape(m)) catch {};
             // A modal owns the mouse while it is open: every event goes to it
             // and the transcript behind it does not scroll, select or drag.
             // Before, the wheel fell through to the history and the modal just
