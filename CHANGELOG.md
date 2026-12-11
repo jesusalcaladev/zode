@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the diff viewer reads like a diff, and the prompt rail tolerates a near miss (tui) [`ae503d8a`](https://github.com/jesusalcaladev/zode/commit/ae503d8a)
 - a professional diff viewer (dual gutter, search, cursor, cache) (tui) [`5912fcbf`](https://github.com/jesusalcaladev/zode/commit/5912fcbf)
 - side-by-side gutters, tab expansion and diff-viewer polish (tui) [`497ffcf6`](https://github.com/jesusalcaladev/zode/commit/497ffcf6)
+- the prompt manifest - what the prompt carries, as chips (tui) [`758f8318`](https://github.com/jesusalcaladev/zode/commit/758f8318)
 
 ### Bug Fixes
 
@@ -45,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Performance
 
 - resolve the caret in the paint walk (tui) [`a6718fd7`](https://github.com/jesusalcaladev/zode/commit/a6718fd7)
-- never append the same harness prompt twice in a row (agent) [`0a8c3b88`](https://github.com/jesusalcaladev/zode/commit/0a8c3b88)
+- never append the same harness prompt twice in a row (agent) [`1cf001d4`](https://github.com/jesusalcaladev/zode/commit/1cf001d4)
 
 ### Tests
 

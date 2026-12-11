@@ -86,6 +86,12 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     const pl_now = self.planCopy();
     const plan_rows: u16 = if (pl_now.isEmpty()) 0 else 1;
 
+    // Manifest of the prompt: what it carries (files with ranges, images,
+    // pasted blocks, snippets, a command) as chips. Empty for plain text, so
+    // it only spends a row when there is something to inspect.
+    const manifest = tui.promptManifest(self, p.arena);
+    const manifest_rows: u16 = if (manifest.len > 0) 1 else 0;
+
     // Autocompletion popup: only if there are matches.
     const ac_matches: usize = if (self.ac.active) tui.matchCount(self) else 0;
     const ac_rows: u16 = if (ac_matches > 0)
@@ -101,7 +107,7 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     // `chrome` is the hairline and the optional workspace rows and NOTHING
     // else: the input has no top and no bottom border, so it costs exactly
     // the rows it is using.
-    const chrome: u16 = 1 + ac_rows + plan_rows; // hairline, autocomplete, plan
+    const chrome: u16 = 1 + ac_rows + plan_rows + manifest_rows; // hairline, autocomplete, plan, manifest
     const avail: u16 = if (height > chrome + 2) height - chrome - 2 else 1;
     const ed_w: u16 = if (text_w > 0) text_w else 1;
     // Height: the text rows PLUS the staged-image tag rows. Sizing from the
@@ -117,7 +123,7 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     const well_h: u16 = input_h + 1;
     const input_top: u16 = if (height > well_h + 1) height - well_h else 1;
     const rule_row: u16 = if (input_top > 0) input_top - 1 else 0;
-    const workspace_top = rule_row -| ac_rows -| plan_rows;
+    const workspace_top = rule_row -| ac_rows -| plan_rows -| manifest_rows;
     const history_h: u16 = @max(workspace_top, 1);
     // The key handler needs the height to jump a whole page.
     self.hist_rows = history_h;
@@ -420,7 +426,12 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
 
     // ── the plan, when there is one ──
     if (plan_rows > 0) {
-        tui.drawPlanBlock(&p, workspace_top, width, pl_now);
+        tui.drawPlanBlock(&p, workspace_top + manifest_rows, width, pl_now);
+    }
+
+    // ── the prompt's manifest: what it carries and what Enter will do ──
+    if (manifest_rows > 0) {
+        tui.drawPromptManifest(&p, workspace_top, width, manifest, tui.enterActionLabel(self));
     }
 
     // ── `/` autocompletion (directly above the prompt) ──

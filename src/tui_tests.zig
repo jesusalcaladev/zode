@@ -9259,6 +9259,29 @@ test "ask: number keys answer a choice directly while the panel is open" {
     try std.testing.expectEqualStrings("beta", m.ask_answer.?);
 }
 
+test "input: the manifest row shows the prompt's chips" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("@src/a.zig:10-20 read [Pasted #1 · 120 lines]");
+    m.draft_images.images[0] = .{
+        .mime = "image/png",
+        .data_b64 = "AAAA",
+        .path = "shot.png",
+    };
+    m.draft_images.len = 1;
+    m.draft_images.total_bytes = 4;
+
+    const s = try drawTest(&m, arena_state.allocator(), 120, 24);
+    try std.testing.expect(findRow(s, "src/a.zig:10-20") != null);
+    try std.testing.expect(findRow(s, "paste #1 · 120 lines") != null);
+    try std.testing.expect(findRow(s, "shot.png") != null);
+    // The right side says what Enter will do.
+    try std.testing.expect(findRow(s, "enter: send") != null);
+}
+
 test "input: a selection is a visible band" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

@@ -19,6 +19,7 @@ const lang_icons = @import("lib/lang_icons.zig");
 const filechange = @import("lib/filechange.zig");
 const diffhunks = @import("lib/diffhunks.zig");
 const diffrows = @import("lib/diffrows.zig");
+const promptseg = @import("lib/promptseg.zig");
 const diffview = @import("lib/diff/view.zig");
 const ed = @import("lib/editor.zig");
 const hl = @import("lib/highlight.zig");
@@ -14359,6 +14360,55 @@ fn wrapOneLine(
 /// It is the bridge that makes the input's wrap and the input's paint the SAME
 /// wrap: `vaxis.unicode` for what a grapheme is and `p.measure` (which is
 /// `ctx.stringWidth`) for how wide it is on THIS terminal.
+/// The chips of what the prompt carries, for the manifest row above the
+/// input: file mentions (with their ranges), staged images, pasted blocks,
+/// snippets and a leading command. Empty when there is nothing structured to
+/// show. Everything comes from the text plus the side state, never from
+/// parsing a rendered string.
+pub fn promptManifest(self: *Model, arena: std.mem.Allocator) []const promptseg.Item {
+    var names: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    while (i < self.draft_images.len) : (i += 1) {
+        const img = self.draft_images.images[i];
+        const base = if (img.path.len > 0) std.fs.path.basename(img.path) else "image";
+        names.append(arena, base) catch {};
+    }
+    const s = promptseg.summarize(arena, self.ed.text(), names.items) catch return &.{};
+    return s.items;
+}
+
+/// Paints the manifest row: the chips on the left, and what Enter will do on
+/// the right (the one thing the user needs to know before pressing it).
+pub fn drawPromptManifest(p: *Painter, row: u16, width: u16, items: []const promptseg.Item, enter_label: []const u8) void {
+    if (row >= p.height or width < 10) return;
+    p.fillRange(0, width, row, " ", .{});
+    var col: u16 = 1;
+    for (items) |it| {
+        if (col + 4 >= width) break;
+        const style: vaxis.Style = switch (it.kind) {
+            .command => theme.brand_bold,
+            .file => theme.accent,
+            .image => theme.ok,
+            .paste => theme.hint,
+            .snippet => theme.code_kw,
+        };
+        col = p.putClipped(col, row, it.label, width -| col -| 2, style);
+        if (col + 3 < width) col = p.putClipped(col, row, " · ", 3, theme.line_bright);
+    }
+    const elen: u16 = @intCast(@min(enter_label.len, @as(usize, std.math.maxInt(u16))));
+    if (elen > 0 and col + elen + 2 < width) {
+        _ = p.putClipped(width -| (elen + 2), row, enter_label, width, theme.key_hint);
+    }
+}
+
+/// The label of the Enter action, in the order the key handler decides it.
+pub fn enterActionLabel(self: *Model) []const u8 {
+    if (self.askActive()) return "enter: answer";
+    if (self.isBusy()) return "enter: queue";
+    if (self.ed.text().len > 0 and self.ed.text()[0] == '!') return "enter: run";
+    return "enter: send";
+}
+
 pub fn editorMeasurer(p: *const Painter) ed.Measurer {
     return .{ .ctx = @ptrCast(p), .step = graphemeStep };
 }
