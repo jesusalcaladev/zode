@@ -496,6 +496,26 @@ test "input: a wrapped line fills several rows and the cursor stays on screen" {
     try std.testing.expect(cur.row <= h - 2);
 }
 
+test "input: the caret is on the row of its byte offset (one walk)" {
+    // The paint walk now resolves the caret too. This pins it against the
+    // editor's own mapping, which is the reference the old second pass used.
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("0123456789\nabcdefghij\nklm");
+    m.ed.setCursor(13); // 'c' of the second line
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const cur = s.cursor orelse return error.TestUnexpectedResult;
+
+    const cc = m.ed.cursorRowCol(80 - 4, testEditorMeasurer());
+    try std.testing.expectEqual(@as(usize, 1), cc.row);
+    try std.testing.expectEqual(@as(u16, 2), cc.col);
+    try std.testing.expectEqual(m.input_top_row + @as(u16, @intCast(cc.row)), cur.row);
+    try std.testing.expectEqual(@as(u16, 3 + 2), cur.col);
+}
+
 test "input: over the byte cap, the edit is rejected and the limit is named" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

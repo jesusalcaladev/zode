@@ -11994,6 +11994,20 @@ fn dimBackdrop(p: *Painter) void {
 
 /// Paints one composer row with the selected range emphasized. `row_off` and
 /// the selection are in the same composed-text coordinates.
+/// Column of byte offset `pos` inside the row `piece`, measured with the same
+/// `Measurer` the wrap used.
+fn columnWithin(text: []const u8, piece: ed.Row, pos: usize, meas: ed.Measurer) u16 {
+    var col: u16 = 0;
+    var i = piece.offset;
+    const stop = @min(pos, piece.offset + piece.bytes.len);
+    while (i < stop) {
+        const st = meas.s(text, i);
+        col += st.cols;
+        i = st.end;
+    }
+    return col;
+}
+
 fn paintComposerRowSel(
     p: *Painter,
     col: u16,
@@ -12338,13 +12352,6 @@ pub fn drawInput(
         const sep: []const u8 = if (disp_text.len > 0) "\n" else "";
         disp_all = std.mem.concat(p.arena, u8, &.{ tag_text, sep, disp_text }) catch disp_text;
     }
-    // Rows the tag block costs, for the cursor mapping: the tags wrap too at
-    // narrow widths, and the typed text starts one row after wherever they end.
-    var tag_rows: usize = 0;
-    if (tag_count > 0) {
-        var tri = ed.RowIter.init(tag_text, ed_w, meas);
-        while (tri.next() != null) tag_rows += 1;
-    }
     // Wrap the text into rows, counting them FIRST so the window can be
     // bottom-anchored: the cursor is at the end of what you are typing, and
     // that is the row that has to stay on screen. Only the visible rows are
@@ -12371,10 +12378,28 @@ pub fn drawInput(
     // A selection wins over the pill and find paints: it is the range the next
     // key will replace.
     const sel_now = self.ed.selectionRange();
+    // The caret in DISPLAY coordinates (tags included) and the row/col it
+    // lands on. It is resolved during the paint walk below instead of with a
+    // second full `cursorRowCol` pass: the window is bottom-anchored, so every
+    // row up to the caret is visited before the walk can stop.
+    const cursor_disp = self.input_text_start + self.ed.cursor;
+    var caret: ?ed.CursorPos = null;
+    var caret_boundary: ?ed.CursorPos = null;
     {
         var rit = ed.RowIter.init(disp_all, ed_w, meas);
         var idx: usize = 0;
         while (rit.next()) |piece| : (idx += 1) {
+            const piece_end = piece.offset + piece.bytes.len;
+            if (caret == null) {
+                if (cursor_disp < piece_end) {
+                    caret = .{ .row = idx, .col = columnWithin(disp_all, piece, cursor_disp, meas) };
+                } else if (cursor_disp == piece_end) {
+                    // A wrap point belongs to the END of this row unless a
+                    // later row actually contains the caret (same rule as
+                    // `cursorRowCol`).
+                    caret_boundary = .{ .row = idx, .col = columnWithin(disp_all, piece, piece_end, meas) };
+                }
+            }
             if (idx < first) continue;
             const i = idx - first;
             if (i >= input_h) break;
@@ -12423,18 +12448,20 @@ pub fn drawInput(
     // visible window (the user moved it above the scrolled rows) there is no
     // cell to anchor it to, and the accent bar already marks the composer.
     {
-        const cc = self.ed.cursorRowCol(ed_w, meas);
-        // The typed text sits `tag_rows` below the top of the box: the visual
-        // row of the cursor is the editor's row PLUS the tag block.
-        const vrow = cc.row + tag_rows;
-        // `vrow` may be one past the last painted row: an empty draft with
-        // staged tags has a caret row after them, and a draft ending in a
-        // newline has one after the last text row. If the box has room, the
-        // caret belongs there; only a row outside the window is dropped.
-        if (vrow >= first and vrow < first + input_h) {
+        // An empty draft with tags: the caret sits on the row AFTER the tags,
+        // because the first typed character opens a new row (the separator is
+        // only added once there is text).
+        const after_tags = tag_count > 0 and disp_text.len == 0;
+        const cc = if (caret) |c|
+            c
+        else if (after_tags)
+            ed.CursorPos{ .row = total_rows, .col = 0 }
+        else
+            caret_boundary orelse ed.CursorPos{ .row = total_rows, .col = 0 };
+        if (cc.row >= first and cc.row < first + input_h) {
             const col = 3 + @min(cc.col, ed_w - 1);
             surface.cursor = .{
-                .row = top + @as(u16, @intCast(vrow - first)),
+                .row = top + @as(u16, @intCast(cc.row - first)),
                 .col = col,
             };
         }

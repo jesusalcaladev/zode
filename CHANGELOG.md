@@ -24,7 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Bug Fixes
 
 - provider search, readable toasts and a line-font wordmark (tui) [`a10e54fc`](https://github.com/jesusalcaladev/zode/commit/a10e54fc)
-- size the composer with the staged-image tags (tui) [`165405e6`](https://github.com/jesusalcaladev/zode/commit/165405e6)
+- size the composer with the staged-image tags (tui) [`0f6d9215`](https://github.com/jesusalcaladev/zode/commit/0f6d9215)
+
+### Performance
+
+- resolve the caret in the paint walk (tui) [`21a15648`](https://github.com/jesusalcaladev/zode/commit/21a15648)
 
 ## [0.3.0-beta.4] - 2026-12-11
 
