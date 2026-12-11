@@ -32,12 +32,16 @@ pub fn napMs(ms: u64) void {
     _ = std.os.linux.nanosleep(&ts, null);
 }
 
-/// Waits for batch threads on a local counter (not global worker count).
-pub fn waitForBatch(pending: *std.atomic.Value(usize), deadline_ms: u64) void {
-    var waited: u64 = 0;
-    while (pending.load(.seq_cst) > 0 and waited < deadline_ms) : (waited += 5) {
-        napMs(5);
-    }
+/// Waits for every worker of a batch.
+///
+/// JOIN, never a deadline: a detached worker that outlives the batch keeps
+/// writing its result into memory the caller is about to free. The old
+/// `waitForBatch` gave up after 120 s and read the results anyway, so a slow
+/// parallel tool (a `web_fetch` under a large `ZODE_HTTP_TIMEOUT_MS`) could
+/// write into a freed arena. Tools are already bounded by their own timeouts,
+/// so the join is bounded too.
+pub fn joinAll(threads: []const ?std.Thread) void {
+    for (threads) |maybe| if (maybe) |th| th.join();
 }
 
 pub const ParallelOps = struct {
@@ -105,20 +109,26 @@ pub fn runParallelBatch(
         call: TurnCtx.Call,
         out: *Job,
         m: *tui.Model,
-        pending: *std.atomic.Value(usize),
         io: std.Io,
         perm_rules: permrules.Set,
     };
+    const threads = arena.alloc(?std.Thread, n) catch {
+        var ok: usize = 0;
+        var denied: usize = 0;
+        for (t.calls.items[from..to]) |call| {
+            ok += ops.execOneCallSerial(ops.ctx, call, arena, &denied, budget);
+        }
+        return .{ .ok = ok, .denied = denied };
+    };
+    @memset(threads, null);
     var ctxs = arena.alloc(Ctx, n) catch return .{ .ok = 0, .denied = 0 };
-    var pending = std.atomic.Value(usize).init(n);
     for (t.calls.items[from..to], 0..) |call, k| {
-        ctxs[k] = .{ .call = call, .out = &results[k], .m = m, .pending = &pending, .io = io, .perm_rules = perm_rules };
+        ctxs[k] = .{ .call = call, .out = &results[k], .m = m, .io = io, .perm_rules = perm_rules };
     }
     const Runner = struct {
         fn run(ctx: *Ctx) void {
             ctx.m.beginWorker();
             defer ctx.m.endWorker();
-            defer _ = ctx.pending.fetchSub(1, .seq_cst);
             const call_t0 = std.Io.Timestamp.now(ctx.io, .real).nanoseconds;
             var astate = std.heap.ArenaAllocator.init(ctx.m.allocator);
             defer astate.deinit();
@@ -133,14 +143,13 @@ pub fn runParallelBatch(
             ctx.out.ms = elapsedMs(ctx.io, call_t0);
         }
     };
-    for (ctxs) |*c| {
-        const th = std.Thread.spawn(.{}, Runner.run, .{c}) catch {
+    for (ctxs, 0..) |*c, k| {
+        threads[k] = std.Thread.spawn(.{}, Runner.run, .{c}) catch {
             Runner.run(c);
             continue;
         };
-        th.detach();
     }
-    waitForBatch(&pending, 120_000);
+    joinAll(threads);
 
     var ok: usize = 0;
     for (results, 0..) |r, k| {
@@ -719,12 +728,23 @@ test "tool_exec: protected paths force a decision even with no matching rule" {
     } else return error.ExpectedDecision;
 }
 
-test "tool_exec: waitForBatch returns when the counter reaches zero" {
-    var pending = std.atomic.Value(usize).init(0);
-    // Zero already: must return without waiting (no sleep on the main thread).
-    waitForBatch(&pending, 5);
-    pending.store(0, .seq_cst);
-    waitForBatch(&pending, 5);
+test "tool_exec: a batch is joined before its results are read" {
+    // The worker writes AFTER a nap: reading the slots without joining would
+    // see the initial zero, which is exactly the 120 s-deadline bug.
+    const Slot = struct { value: std.atomic.Value(usize) = .init(0) };
+    var slots: [4]Slot = @splat(.{});
+    var threads: [4]?std.Thread = @splat(null);
+    const Runner = struct {
+        fn run(slot: *Slot) void {
+            napMs(10);
+            slot.value.store(42, .seq_cst);
+        }
+    };
+    for (&slots, 0..) |*slot, k| {
+        threads[k] = std.Thread.spawn(.{}, Runner.run, .{slot}) catch null;
+    }
+    joinAll(&threads);
+    for (slots) |slot| try std.testing.expectEqual(@as(usize, 42), slot.value.load(.seq_cst));
 }
 
 test "tool_exec: background and read-only classification helpers" {

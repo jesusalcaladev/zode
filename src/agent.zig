@@ -5450,25 +5450,6 @@ fn napMs(ms: u64) void {
     tool_exec.napMs(ms);
 }
 
-/// Waits for the batch's threads.
-///
-/// It counts DOWN a local counter and not `m.workerCount()`, because that counter
-/// is global: the chat worker itself is one of them, so waiting for "workers == 0"
-/// here would also wait for the turn to finish, which is a deadlock (the turn is
-/// waiting for this function).
-///
-/// A join per thread is what would be the obvious thing and it is NOT possible
-/// here: the threads are detached so a tool that hangs cannot keep the process
-/// alive, and a detached thread has nothing to join. So this is a bounded spin on
-/// a per-batch atomic, sleeping so it costs nothing.
-///
-/// The deadline exists because `web_fetch` can sit in a TLS read: without a cap, a
-/// server that never answers would park the turn forever, which is the freeze this
-/// project has already paid for once.
-fn waitForBatch(pending: *std.atomic.Value(usize), deadline_ms: u64) void {
-    tool_exec.waitForBatch(pending, deadline_ms);
-}
-
 /// Points the Model's task graph at this session's file.
 ///
 /// Called once per iteration, and idempotent: `Store.bind` compares the path and
@@ -10425,9 +10406,9 @@ test "the parallel batch's tool results outlive the per-call arenas" {
     //                                                      arena about to die
     //
     // and the comment above that line claimed the copy went to the turn arena.
-    // It did not. Defer order is LIFO, so `astate.deinit()` runs BEFORE the
-    // `pending` decrement, and `waitForBatch` waits on `pending`: by the time it
-    // returns every per-call arena is guaranteed dead. That makes the dangling
+    // It did not. Defer order is LIFO, so `astate.deinit()` runs before the
+    // worker returns, and the batch JOINS every worker: by the time the results
+    // are read every per-call arena is guaranteed dead. That makes the dangling
     // pointer deterministic rather than a race — for EVERY parallel batch, not
     // occasionally.
     //
