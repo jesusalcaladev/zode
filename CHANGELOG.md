@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - one selection band in the palette, and an honest picker window (tui) [`a18ab95a`](https://github.com/jesusalcaladev/zode/commit/a18ab95a)
 - a visible selection band in the composer and a contextual editor hint (tui) [`4a23e995`](https://github.com/jesusalcaladev/zode/commit/4a23e995)
 - banded ask and permission option rows (tui) [`f51014e7`](https://github.com/jesusalcaladev/zode/commit/f51014e7)
-- the picker's selected row is one full-width band (tui) [`74a13023`](https://github.com/jesusalcaladev/zode/commit/74a13023)
+- the picker's selected row is one full-width band (tui) [`6f1ab679`](https://github.com/jesusalcaladev/zode/commit/6f1ab679)
+- the band is continuous in the queue, board and listening views (tui) [`e0ff0b7e`](https://github.com/jesusalcaladev/zode/commit/e0ff0b7e)
 
 ### Bug Fixes
 

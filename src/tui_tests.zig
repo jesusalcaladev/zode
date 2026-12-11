@@ -2767,6 +2767,13 @@ test "file board: touched files become cards with real stats and open in the edi
     try std.testing.expect(found_path);
     try std.testing.expect(found_stats);
     try std.testing.expect(found_totals);
+    // The selected card is one band on both of its rows: the text runs keep
+    // the background instead of punching holes in it.
+    var col: u16 = 1;
+    while (col < 110 - 1) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, 2).style.bg);
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, 3).style.bg);
+    }
 
     _ = m.fileBoardHandleKey(.{ .codepoint = vaxis.Key.enter });
     try std.testing.expect(!m.file_board_active);
@@ -4091,6 +4098,12 @@ test "/listening view shows a full-surface listening panel" {
     const s = try drawTest(&m, arena_state.allocator(), 100, 30);
     try std.testing.expect(findRow(s, "LISTENING") != null);
     try std.testing.expect(findRow(s, "task 7 · the test suite") != null);
+    // The watched row is one band: every cell carries the background, the
+    // text runs included.
+    var col: u16 = 1;
+    while (col < 100 - 1) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, 2).style.bg);
+    }
     _ = m.listeningHandleKey(.{ .codepoint = vaxis.Key.escape });
     try std.testing.expect(!m.listening_active);
 }
@@ -9624,6 +9637,11 @@ test "queue editor: lists, reorders, drops and pulls a prompt for editing" {
     try std.testing.expect(findRow(s, "QUEUE") != null);
     try std.testing.expect(findRow(s, "2 prompts waiting") != null);
     try std.testing.expect(findRow(s, "second prompt") != null);
+    // The selected row is one band: every cell keeps the background.
+    var qcol: u16 = 1;
+    while (qcol < 60 - 1) : (qcol += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(qcol, 2).style.bg);
+    }
 
     // J moves the selected row down WITH its item.
     try std.testing.expect(m.queueViewHandleKey(.{ .codepoint = 'J', .text = "J" }));

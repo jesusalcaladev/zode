@@ -14353,17 +14353,34 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
         const op = Model.fileIntelOpWord(e);
         const selected = i == self.file_board_sel;
         const y = 2 + @as(u16, @intCast(shown * 3));
-        const card_bg: vaxis.Style = if (selected) .{ .bg = theme.brand_faint.fg } else .{ .bg = theme.code_bg.bg };
+        // The selected card is a BAND: the two rows are filled first and every
+        // run painted on them keeps that background, so no text punches a hole.
+        const band = theme.brand_faint.fg;
+        const card_bg: vaxis.Style = if (selected) .{ .bg = band } else .{ .bg = theme.code_bg.bg };
         p.fillRange(1, width -| 1, y, " ", card_bg);
         p.fillRange(1, width -| 1, y + 1, " ", card_bg);
+        var st_marker = if (selected) theme.brand else theme.gutter;
+        var st_text = theme.ink;
+        var st_chip = theme.code_lang;
+        var st_path = if (selected) theme.selected else theme.ink;
+        var st_stat = theme.diff_stat_add;
+        var st_hint = theme.hint;
+        if (selected) {
+            st_marker.bg = band;
+            st_text.bg = band;
+            st_chip.bg = band;
+            st_path.bg = band;
+            st_stat.bg = band;
+            st_hint.bg = band;
+        }
 
-        _ = p.putClipped(2, y, if (selected) "▸" else " ", 1, if (selected) theme.brand else theme.gutter);
-        _ = p.putClipped(4, y, op, 9, theme.ink);
+        _ = p.putClipped(2, y, if (selected) "▸" else " ", 1, st_marker);
+        _ = p.putClipped(4, y, op, 9, st_text);
         var col: u16 = 14;
         if (chip.has) {
-            col = p.putClipped(col, y, "[", 1, theme.code_lang);
-            col = p.putClipped(col, y, chip.label, @intCast(@min(chip.label.len, 12)), theme.code_lang);
-            col = p.putClipped(col, y, "]", 1, theme.code_lang) + 1;
+            col = p.putClipped(col, y, "[", 1, st_chip);
+            col = p.putClipped(col, y, chip.label, @intCast(@min(chip.label.len, 12)), st_chip);
+            col = p.putClipped(col, y, "]", 1, st_chip) + 1;
         }
         // The stats are placed first and the path gets only what is left:
         // shortening to a guessed reserve let the name run INTO the numbers
@@ -14383,9 +14400,9 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
             // into the stats column.
             var clip_buf: [200]u8 = undefined;
             const clipped = textcap.clipInto(shown_path, path_room, &clip_buf);
-            putLinkedText(p, col, y, clipped, if (selected) theme.selected else theme.ink, uri);
+            putLinkedText(p, col, y, clipped, st_path, uri);
         }
-        _ = p.putClipped(stat_x, y, stat, width, theme.diff_stat_add);
+        _ = p.putClipped(stat_x, y, stat, width, st_stat);
 
         // Magnitude bar: proportional to the largest change in THIS board,
         // never an invented number or a fake percentage.
@@ -14393,9 +14410,11 @@ pub fn drawFileBoard(p: *Painter, width: u16, height: u16, self: *const Model) v
         const cells: usize = @min(16, @max(1, total_change * 16 / max_change));
         var bar: std.ArrayList(u8) = .empty;
         for (0..16) |k| bar.appendSlice(p.arena, if (k < cells) "█" else "░") catch {};
-        _ = p.putClipped(5, y + 1, bar.items, 16, if (total_change == 0) theme.gutter else theme.diff_stat_add);
+        var st_bar = if (total_change == 0) theme.gutter else theme.diff_stat_add;
+        if (selected) st_bar.bg = band;
+        _ = p.putClipped(5, y + 1, bar.items, 16, st_bar);
         const add_bar: []const u8 = if (e.added > 0) "added" else "unchanged";
-        _ = p.putClipped(24, y + 1, add_bar, 16, theme.hint);
+        _ = p.putClipped(24, y + 1, add_bar, 16, st_hint);
         shown += 1;
     }
     const foot = height - 1;
@@ -14455,8 +14474,17 @@ pub fn drawListening(p: *Painter, width: u16, height: u16, self: *const Model) v
     for (self.listening.items.items) |*w| {
         if (shown + 2 >= height) break;
         const y = 2 + @as(u16, @intCast(shown * 2));
-        p.fillRange(1, width -| 1, y, " ", .{ .bg = theme.brand_faint.fg });
-        _ = p.putClipped(2, y, "◉", 1, theme.brand);
+        // The watched-task row is a band, and every run on it keeps the band
+        // background: a fill with foreground-only text punches holes in it.
+        const band = theme.brand_faint.fg;
+        p.fillRange(1, width -| 1, y, " ", .{ .bg = band });
+        var st_icon = theme.brand;
+        var st_text = theme.ink;
+        var st_age = theme.hint;
+        st_icon.bg = band;
+        st_text.bg = band;
+        st_age.bg = band;
+        _ = p.putClipped(2, y, "◉", 1, st_icon);
         var label: [160]u8 = undefined;
         const text = std.mem.print(&label, "{s} {d} · {s}", .{ w.kind.word(), w.id, w.labelOf() }) catch "";
         var dur_buf: [24]u8 = undefined;
@@ -14472,9 +14500,9 @@ pub fn drawListening(p: *Painter, width: u16, height: u16, self: *const Model) v
         const avail: u16 = if (width > label_x + right_pad) width - label_x - right_pad else 1;
         var cbuf: [textcap.scratchFor(200)]u8 = undefined;
         const clipped = textcap.clipInto(text, avail, &cbuf);
-        _ = p.putClipped(label_x, y, clipped, avail, theme.ink);
+        _ = p.putClipped(label_x, y, clipped, avail, st_text);
         if (age.len > 0) {
-            _ = p.putClipped(width -| (age_w + 2), y, age, width, theme.hint);
+            _ = p.putClipped(width -| (age_w + 2), y, age, width, st_age);
         }
         shown += 1;
     }
@@ -14514,21 +14542,34 @@ pub fn drawQueueView(p: *Painter, width: u16, height: u16, self: *const Model) v
         const it = self.queue_view_items.items[idx];
         const y = 2 + @as(u16, @intCast(i));
         const sel = idx == self.queue_view_sel;
-        if (sel) p.fillRange(1, width -| 1, y, " ", .{ .bg = theme.brand_faint.fg });
-        _ = p.putClipped(2, y, if (sel) "\u{25b8}" else " ", 1, theme.brand);
+        const band = theme.brand_faint.fg;
+        var st_marker = theme.brand;
+        var st_num = theme.hint;
+        var st_mode = theme.dim;
+        var st_text = if (sel) theme.selected else theme.ink;
+        var st_more = theme.hint;
+        if (sel) {
+            p.fillRange(1, width -| 1, y, " ", .{ .bg = band });
+            st_marker.bg = band;
+            st_num.bg = band;
+            st_mode.bg = band;
+            st_text.bg = band;
+            st_more.bg = band;
+        }
+        _ = p.putClipped(2, y, if (sel) "\u{25b8}" else " ", 1, st_marker);
         var nb: [16]u8 = undefined;
         const num = std.mem.print(&nb, "{d}", .{idx + 1}) catch "";
-        _ = p.putClipped(4, y, num, 4, theme.hint);
+        _ = p.putClipped(4, y, num, 4, st_num);
         const mode: []const u8 = switch (it.mode) {
             .normal => "turn",
             .pipeline => "pipe",
             .review => "review",
         };
-        _ = p.putClipped(8, y, mode, 7, theme.dim);
+        _ = p.putClipped(8, y, mode, 7, st_mode);
         // One line per row: the first one. The full text is what Enter edits.
         const end = std.mem.indexOfScalar(u8, it.text, '\n') orelse it.text.len;
-        const x = p.putClipped(16, y, it.text[0..end], width -| 18, if (sel) theme.selected else theme.ink);
-        if (end < it.text.len and x + 1 < width) _ = p.putText(x, y, "\u{2026}", theme.hint);
+        const x = p.putClipped(16, y, it.text[0..end], width -| 18, st_text);
+        if (end < it.text.len and x + 1 < width) _ = p.putText(x, y, "\u{2026}", st_more);
     }
 
     const foot = height - 1;
