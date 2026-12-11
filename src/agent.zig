@@ -6526,6 +6526,9 @@ fn openModelPalette(m: *tui.Model, list: []models_mod.Model) void {
     }
 
     m.pal.setItemsOwned(items.?, &model_groups);
+    // Start on the model in use: with row 0 selected, Enter on a list you
+    // opened to LOOK would silently change the model.
+    if (model_palette.currentModelPos(&m.pal, curModel())) |pos| m.pal.sel[1] = pos;
 }
 
 /// Fallback: builds model items from the active provider's list only.

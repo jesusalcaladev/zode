@@ -218,6 +218,19 @@ pub fn fallbackModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]
     return items;
 }
 
+/// Position of `cur_model` inside the models column of an open palette, or
+/// null when it is not there (provider switched, catalog refreshed…).
+/// Opening the model list should start on the model in use: Enter then
+/// CONFIRMS instead of silently changing it.
+pub fn currentModelPos(pal: *const palette.Palette, cur_model: []const u8) ?usize {
+    if (cur_model.len == 0) return null;
+    for (pal.filtered[1].items, 0..) |item_idx, pos| {
+        const it = pal.items[item_idx];
+        if (it.kind == .model and std.mem.eql(u8, it.label, cur_model)) return pos;
+    }
+    return null;
+}
+
 /// Groups of the model palette: providers (left column), models (right
 /// column) and the separator that holds the "Connect an integration" row.
 pub const model_groups = [_]palette.Group{
@@ -288,6 +301,21 @@ test "buildModelItems: the model in use is marked current" {
     try std.testing.expect(found);
 }
 
+
+test "currentModelPos: finds the model in use in the models column" {
+    var pal = palette.Palette.init(std.testing.allocator);
+    defer pal.deinit();
+    pal.mode = .models;
+    const items = [_]palette.Item{
+        .{ .kind = .provider, .label = "openrouter" },
+        .{ .kind = .model, .label = "a/model", .provider = "openrouter" },
+        .{ .kind = .model, .label = "b/model", .provider = "openrouter" },
+    };
+    pal.setItems(&items, &model_groups);
+    try std.testing.expectEqual(@as(?usize, 1), currentModelPos(&pal, "b/model"));
+    try std.testing.expectEqual(@as(?usize, null), currentModelPos(&pal, "nope"));
+    try std.testing.expectEqual(@as(?usize, null), currentModelPos(&pal, ""));
+}
 
 test "buildModelItems: a free model in the cache does not corrupt the heap [crash]" {
     // Building the Ctrl+T / `/model` list used to free the LITERAL "free" (a
