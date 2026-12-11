@@ -336,17 +336,12 @@ pub fn execToolCalls(
         ran += ops.execOneCall(ops.ctx, m, s, call, arena, &denied, &budget);
     }
 
-    // Repetition/no-progress guards (operates on model state).
+    // Repetition/no-progress guards (operates on model state). One call at a
+    // time: the guard's state is in `m.repeats`, so the pass is the same and
+    // there is nothing to allocate.
     for (t.calls.items) |c| {
-        if (m.repeats.noteGuarded(c.name, c.args_json)) |which| {
+        if (m.repeats.noteMessage(&.{.{ .name = c.name, .args_json = c.args_json }}).hit) |which| {
             if (m.loop_repeated == null) m.loop_repeated = which;
-        }
-        if (std.mem.eql(u8, c.name, "read")) {
-            if (m.repeats.noteRead(c.args_json)) |which| {
-                if (m.loop_repeated == null) m.loop_repeated = which;
-            }
-        } else if (std.mem.eql(u8, c.name, "write") or std.mem.eql(u8, c.name, "edit") or std.mem.eql(u8, c.name, "notebook_edit")) {
-            m.repeats.noteWrite();
         }
     }
 

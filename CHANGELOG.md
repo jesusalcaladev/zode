@@ -37,13 +37,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a cancel answers every remaining tool call (agent) [`2f874ad3`](https://github.com/jesusalcaladev/zode/commit/2f874ad3)
 - the TUI's budget ladder, cancel check and exit-gate reason (headless) [`18d3e0d2`](https://github.com/jesusalcaladev/zode/commit/18d3e0d2)
 
+### Refactors
+
+- one pass for the repetition guard, shared by the loop (lib) [`4d36cc5b`](https://github.com/jesusalcaladev/zode/commit/4d36cc5b)
+
 ### Performance
 
 - resolve the caret in the paint walk (tui) [`a6718fd7`](https://github.com/jesusalcaladev/zode/commit/a6718fd7)
 
 ### Tests
 
-- pin the layering rules the architecture depends on (lib) [`6e7be3ac`](https://github.com/jesusalcaladev/zode/commit/6e7be3ac)
+- pin the layering rules the architecture depends on (lib) [`50f919c8`](https://github.com/jesusalcaladev/zode/commit/50f919c8)
 
 ### Other
 

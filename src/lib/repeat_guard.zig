@@ -107,6 +107,28 @@ fn pathArg(args_json: []const u8) []const u8 {
     return args_json;
 }
 
+/// One tool call, as the guard needs to see it. Both runners map their own
+/// message types onto this, so the rule is applied in one place.
+pub const Call = struct {
+    name: []const u8,
+    args_json: []const u8,
+};
+
+/// The tools that change a file, and therefore end a same-file read run.
+/// Mirrors `agent.isEditTool`; `rename` is included because it rewrites code
+/// in files its arguments never name.
+pub const write_tools = [_][]const u8{ "write", "edit", "notebook_edit", "rename" };
+
+pub fn isWriteToolName(name: []const u8) bool {
+    for (write_tools) |w| if (std.mem.eql(u8, name, w)) return true;
+    return false;
+}
+
+pub const Guarded = struct {
+    /// The tool name when the guard fired (or "read" for a one-file spiral).
+    hit: ?[]const u8 = null,
+};
+
 pub const Repeats = struct {
     last: u64 = 0,
     run: u8 = 0,
@@ -173,6 +195,29 @@ pub const Repeats = struct {
     /// Called when the model writes or edits a file. Resets the read counter.
     pub fn noteWrite(self: *Repeats) void {
         self.reads_since_write = 0;
+    }
+
+    /// Feeds every call of one assistant message, in order, and reports the
+    /// first guard that fired.
+    ///
+    /// One function for both runners: the identical-call run, the same-file
+    /// read spiral, and the write-that-resets-it are one pass over the calls,
+    /// and implementing that pass twice is how the two loops drift.
+    pub fn noteMessage(self: *Repeats, calls: []const Call) Guarded {
+        var g: Guarded = .{};
+        for (calls) |c| {
+            if (self.noteGuarded(c.name, c.args_json)) |which| {
+                if (g.hit == null) g.hit = which;
+            }
+            if (std.mem.eql(u8, c.name, "read")) {
+                if (self.noteRead(c.args_json)) |which| {
+                    if (g.hit == null) g.hit = which;
+                }
+            } else if (isWriteToolName(c.name)) {
+                self.noteWrite();
+            }
+        }
+        return g;
     }
 
     pub fn reset(self: *Repeats) void {
@@ -267,6 +312,34 @@ test "repeats: noteWrite resets the read counter" {
         try std.testing.expect(r.noteRead(args) == null);
     }
     try std.testing.expectEqualStrings("read", r.noteRead(args).?);
+}
+
+test "noteMessage: one pass reports the identical-call run and the read spiral" {
+    var r: Repeats = .{};
+    const same = [_]Call{.{ .name = "bash", .args_json = "{\"command\":\"ls\"}" }};
+    try std.testing.expect(r.noteMessage(&same).hit == null);
+    try std.testing.expect(r.noteMessage(&same).hit == null);
+    try std.testing.expectEqualStrings("bash", r.noteMessage(&same).hit.?);
+
+    var rr: Repeats = .{};
+    const read = [_]Call{.{ .name = "read", .args_json = "{\"path\":\"a.zig\"}" }};
+    for (0..repeat_read_limit - 1) |_| _ = rr.noteMessage(&read);
+    try std.testing.expectEqualStrings("read", rr.noteMessage(&read).hit.?);
+}
+
+test "noteMessage: a write in the same message ends the read run" {
+    var r: Repeats = .{};
+    const read = Call{ .name = "read", .args_json = "{\"path\":\"a.zig\"}" };
+    for (0..repeat_read_limit - 1) |_| _ = r.noteMessage(&.{read});
+    const edit = Call{ .name = "edit", .args_json = "{\"path\":\"a.zig\"}" };
+    try std.testing.expect(r.noteMessage(&.{edit}).hit == null);
+    // The run restarted: the next read is not the limit-th one.
+    try std.testing.expect(r.noteMessage(&.{read}).hit == null);
+}
+
+test "noteMessage: rename counts as a write" {
+    try std.testing.expect(isWriteToolName("rename"));
+    try std.testing.expect(!isWriteToolName("read"));
 }
 
 test "repeats: mixed reads and writes do not trigger early" {
