@@ -13313,18 +13313,27 @@ pub fn drawPermissionModal(
     const suggestion_label_text = if (allow_always) suggestion_label(suggestion, &suggestion_buf) else "";
     var ox: u16 = x + inner_x_pad;
     const right_edge: u16 = x + w -| 2;
+    // The options row is ONE toolbar band: the answers are buttons, and a
+    // row of buttons on the terminal's own background reads as prose. Every
+    // run painted on it below keeps this background.
+    const opts_band = theme.brand_faint.fg;
+    p.fillRange(x + inner_x_pad, right_edge, opts_y, " ", .{ .bg = opts_band });
     for (opts, 0..) |o, i| {
         if (ox >= right_edge) break;
         const seg_start = ox;
         const focused = !o.is_cancel and o.answer == focus;
         var key_x = ox;
         if (focused and ox + 2 < right_edge) {
-            _ = p.putClipped(ox, opts_y, "▸ ", 2, theme.brand);
+            var marker_style = theme.brand;
+            marker_style.bg = opts_band;
+            _ = p.putClipped(ox, opts_y, "▸ ", 2, marker_style);
             key_x += 2;
         }
         const key_w = p.measure(o.key);
         if (key_x +| key_w > right_edge) break;
-        _ = p.putClipped(key_x, opts_y, o.key, right_edge -| key_x, if (focused) theme.brand_hi else theme.brand_bold);
+        var key_style = if (focused) theme.brand_hi else theme.brand_bold;
+        key_style.bg = opts_band;
+        _ = p.putClipped(key_x, opts_y, o.key, right_edge -| key_x, key_style);
         ox = key_x +| key_w +| 1;
         if (ox >= right_edge) break;
         var label: []const u8 = if (o.is_always and suggestion_label_text.len > 0) suggestion_label_text else o.label;
@@ -13338,7 +13347,7 @@ pub fn drawPermissionModal(
             if (label.len + tail_w > room) label = "Always allow";
             if (label.len + tail_w > room) label = "allow";
         }
-        const label_style = if (focused)
+        var label_style = if (focused)
             theme.brand
         else if (o.answer == .allow_sandbox)
             theme.ok
@@ -13346,6 +13355,7 @@ pub fn drawPermissionModal(
             theme.err
         else
             theme.brand_soft;
+        label_style.bg = opts_band;
         const label_room: u16 = right_edge -| ox;
         ox = p.putClipped(ox, opts_y, label, label_room, label_style);
         // Record what this segment decides, for the mouse. Cancel is not a row
@@ -13363,7 +13373,9 @@ pub fn drawPermissionModal(
             }
         }
         if (i + 1 < opts.len and ox + 4 < right_edge) {
-            ox = p.putClipped(ox, opts_y, "   ", 3, theme.brand_faint);
+            var sep_style = theme.brand_faint;
+            sep_style.bg = opts_band;
+            ox = p.putClipped(ox, opts_y, "   ", 3, sep_style);
         }
     }
 }
@@ -13698,10 +13710,15 @@ pub fn drawAskPanel(
             const option = normalizeAskOption(p.arena, raw_label);
             var marker: [16]u8 = undefined;
             const prefix = std.mem.print(&marker, "▸ {d} ", .{idx + 1}) catch "▸ ";
-            const used = p.putClipped(1, compact_row, prefix, compact_w, theme.selected);
+            // The one visible option is the selected button: a band under it.
+            const band = theme.brand_faint.fg;
+            p.fillRange(1, width -| 1, compact_row, " ", .{ .bg = band });
+            var st = theme.selected;
+            st.bg = band;
+            const used = p.putClipped(1, compact_row, prefix, compact_w, st);
             const marker_cols = used - 1;
             const label = askLineForWidth(p, option, compact_w -| marker_cols, p.arena);
-            _ = p.putClipped(used, compact_row, label, compact_w -| marker_cols, theme.selected);
+            _ = p.putClipped(used, compact_row, label, compact_w -| marker_cols, st);
             if (hit) |h| {
                 if (idx < h.rows.len) {
                     h.rows[idx] = compact_row;
@@ -13799,7 +13816,14 @@ pub fn drawAskPanel(
             if (row >= last_row) break;
             const is_sel = (i == sel);
             const is_other = (i == opts);
-            const style: vaxis.Style = if (is_sel) theme.selected else if (is_other) theme.hint else vaxis.Style{};
+            // The highlighted option is a BUTTON: a band across the panel's
+            // inner width, and every run on it keeps that background.
+            const band = theme.brand_faint.fg;
+            var style: vaxis.Style = if (is_sel) theme.selected else if (is_other) theme.hint else vaxis.Style{};
+            if (is_sel) {
+                p.fillRange(left + 1, left + box_w - 1, row, " ", .{ .bg = band });
+                style.bg = band;
+            }
             var marker: [8]u8 = undefined;
             // Every row is NUMBERED, including the way out of the menu: an
             // unnumbered last row is the one that reads as chrome ("type your own
@@ -13822,7 +13846,11 @@ pub fn drawAskPanel(
             // guidance tells the model to put its own pick first, so row 1 is
             // what Enter takes. It used to be printed INSTEAD of the option (as
             // the picker's `desc`, which also made it read like a longer label).
-            if (keep_tag) _ = p.putClipped(after, row, tag_text, tag_cols, if (is_sel) theme.ok else theme.hint);
+            if (keep_tag) {
+                var tag_style = if (is_sel) theme.ok else theme.hint;
+                if (is_sel) tag_style.bg = band;
+                _ = p.putClipped(after, row, tag_text, tag_cols, tag_style);
+            }
             if (hit) |h| {
                 if (i < h.rows.len) {
                     h.rows[i] = row;

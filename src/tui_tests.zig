@@ -6550,6 +6550,23 @@ test "mouse shape: a hand over clickable rows, an I-beam over the composer" {
     }));
 }
 
+test "ask: the selected option is painted as a band" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try openAskForTest(&m, "pick one", "", &.{ "alpha", "beta" });
+    const s = try drawTest(&m, arena, 100, 30);
+    try std.testing.expect(m.ask_hit.valid[0]);
+    const row = m.ask_hit.rows[0];
+    var col: u16 = m.ask_hit.left;
+    while (col < m.ask_hit.right) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, row).style.bg);
+    }
+}
+
 test "ask: the strip warns of the wait WITH SECONDS, not just that it waits" {
     // The number is what answers "is it hung?". Without it, "waiting for your
     // answer" is indistinguishable from a freeze two seconds in.
@@ -8863,13 +8880,18 @@ test "permissions: a click on an option answers it" {
     m.perm_active = true;
     m.perm_focus = .deny;
 
-    _ = try drawTest(&m, arena, 92, 26);
+    const s = try drawTest(&m, arena, 92, 26);
     // The allow segment was painted, so the pointer can reach it.
     var allow_ix: ?usize = null;
     for (0..m.perm_hit.n) |i| {
         if (m.perm_hit.answers[i] == .allow) allow_ix = i;
     }
     const ix = allow_ix orelse return error.ExpectedAllowHit;
+    // The options row is one toolbar band: every cell of the segment carries it.
+    var x: u16 = m.perm_hit.x0[ix];
+    while (x < m.perm_hit.x1[ix]) : (x += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(x, m.perm_hit.rows[ix]).style.bg);
+    }
     const row: i16 = @intCast(m.perm_hit.rows[ix]);
     const col: i16 = @intCast(m.perm_hit.x0[ix] + 1);
 
