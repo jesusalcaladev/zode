@@ -41,6 +41,14 @@ pub fn nextVersion(gpa: std.mem.Allocator, current: []const u8, bump: Bump, prom
     var minor = std.fmt.parseInt(u64, parts.next() orelse "0", 10) catch 0;
     var patch = std.fmt.parseInt(u64, parts.next() orelse "0", 10) catch 0;
 
+    // Promoting a PRERELEASE to stable does not move the core: the betas are
+    // named after the release they lead to (0.3.0-beta.4 IS the road to
+    // 0.3.0). Applying the changesets' bump on top skipped that release and
+    // cut 0.3.1 instead. An already-stable version still takes the bump.
+    if (promote and std.mem.indexOfScalar(u8, current, '-') != null) {
+        return std.fmt.allocPrint(gpa, "{d}.{d}.{d}", .{ major, minor, patch });
+    }
+
     switch (bump) {
         .major => {
             major += 1;
@@ -142,6 +150,13 @@ test "release: a stable promote drops the prerelease" {
     const a = arena.allocator();
     try std.testing.expectEqualStrings("0.3.0", try nextVersion(a, "0.3.0-beta.2", .beta, true));
     try std.testing.expectEqualStrings("1.0.0", try nextVersion(a, "0.9.4", .major, true));
+    // A prerelease line promotes to its OWN core, whatever the changesets say:
+    // the betas were named 0.3.0-beta.N, so the stable release is 0.3.0 and
+    // not the 0.3.1 that a default patch bump produced.
+    try std.testing.expectEqualStrings("0.3.0", try nextVersion(a, "0.3.0-beta.4", .patch, true));
+    try std.testing.expectEqualStrings("0.3.0", try nextVersion(a, "0.3.0-beta.4", .minor, true));
+    // Already stable: the bump applies as usual.
+    try std.testing.expectEqualStrings("0.3.1", try nextVersion(a, "0.3.0", .patch, true));
 }
 
 test "release: channel rules never demote stable to beta" {
