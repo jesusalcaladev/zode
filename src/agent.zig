@@ -6616,6 +6616,10 @@ fn modelApplyOps() model_apply.Ops {
 pub fn applyProvider(m: *tui.Model, id: []const u8) !void {
     return model_apply.applyProvider(m, id, modelApplyOps());
 }
+/// Provider switch without a toast (the caller announces the model instead).
+pub fn applyProviderQuiet(m: *tui.Model, id: []const u8) !void {
+    return model_apply.applyProviderQuiet(m, id, modelApplyOps());
+}
 pub fn applyModel(m: *tui.Model, name: []const u8, ctx_tokens: u32) !void {
     return model_apply.applyModel(m, name, ctx_tokens, modelApplyOps());
 }

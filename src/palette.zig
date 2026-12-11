@@ -173,6 +173,17 @@ pub const Palette = struct {
     pub fn queryText(self: *const Palette) []const u8 {
         return self.query[0..self.query_len];
     }
+
+    /// Replaces the search text. Used when a provider row is activated in the
+    /// two-column models modal: the provider id becomes the query and the
+    /// models column answers it (`providerHas` in `refilter`), so every model
+    /// of that provider is shown without a second round of typing.
+    pub fn setQuery(self: *Palette, text: []const u8) void {
+        self.query_len = appendPrintable(self.query[0..], text);
+        self.sel = .{ 0, 0 };
+        self.scroll = .{ 0, 0 };
+        self.refilter();
+    }
     pub fn keyText(self: *const Palette) []const u8 {
         return self.key_input[0..self.key_len];
     }
@@ -645,6 +656,49 @@ test "refilter: in two columns it only filters the one with the focus" {
     pal.refilter();
     try t.expectEqual(@as(usize, 0), pal.countIn(0));
     try t.expectEqual(@as(usize, 2), pal.countIn(1));
+}
+
+test "handleKey: tab moves focus and a provider query lists only its models" {
+    // The user path: Tab into the providers column, type a provider. Before
+    // the fix the providers column was empty (the builder never emitted
+    // provider rows), so the query filtered nothing and the models column
+    // stayed complete: it looked like the search was dead.
+    var pal = Palette.init(t.allocator);
+    defer pal.deinit();
+    pal.mode = .models;
+    const groups = [_]Group{ .{ .name = "Providers" }, .{ .name = "Models" } };
+    const items = [_]Item{
+        .{ .kind = .provider, .group = 1, .label = "openrouter" },
+        .{ .kind = .provider, .group = 1, .label = "groq" },
+        .{ .kind = .model, .group = 2, .label = "or-a", .provider = "openrouter" },
+        .{ .kind = .model, .group = 2, .label = "or-b", .provider = "openrouter" },
+        .{ .kind = .model, .group = 2, .label = "gq-a", .provider = "groq" },
+    };
+    pal.setItems(&items, &groups);
+    // Tab: from the models column to the providers one.
+    _ = handleKey(&pal, .{ .codepoint = vaxis.Key.tab });
+    try t.expectEqual(@as(u8, 0), pal.col);
+    for ("openrouter") |ch| {
+        const buf = [1]u8{ch};
+        _ = handleKey(&pal, .{ .codepoint = ch, .text = &buf });
+    }
+    // The providers column keeps only the matching provider...
+    try t.expectEqual(@as(usize, 1), pal.countIn(0));
+    // ...and the models column shows ONLY that provider's models.
+    try t.expectEqual(@as(usize, 2), pal.countIn(1));
+    try t.expectEqualStrings("openrouter", pal.selectedIn(1).?.provider);
+}
+
+test "handleKey: ctrl+a in the model palette opens the connect flow" {
+    // The footer advertises "ctrl+a connect"; the key used to die in the
+    // palette's key handler because the TUI's Ctrl+A is gated behind it.
+    var pal = Palette.init(t.allocator);
+    defer pal.deinit();
+    pal.mode = .models;
+    const items = [_]Item{.{ .kind = .provider, .label = "openrouter" }};
+    pal.setItems(&items, &.{});
+    const act = handleKey(&pal, .{ .codepoint = 'a', .mods = .{ .ctrl = true } });
+    try t.expect(std.meta.activeTag(act) == .open_connect);
 }
 
 test "refilter: two columns, providers and models do not mix" {
@@ -1570,6 +1624,16 @@ fn activateItem(pal: *Palette, item_index: u32) Action {
                 pal.setKeyMessage("paste key + enter (empty = remove key)", false);
                 break :blk Action{ .none = {} };
             }
+            // In the two-column models modal a provider row is a SEARCH, not a
+            // provider switch: the id goes into the query and the focus moves
+            // to the models column, which then lists every model of that
+            // provider. Switching the active provider from here was a
+            // surprise (it also reset the current model).
+            if (pal.mode == .models) {
+                pal.setQuery(it.label);
+                pal.col = 1;
+                break :blk Action{ .none = {} };
+            }
             break :blk Action{ .set_provider = it.label };
         },
         .model => .{ .set_model = .{ .id = it.label, .ctx_tokens = it.ctx_tokens, .provider = it.provider } },
@@ -1656,6 +1720,12 @@ pub fn handleKey(pal: *Palette, key: vaxis.Key) Action {
         // Ctrl+R: refresh model list
         if (key.matches('r', .{ .ctrl = true })) {
             return .{ .refresh_models = {} };
+        }
+        // Ctrl+A: the connect flow. The footer has promised it for a while
+        // and it was never wired: the TUI's own Ctrl+A handler is gated
+        // behind the palette, so the key died here in silence.
+        if (key.matches('a', .{ .ctrl = true })) {
+            return .{ .open_connect = {} };
         }
     }
 

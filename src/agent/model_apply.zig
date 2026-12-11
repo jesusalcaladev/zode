@@ -20,6 +20,18 @@ pub const Ops = struct {
 };
 
 pub fn applyProvider(m: *tui.Model, id: []const u8, ops: Ops) !void {
+    try applyProviderOpts(m, id, ops, true);
+}
+
+/// Same switch with NO toast. Used when the provider change is a side effect
+/// of picking a model: the model toast is the one the user needs, and three
+/// stacked notifications for one action ("Provider → …", "that model was from
+/// another provider…", "Model → …") read as noise.
+pub fn applyProviderQuiet(m: *tui.Model, id: []const u8, ops: Ops) !void {
+    try applyProviderOpts(m, id, ops, false);
+}
+
+fn applyProviderOpts(m: *tui.Model, id: []const u8, ops: Ops, announce: bool) !void {
     const def = ops.config_find(id) orelse providers.byId(id) orelse {
         const msg = std.fmt.allocPrint(m.allocator, "unknown provider: {s}", .{id}) catch return;
         m.pushInfoOwned(msg);
@@ -36,15 +48,17 @@ pub fn applyProvider(m: *tui.Model, id: []const u8, ops: Ops) !void {
     // And ONLY if the provider declares one of its own (the user's config.json)
     // is it used.
     if (def.default_model.len > 0) ops.set_model(def.default_model);
-    m.pushFeedbackFmt("Provider → {s} · model {s}", .{
-        def.id,
-        if (ops.cur_model().len > 0) ops.cur_model() else "(auto: picked from the catalog)",
-    });
-    if (had_model and def.default_model.len == 0) {
-        // The model of the PREVIOUS provider is not valid here, and staying
-        // silent about it means the next turn spends itself on a 400 that says
-        // nothing about the cause. Still transient: this is config feedback.
-        m.pushFeedback("That model was from another provider; /model picks one from this provider's catalog");
+    if (announce) {
+        if (had_model and def.default_model.len == 0) {
+            // ONE toast, not two: the model of the previous provider is gone,
+            // and the next step is to pick one from this provider's catalog.
+            m.pushFeedbackFmt("Provider → {s} · pick a model", .{def.id});
+        } else {
+            m.pushFeedbackFmt("Provider → {s} · model {s}", .{
+                def.id,
+                if (ops.cur_model().len > 0) ops.cur_model() else "(auto: picked from the catalog)",
+            });
+        }
     }
     ops.refresh(m);
     ops.persist();

@@ -32,12 +32,21 @@ pub fn buildModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]pal
     // Single pass into ArrayList: the old count-then-fill re-read the cache
     // twice and could overflow `items` if a warmupWorker write landed
     // between the passes (TOCTOU).
-    var models: std.ArrayList(palette.Item) = .empty;
-    defer models.deinit(gpa);
+    //
+    // PROVIDER rows come first. The palette is two columns (providers on the
+    // left, models on the right), and without these rows the left column only
+    // held "+ connect": Tab into it and typing a provider name filtered
+    // nothing, because `provider_query` in `palette.refilter` needs a provider
+    // item to match. The tests had providers injected by hand, so the suite
+    // stayed green while the real modal was broken.
+    var items: std.ArrayList(palette.Item) = .empty;
+    defer items.deinit(gpa);
     var any_connected = false;
+    var model_count: usize = 0;
     for (defs) |d| {
         if (!providers.hasKey(&d, m.environ)) continue;
         any_connected = true;
+        appendProviderRow(gpa, &items, &d, std.mem.eql(u8, d.id, ctx.cur_provider()), true, ctx);
         var cache_arena = std.heap.ArenaAllocator.init(gpa);
         defer cache_arena.deinit();
         if (modelcache.read(ctx.io, m.environ, cache_arena.allocator(), d.id, d.models_url)) |entry| {
@@ -46,42 +55,16 @@ pub fn buildModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]pal
             defer cache_arena.allocator().free(sorted);
             std.mem.sort(models_mod.Model, sorted, {}, model_catalog.freeFirst);
             for (sorted) |mi| {
-                var hint_buf: [32]u8 = undefined;
-                const hint: []const u8 = if (mi.is_free) "free" else if (mi.context_length > 0)
-                    std.mem.print(&hint_buf, "{d}k", .{mi.context_length / 1024}) catch ""
-                else
-                    "";
-                const label = gpa.dupe(u8, mi.id) catch {
-                    continue;
-                };
-                const hint_owned = if (hint.len > 0)
-                    std.fmt.allocPrint(gpa, "{s} · {s}", .{ d.id, hint }) catch gpa.dupe(u8, d.id) catch ""
-                else
-                    gpa.dupe(u8, d.id) catch "";
-                const prov = gpa.dupe(u8, d.id) catch "";
-                const it: palette.Item = .{
-                    .kind = .model,
-                    .group = 1,
-                    .label = label,
-                    .hint = hint_owned,
-                    .provider = prov,
-                    .ctx_tokens = mi.context_length,
-                    .is_free = mi.is_free,
-                    .price_prompt = mi.price_prompt,
-                    .price_completion = mi.price_completion,
-                };
-                models.append(gpa, it) catch {
-                    gpa.free(label);
-                    if (hint_owned.len > 0) gpa.free(hint_owned);
-                    if (prov.len > 0) gpa.free(prov);
-                };
+                if (appendModelRow(gpa, &items, d.id, mi)) model_count += 1;
             }
         }
     }
     // Fallback to active provider when no connected cache had models
-    if (models.items.len == 0 and !any_connected) {
+    if (model_count == 0 and !any_connected) {
         const active_def = ctx.active_def(m.environ);
+        const active_id = ctx.cur_provider();
         if (active_def.id.len > 0) {
+            appendProviderRow(gpa, &items, active_def, true, providers.hasKey(active_def, m.environ), ctx);
             var cache_arena = std.heap.ArenaAllocator.init(gpa);
             defer cache_arena.deinit();
             if (modelcache.read(ctx.io, m.environ, cache_arena.allocator(), active_def.id, active_def.models_url)) |entry| {
@@ -89,44 +72,76 @@ pub fn buildModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]pal
                 defer cache_arena.allocator().free(sorted);
                 std.mem.sort(models_mod.Model, sorted, {}, model_catalog.freeFirst);
                 for (sorted) |mi| {
-                    var hint_buf: [32]u8 = undefined;
-                    const hint: []const u8 = if (mi.is_free) "free" else if (mi.context_length > 0)
-                        std.mem.print(&hint_buf, "{d}k", .{mi.context_length / 1024}) catch ""
-                    else
-                        "";
-                    const label = gpa.dupe(u8, mi.id) catch continue;
-                    const hint_owned = if (hint.len > 0)
-                        std.fmt.allocPrint(gpa, "{s} · {s}", .{ active_def.id, hint }) catch gpa.dupe(u8, active_def.id) catch ""
-                    else
-                        gpa.dupe(u8, active_def.id) catch "";
-                    const prov = gpa.dupe(u8, active_def.id) catch "";
-                    models.append(gpa, .{
-                        .kind = .model,
-                        .group = 1,
-                        .label = label,
-                        .hint = hint_owned,
-                        .provider = prov,
-                        .ctx_tokens = mi.context_length,
-                        .is_free = mi.is_free,
-                        .price_prompt = mi.price_prompt,
-                        .price_completion = mi.price_completion,
-                    }) catch {};
+                    const owner = if (active_id.len > 0) active_id else active_def.id;
+                    if (appendModelRow(gpa, &items, owner, mi)) model_count += 1;
                 }
             }
         }
     }
-    if (models.items.len == 0) return null;
-    const items = gpa.alloc(palette.Item, models.items.len + 1) catch return null;
-    const count = models.items.len;
-    @memcpy(items[0..count], models.items[0..count]);
-    models.items.len = 0;
-    items[count] = .{
+    if (items.items.len == 0) return null;
+    const out = gpa.alloc(palette.Item, items.items.len + 1) catch return null;
+    const count = items.items.len;
+    @memcpy(out[0..count], items.items[0..count]);
+    items.items.len = 0;
+    out[count] = .{
         .kind = .connect,
-        .group = 2,
+        .group = 3,
         .label = gpa.dupe(u8, "+ connect") catch return null,
         .hint = gpa.dupe(u8, "ctrl+a") catch return null,
     };
-    return items;
+    return out;
+}
+
+/// The left-column row of one provider: its id and key state. Owned strings
+/// (the palette frees them), and a failure to append frees them here.
+fn appendProviderRow(gpa: std.mem.Allocator, items: *std.ArrayList(palette.Item), def: *const providers.ProviderDef, active: bool, has_key: bool, ctx: Ctx) void {
+    const hint = providerKeyHint(gpa, def, active, has_key, ctx) orelse "";
+    const label = gpa.dupe(u8, def.id) catch {
+        if (hint.len > 0) gpa.free(hint);
+        return;
+    };
+    items.append(gpa, .{
+        .kind = .provider,
+        .group = 1,
+        .label = label,
+        .hint = hint,
+    }) catch {
+        gpa.free(label);
+        if (hint.len > 0) gpa.free(hint);
+    };
+}
+
+/// The right-column row of one model. Returns false when it could not be
+/// appended (the caller then does not count it).
+fn appendModelRow(gpa: std.mem.Allocator, items: *std.ArrayList(palette.Item), provider_id: []const u8, mi: models_mod.Model) bool {
+    var hint_buf: [32]u8 = undefined;
+    const hint: []const u8 = if (mi.is_free) "free" else if (mi.context_length > 0)
+        std.mem.print(&hint_buf, "{d}k", .{mi.context_length / 1024}) catch ""
+    else
+        "";
+    const label = gpa.dupe(u8, mi.id) catch return false;
+    const hint_owned = if (hint.len > 0)
+        std.fmt.allocPrint(gpa, "{s} · {s}", .{ provider_id, hint }) catch gpa.dupe(u8, provider_id) catch ""
+    else
+        gpa.dupe(u8, provider_id) catch "";
+    const prov = gpa.dupe(u8, provider_id) catch "";
+    items.append(gpa, .{
+        .kind = .model,
+        .group = 2,
+        .label = label,
+        .hint = hint_owned,
+        .provider = prov,
+        .ctx_tokens = mi.context_length,
+        .is_free = mi.is_free,
+        .price_prompt = mi.price_prompt,
+        .price_completion = mi.price_completion,
+    }) catch {
+        gpa.free(label);
+        if (hint_owned.len > 0) gpa.free(hint_owned);
+        if (prov.len > 0) gpa.free(prov);
+        return false;
+    };
+    return true;
 }
 
 
@@ -146,10 +161,21 @@ pub fn providerKeyHint(gpa: std.mem.Allocator, def: *const providers.ProviderDef
 pub fn fallbackModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]palette.Item {
     const gpa = m.allocator;
     const total_models = list.len;
-    const items = gpa.alloc(palette.Item, total_models + 1) catch return null; // +1 for "+ connect"
+    const items = gpa.alloc(palette.Item, total_models + 2) catch return null; // provider + models + "+ connect"
     var i: usize = 0;
 
     const active_provider = if (ctx.cur_provider().len > 0) ctx.cur_provider() else "unknown";
+    const active_def = ctx.active_def(m.environ);
+    // The provider row first, so the left column is never empty and a provider
+    // query has something to match.
+    const phint = providerKeyHint(gpa, active_def, true, providers.hasKey(active_def, m.environ), ctx) orelse "";
+    items[i] = .{
+        .kind = .provider,
+        .group = 1,
+        .label = gpa.dupe(u8, active_provider) catch return null,
+        .hint = phint,
+    };
+    i += 1;
 
     for (list) |mi| {
         var hint_buf: [32]u8 = undefined;
@@ -159,7 +185,7 @@ pub fn fallbackModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]
             "";
         items[i] = .{
             .kind = .model,
-            .group = 1,
+            .group = 2,
             .label = gpa.dupe(u8, mi.id) catch return null,
             .hint = if (hint.len > 0)
                 std.fmt.allocPrint(gpa, "{s} · {s}", .{ active_provider, hint }) catch gpa.dupe(u8, active_provider) catch ""
@@ -177,7 +203,7 @@ pub fn fallbackModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]
     // "+ connect" item at the end
     items[i] = .{
         .kind = .connect,
-        .group = 2,
+        .group = 3,
         .label = gpa.dupe(u8, "+ connect") catch return null,
         .hint = gpa.dupe(u8, "ctrl+a") catch return null,
     };
@@ -185,9 +211,10 @@ pub fn fallbackModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]
     return items;
 }
 
-/// Groups of the model palette (single flat list of models).
-
+/// Groups of the model palette: providers (left column), models (right
+/// column) and the separator that holds the "Connect an integration" row.
 pub const model_groups = [_]palette.Group{
+    .{ .name = "Providers" },
     .{ .name = "Models" },
     .{ .name = "" }, // separator for the "Connect an integration" item
 };
@@ -249,6 +276,23 @@ test "buildModelItems: a free model in the cache does not corrupt the heap [cras
         }
     }
     try std.testing.expect(found);
+
+    // The REAL builder emits the provider row, and a provider query filters
+    // the models column to that provider. The palette tests inject provider
+    // items by hand, which is exactly how the empty providers column shipped
+    // unnoticed: Tab into it, type a provider, and nothing happened.
+    var pal = palette.Palette.init(std.testing.allocator);
+    defer pal.deinit();
+    pal.mode = .models;
+    pal.setItems(items, &model_groups);
+    var saw_provider = false;
+    for (items) |it| {
+        if (it.kind == .provider and std.mem.eql(u8, it.label, "openrouter")) saw_provider = true;
+    }
+    try std.testing.expect(saw_provider);
+    pal.setQuery("openrouter");
+    try std.testing.expectEqual(@as(usize, 1), pal.countIn(1));
+    try std.testing.expectEqualStrings("openrouter", pal.selectedIn(1).?.provider);
 }
 
 

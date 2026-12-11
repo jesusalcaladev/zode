@@ -53,6 +53,7 @@ const ask_other_label = tui.ask_other_label;
 const Autocomplete = tui.Autocomplete;
 const banner_art_height = tui.banner_art_height;
 const banner_art_width = tui.banner_art_width;
+const bannerColumns = tui.bannerColumns;
 const face_width = tui.face_width;
 const isExactMatch = tui.isExactMatch;
 const matchCount = tui.matchCount;
@@ -3919,6 +3920,36 @@ test "toast: a clipped UTF-8 notification never paints a broken grapheme" {
     try std.testing.expect(found);
 }
 
+test "toast: a long notification wraps instead of being cut mid-sentence" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    // 88 columns of message: with the old single-line toast it was clipped at
+    // 60 and the user read "…/model picks one from" with no verb.
+    m.pushNotification("That model was from another provider; /model picks one from this provider's catalog");
+    const s = try drawTest(&m, arena_state.allocator(), 100, 20);
+    var buf: [512]u8 = undefined;
+    var all: [4096]u8 = undefined;
+    var n: usize = 0;
+    var r: u16 = 0;
+    while (r < s.size.height) : (r += 1) {
+        const row = rowText(s, r, &buf);
+        const copy = @min(row.len, all.len - n);
+        @memcpy(all[n .. n + copy], row[0..copy]);
+        n += copy;
+        if (n < all.len) {
+            all[n] = ' ';
+            n += 1;
+        }
+    }
+    const text = all[0..n];
+    try std.testing.expect(std.mem.indexOf(u8, text, "That model was from another provider;") != null);
+    // The tail of the message made it to the screen: it wrapped.
+    try std.testing.expect(std.mem.indexOf(u8, text, "provider's catalog") != null);
+}
+
+
 test "search: a /regex query marks every branch with byte offsets" {
     const text = "x foo_12 y bar_7 z";
     try std.testing.expect(tui.searchIsRegex("/foo_[0-9]+|bar_[0-9]+"));
@@ -4368,6 +4399,32 @@ test "the hairline separates the hero from the first prompt" {
     try std.testing.expect(rule_cols <= 72);
 }
 
+/// Is `row` one of the wordmark's art rows?
+///
+/// The art is line drawing (`─ │ ╭ ╮ ╰ ╯ ╱`), not `#`, so the old marker is
+/// gone. A row qualifies only when EVERY non-space codepoint is one of the
+/// drawing characters: a byte search would be wrong (`⏎` and `─` share the
+/// `E2` lead byte, so a whole row of dashes would "contain" a corner).
+fn isWordmarkRow(row: []const u8) bool {
+    var has_shape = false;
+    var i: usize = 0;
+    while (i < row.len) {
+        const len = std.unicode.utf8ByteSequenceLength(row[i]) catch return false;
+        if (i + len > row.len) return false;
+        const cp = std.unicode.utf8Decode(row[i .. i + len]) catch return false;
+        i += len;
+        if (cp == ' ') continue;
+        switch (cp) {
+            // Strokes that every box in the UI shares: valid, but not enough
+            // to call this row the wordmark (the hero rule is all `─`).
+            '─', '│' => {},
+            '╭', '╮', '╰', '╯', '┌', '└', '╱' => has_shape = true,
+            else => return false,
+        }
+    }
+    return has_shape;
+}
+
 test "the hero is ONLY the wordmark and its grid, with nothing hung below it" {
     // Complaining about "junk in the view" is being right, and this test is what
     // pins it down: if someone hangs a line under the hero again, it fails.
@@ -4398,9 +4455,8 @@ test "the hero is ONLY the wordmark and its grid, with nothing hung below it" {
     while (row < m.hist_rows and row < s.size.height) : (row += 1) {
         var rb: [512]u8 = undefined;
         const r = std.mem.trim(u8, rowText(s, row, &rb), " ");
-        // A row of the ART: it is drawing and nothing else. The art is the
-        // only place a `#` appears.
-        if (std.mem.indexOf(u8, r, "#") != null and
+        // A row of the ART: it is drawing and nothing else.
+        if (isWordmarkRow(r) and
             std.mem.indexOf(u8, r, "zode") == null and
             std.mem.indexOf(u8, r, "code agent") == null) found += 1;
         if (std.mem.indexOf(u8, r, "a code agent in your terminal") != null) found += 1;
@@ -4462,7 +4518,7 @@ test "the hero has no blank rows between its lines and nothing hung below them" 
     var art_row: u16 = 0;
     while (art_row < 5) : (art_row += 1) {
         const got = std.mem.trim(u8, rowText(s, row, &rb), " ");
-        if (std.mem.indexOf(u8, got, "#") == null) {
+        if (!isWordmarkRow(got)) {
             std.debug.print("hero art row {d}: expected drawing, got '{s}'\n", .{ row, got });
             return error.HeroBroken;
         }
@@ -7945,24 +8001,21 @@ test "the ? key opens the shortcut list" {
 test "the wordmark: every row is the same width, and the O is not the D" {
     // Box-drawing art is a MAP of cells: if the rows do not land on the same
     // columns there is nothing to read, and comparing the WHOLE row is the
-    // only thing that tells you. A byte count is not a column count, and a
-    // row that is one column short shifts everything to its right.
+    // only thing that tells you. A byte count is not a column count (every
+    // line glyph here is three bytes and one column), and a row that is one
+    // column short shifts everything to its right.
     //
     // The five rows are checked at COMPTIME, because `bannerRow` takes a
     // comptime row: the art is composed at comptime on purpose (the padding
     // on the right gets stripped by an editor, and a stripped row is a
     // shifted row).
-    //
-    // The art is PURE ASCII (`#` and a space), so a byte IS a column here.
-    // The general measurement — the terminal's own rules — is for the fonts;
-    // this is for a drawing we control.
     const widths = comptime blk: {
         var out: [5]usize = undefined;
-        out[0] = std.mem.trimEnd(u8, bannerRow(0), " ").len;
-        out[1] = std.mem.trimEnd(u8, bannerRow(1), " ").len;
-        out[2] = std.mem.trimEnd(u8, bannerRow(2), " ").len;
-        out[3] = std.mem.trimEnd(u8, bannerRow(3), " ").len;
-        out[4] = std.mem.trimEnd(u8, bannerRow(4), " ").len;
+        out[0] = bannerColumns(bannerRow(0));
+        out[1] = bannerColumns(bannerRow(1));
+        out[2] = bannerColumns(bannerRow(2));
+        out[3] = bannerColumns(bannerRow(3));
+        out[4] = bannerColumns(bannerRow(4));
         break :blk out;
     };
     for (widths) |w| {
@@ -7974,29 +8027,31 @@ test "the wordmark: every row is the same width, and the O is not the D" {
     }
     // The composed rows are all the same width, trailing spaces included:
     // that is what the composition is for.
-    try std.testing.expectEqual(banner_art_width, bannerRow(0).len);
-    try std.testing.expectEqual(banner_art_width, bannerRow(1).len);
-    try std.testing.expectEqual(banner_art_width, bannerRow(2).len);
-    try std.testing.expectEqual(banner_art_width, bannerRow(3).len);
-    try std.testing.expectEqual(banner_art_width, bannerRow(4).len);
+    try std.testing.expectEqual(banner_art_width, bannerColumns(bannerRow(0)));
+    try std.testing.expectEqual(banner_art_width, bannerColumns(bannerRow(1)));
+    try std.testing.expectEqual(banner_art_width, bannerColumns(bannerRow(2)));
+    try std.testing.expectEqual(banner_art_width, bannerColumns(bannerRow(3)));
+    try std.testing.expectEqual(banner_art_width, bannerColumns(bannerRow(4)));
 
     // The O and the D are different LETTERS and they have to look it: the
-    // v3 wordmark's whole point was "O and D are distinguishable at a
-    // glance", and a D with a rounded stem is an O with another name.
+    // wordmark's whole point was "O and D are distinguishable at a glance",
+    // and a D with a rounded stem is an O with another name.
     //
-    // The D has a FLAT left stem: its rows start with two columns of `#`
-    // every time. The O's do not: its top and bottom rows start with a space.
-    const o_top = std.mem.trimEnd(u8, glyph_o[0], " ");
-    const d_top = std.mem.trimEnd(u8, glyph_d[0], " ");
-    try std.testing.expectEqualStrings(" ####", o_top);
-    try std.testing.expectEqualStrings("####", d_top);
-    try std.testing.expect(!std.mem.eql(u8, glyph_o[1], glyph_d[1]));
+    // The O is ROUNDED on both sides; the D has a FLAT left stem (square
+    // corners on the left, the bowl on the right).
+    try std.testing.expectEqualStrings("╭────╮", glyph_o[0]);
+    try std.testing.expectEqualStrings("┌────╮", glyph_d[0]);
+    // The stem rows are identical (both are a straight left edge); it is the
+    // corners that tell the letters apart.
+    try std.testing.expectEqualStrings("╰────╯", glyph_o[4]);
+    try std.testing.expectEqualStrings("└────╯", glyph_d[4]);
 }
 
 test "the wordmark is drawn as FIVE rows of art, and it is not read as headings" {
-    // The `#` at the start of a row is a markdown HEADING, and the parser
-    // eats it: the art came out as "####  ####   *zode*". The `.banner` kind
-    // is the one that does not look for structure, and this is what pins it.
+    // The art is a DRAWING, not prose: the `.banner` kind is the one that
+    // does not look for structure. (When the art was `#`, a row starting with
+    // it was eaten as a markdown heading. The line font cannot hit that, but
+    // the block still has to arrive whole.)
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -8008,15 +8063,16 @@ test "the wordmark is drawn as FIVE rows of art, and it is not read as headings"
     const s = try drawTest(&m, arena, 92, 26);
     var rb: [512]u8 = undefined;
 
-    // Five rows of drawing, in a row, and the first one still has its six
-    // `#` in it.
+    // Five rows of drawing, in a row: the first one carries the top corners.
     var row: u16 = 0;
     while (row < m.hist_rows and std.mem.trim(u8, rowText(s, row, &rb), " ").len == 0) : (row += 1) {}
     const first = std.mem.trim(u8, rowText(s, row, &rb), " ");
-    try std.testing.expect(std.mem.startsWith(u8, first, "######"));
+    try std.testing.expect(std.mem.indexOf(u8, first, "╭") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "┌") != null);
     // And the LAST row of the art is a full one: the art is not cut.
     const last = std.mem.trim(u8, rowText(s, row + banner_art_height - 1, &rb), " ");
-    try std.testing.expect(std.mem.startsWith(u8, last, "######"));
+    try std.testing.expect(std.mem.indexOf(u8, last, "╰") != null);
+    try std.testing.expect(std.mem.indexOf(u8, last, "└") != null);
 }
 
 test "detectLinks finds URLs and file paths" {
@@ -8895,12 +8951,12 @@ test "footer shows the active output mode as a small chip" {
     var buf: [512]u8 = undefined;
     const s = try drawTest(&m, arena_state.allocator(), 110, 30);
     const foot = rowText(s, s.size.height - 1, &buf);
-    try std.testing.expect(std.mem.indexOf(u8, foot, "cmp") != null);
+    try std.testing.expect(std.mem.indexOf(u8, foot, "compact") != null);
 
     m.setOutputMode(.verbose);
     const s2 = try drawTest(&m, arena_state.allocator(), 110, 30);
     const foot2 = rowText(s2, s2.size.height - 1, &buf);
-    try std.testing.expect(std.mem.indexOf(u8, foot2, "verb") != null);
+    try std.testing.expect(std.mem.indexOf(u8, foot2, "verbose") != null);
 }
 
 test "Ctrl+Y cycles compact → clean → verbose with the same structured history" {

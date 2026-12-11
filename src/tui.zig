@@ -153,27 +153,22 @@ fn moodStyle(kind: StatusKind) vaxis.Style {
 /// The letters are drawn to be READ, and the two that used to be confusable
 /// are the two that were fixed:
 ///
-/// - **D** has a FLAT left stem and a curved right bowl. It used to be a
-///   rounded blob, and the v3 wordmark's whole point was that "O and D are
-///   distinguishable at a glance" — a rounded D is an O with a different
-///   letter's name.
-/// - **E** has a FIVE-wide middle bar. With a three-wide one it read as an F
+/// - **D** has a FLAT left stem and a curved right bowl (`┌ └` on the left,
+///   `╮ ╯` on the right). The O is rounded on both sides: a D with a rounded
+///   stem is an O with a different letter's name.
+/// - **E** has a five-wide middle bar. With a three-wide one it read as an F
 ///   with a stub.
 ///
-/// The strokes are two columns wide, except where the shape of the letter
-/// needs one (the D's bowl). A drawing whose strokes change weight halfway
-/// reads as a mistake, and there is no way to see it in a terminal that
-/// substitutes the font.
-///
-/// It is plain ASCII (`#` and a space) and NOT box drawing, and that is a
-/// decision that was paid for: a v2 built of `█ ╗ ╝ ═ ║` was illegible in
-/// the user's terminal — a relief smudge that read as nothing — because the
-/// strokes depend on how the font draws the full block. Plain ASCII reads
-/// the same in every terminal there is.
+/// It is a LINE font (`─ │ ╭ ╮ ╰ ╯ ╱`), all single-width glyphs on a fixed
+/// grid. An earlier v2 mixed FULL BLOCKS with box corners (`█ ╗ ╝ ═ ║`) and
+/// was illegible in the user's terminal: a relief smudge that read as
+/// nothing. A flat line drawing does not depend on how the font fills a cell,
+/// which is the difference that matters.
 /// The wordmark lives in `tui_banner.zig`.
 const tui_banner = @import("tui_banner.zig");
 pub const banner_art_height = tui_banner.banner_art_height;
 pub const banner_art_width = tui_banner.banner_art_width;
+pub const bannerColumns = tui_banner.columns;
 pub const bannerRow = tui_banner.bannerRow;
 pub const banner = tui_banner.banner;
 pub const glyph_o = tui_banner.glyph_o;
@@ -5885,18 +5880,17 @@ pub const Model = struct {
     }
 
 
-    /// The opening screen: a hero, not a logo.
+    /// The opening screen: a hero with the wordmark on top.
     ///
-    /// This replaces a five-row ASCII wordmark. The measurements that killed
-    /// the art are in AGENTS.md and they still hold: `▀` and `▄` paint HALF a
-    /// cell, `#` at 12 rows high reads as a smudge, and "a TUI header is read in
-    /// the first half second" — five rows of `#` is five rows of nothing before
-    /// the user has typed anything.
+    /// The art is a LINE font (`─ │ ╭ ╮ ╰ ╯ ╱`, six columns per letter), not a
+    /// `#` raster and not full blocks: AGENTS.md records that `▀`/`▄` paint
+    /// HALF a cell and that a 12-row `#` reads as a smudge. A flat line drawing
+    /// does not depend on how the font fills a cell.
     ///
-    /// What replaces it is TYPE, and a reason to be here: the wordmark, one
-    /// line of what this is, and the four commands that are actually useful in
-    /// the first thirty seconds. That last part is the part the ASCII never was:
-    /// it earned its rows.
+    /// Below it is TYPE, and a reason to be here: one line of what this is,
+    /// and the four commands that are actually useful in the first thirty
+    /// seconds. That last part is the part the ASCII never was: it earned its
+    /// rows.
     ///
     /// Three tones, from the paragraph's own `base` and `mood` slots plus the
     /// `*…*` mark. The `.banner` kind used to paint EVERYTHING in the brand
@@ -9487,6 +9481,17 @@ pub const Model = struct {
 
     pub fn pushNotifTone(self: *Model, text: []const u8, tone: Notification.Tone) void {
         if (text.len == 0) return;
+        // The same message twice in a row is ONE message: refresh its clock
+        // instead of stacking a duplicate (two identical boxes read as a bug).
+        if (self.notification_len > 0) {
+            const last = &self.notifications[self.notification_len - 1];
+            if (std.mem.eql(u8, last.slice(), text)) {
+                last.frames = 240;
+                last.tone = tone;
+                self.requestRedraw();
+                return;
+            }
+        }
         if (self.notification_len == max_notifications) {
             // Drop oldest: shift left.
             var i: usize = 1;
@@ -9643,8 +9648,11 @@ pub const Model = struct {
                 // budget is computed from, and dropping it here is what kept the
                 // budget at 128k for every model.
                 // If the model belongs to a different provider, switch to it first.
+                // The switch is QUIET: the model toast below is the one that
+                // matters, and three stacked notifications for one pick read
+                // as noise.
                 if (mo.provider.len > 0 and !std.mem.eql(u8, mo.provider, agent.cur_provider_id)) {
-                    try agent.applyProvider(self, mo.provider);
+                    try agent.applyProviderQuiet(self, mo.provider);
                 }
                 try agent.applyModel(self, mo.id, mo.ctx_tokens);
             },
@@ -11702,31 +11710,67 @@ pub fn drawCopyToast(p: *Painter, width: u16, height: u16, text: []const u8) voi
 }
 
 /// 33.9: transient notification toast, absolutely positioned at (top-right, y).
-pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const u8, tone: Notification.Tone, y: u16) void {
-    if (width < 10 or height < 4) return;
+///
+/// The text is WRAPPED (up to three lines) instead of cut at a fixed column,
+/// and every toast is the same width: a message clipped mid-sentence ("That
+/// model was from another provider; /model picks one from") reads as a
+/// rendering bug, and a stack of differently-sized boxes reads as debris
+/// instead of a stack. Returns the rows consumed (0 = nothing was drawn).
+pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const u8, tone: Notification.Tone, y: u16) u16 {
+    if (width < 10 or height < 4) return 0;
     const pad: u16 = 2;
-    const toast_h: u16 = 3;
-    if (y + toast_h >= height) return;
-    const max_text_w: u16 = if (width > 2 * pad + 10) width - 2 * pad - 6 else 8;
-    // Measure COLUMNS, not bytes: clipping a UTF-8 notification by byte count
-    // cut graphemes in half and painted U+FFFD into the toast.
-    var cols: u16 = 0;
-    var it = vaxis.unicode.graphemeIterator(text);
-    while (it.next()) |g| {
-        cols += p.measure(g.bytes(text));
-        if (cols >= 60) {
-            cols = 60;
-            break;
+    const avail: u16 = width -| 2 * pad;
+    const toast_w: u16 = @min(avail, 66);
+    if (toast_w < 12) return 0;
+    const inner_w: u16 = toast_w - 6;
+
+    // Wrap by COLUMNS and graphemes, breaking at spaces when there is one.
+    var lines: [3][]const u8 = undefined;
+    var line_count: usize = 0;
+    var rest = text;
+    while (rest.len > 0 and line_count < lines.len) {
+        var cols: u16 = 0;
+        var cut: usize = 0;
+        var last_space: ?usize = null;
+        var it = vaxis.unicode.graphemeIterator(rest);
+        while (it.next()) |g| {
+            const b = g.bytes(rest);
+            const gw = p.measure(b);
+            if (cols + gw > inner_w) break;
+            cols += gw;
+            cut += b.len;
+            if (b.len == 1 and b[0] == ' ') last_space = cut;
         }
+        if (cut == 0) break;
+        var take = cut;
+        if (cut < rest.len) {
+            if (last_space) |sp| take = sp;
+        }
+        lines[line_count] = rest[0..take];
+        line_count += 1;
+        rest = rest[take..];
+        while (rest.len > 0 and rest[0] == ' ') rest = rest[1..];
     }
-    const text_w: u16 = @min(cols, max_text_w);
-    const toast_w: u16 = @min(@max(text_w + 6, 22), width -| 2 * pad);
+    if (line_count == 0) return 0;
+    // There is more text than the three lines can hold: say so on the last one
+    // instead of silently dropping it.
+    var last_line_buf: [96]u8 = undefined;
+    if (rest.len > 0) {
+        const last = lines[line_count - 1];
+        const n = @min(last.len, last_line_buf.len - 3);
+        @memcpy(last_line_buf[0..n], last[0..n]);
+        @memcpy(last_line_buf[n .. n + 3], "\u{2026}");
+        lines[line_count - 1] = last_line_buf[0 .. n + 3];
+    }
+
+    const toast_h: u16 = @intCast(line_count + 2);
+    if (y + toast_h > height) return 0;
     const toast_x: u16 = width -| toast_w -| pad;
 
     drawRoundedBox(p, toast_x, y, toast_w, toast_h, theme.code_bg, theme.line_bright);
 
-    // A structured tone glyph, then left-aligned text clipped by GRAPHEMES
-    // through putClipped. No severity is sniffed out of the rendered string.
+    // A structured tone glyph, then left-aligned text. No severity is sniffed
+    // out of the rendered string.
     const glyph: []const u8 = switch (tone) {
         .info => "·",
         .ok => "✓",
@@ -11739,10 +11783,11 @@ pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const
         .warn => theme.warn,
         .err => theme.err,
     };
-    const inner_w: u16 = if (toast_w > 6) toast_w - 6 else 0;
-    if (inner_w == 0) return;
     _ = p.putClipped(toast_x + 2, y + 1, glyph, 2, glyph_style);
-    _ = p.putClipped(toast_x + 4, y + 1, text, inner_w, theme.ink);
+    for (lines[0..line_count], 0..) |line, i| {
+        _ = p.putClipped(toast_x + 4, y + 1 + @as(u16, @intCast(i)), line, inner_w, theme.ink);
+    }
+    return toast_h;
 }
 
 /// The prompt. No box, no borders, no top rule of its own: the hairline above
@@ -14656,10 +14701,12 @@ pub fn drawStateFooter(
         right[rn] = .{ .text = owned, .style = theme.brand };
         rn += 1;
     }
+    // Full words, not `cmp`/`verb`: the chip is the only place the mode is
+    // named, and an abbreviation nobody can expand is not a label.
     const mode_label: []const u8 = switch (self.outputMode()) {
-        .compact => "cmp",
+        .compact => "compact",
         .clean => "clean",
-        .verbose => "verb",
+        .verbose => "verbose",
     };
     if (rn + 2 < right.len) {
         right[rn] = .{ .text = " · ", .style = theme.line };

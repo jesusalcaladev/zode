@@ -133,7 +133,7 @@ src/lib/ pure/testable modules (no TUI, no network): readcache, project,
 - **The animation clock is milliseconds** (`nowMs`, `Timestamp.nanoseconds / ns_per_ms`), never `toSeconds() * 1000`: the beats are 70–520 ms, and a seconds clock rounds them all to the same instant. A track always opens on its FIRST beat (`Animator.started`): measuring the elapsed time from 0 made the resting face start mid-loop, with a double blink and no rest.
 - **The tick is scheduled at the frame's END** (`frames.remainingMs`), and the tick handler repaints on `mascotMoved()` (the painted cells or the lean changed), not on "there is an animation": 120 ms wake-ups at rest, ~30 fps only while the motion layer moves.
 - The footer's face has a one-cell slot and the legend starts after it, so a shake never pushes the words; the legend reads the phase, the face reads the mood.
-- Startup banner: ONLY the `ZODE` wordmark (5 lines of plain ASCII, no mascot, no greeting, no shortcuts line — Houston/Astro Boy tried and rejected for filling the view).
+- Startup banner: ONLY the `ZODE` wordmark (5 rows of a single-width line font, no mascot, no greeting, no shortcuts line — Houston/Astro Boy tried and rejected for filling the view).
 - The face is in the composer's footer (the last row of the well), not inside the input.
 
 ## TUI never-break guide

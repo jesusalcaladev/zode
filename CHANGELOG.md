@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- provider search, readable toasts and a line-font wordmark (tui) [`38226e6f`](https://github.com/jesusalcaladev/zode/commit/38226e6f)
+
 ## [0.3.0-beta.4] - 2026-12-11
 
 ### Features

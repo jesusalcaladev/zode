@@ -528,8 +528,8 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
                 continue;
             }
             self.notifications[i].frames -= 1;
-            tui.drawNotificationToast(&p, width, height, self.notifications[i].slice(), self.notifications[i].tone, notif_y);
-            notif_y +|= 4;
+            const used = tui.drawNotificationToast(&p, width, height, self.notifications[i].slice(), self.notifications[i].tone, notif_y);
+            if (used > 0) notif_y +|= used + 1;
             i += 1;
         }
     }
