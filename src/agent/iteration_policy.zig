@@ -146,6 +146,24 @@ test "loopV2: off, 0 and false disable the task-scoped loop" {
     }
 }
 
+test "loopBudgetFor: the same ladder knobs as the TUI, clamped to the hard wall" {
+    var map = std.process.Environ.Map.init(std.testing.allocator);
+    defer map.deinit();
+    var override: usize = 0;
+    try map.put("ZODE_LOOP_MAX", "100");
+    try map.put("ZODE_LOOP_GRANT", "7");
+    try map.put("ZODE_LOOP_EXTENSIONS", "2");
+    const b = loopBudgetFor(&map, stubCtx(&map, &override));
+    try std.testing.expectEqual(@as(usize, 12), b.soft);
+    try std.testing.expectEqual(@as(usize, 100), b.hard);
+    try std.testing.expectEqual(@as(usize, 7), b.grant);
+    try std.testing.expectEqual(@as(u8, 2), b.max_extensions);
+
+    // A hard wall under the soft limit is lifted to it, never below.
+    try map.put("ZODE_LOOP_MAX", "3");
+    try std.testing.expectEqual(@as(usize, 12), loopBudgetFor(&map, stubCtx(&map, &override)).hard);
+}
+
 test "goalHardLimit: ZODE_GOAL_MAX cannot go below the soft limit" {
     var map = std.process.Environ.Map.init(std.testing.allocator);
     defer map.deinit();

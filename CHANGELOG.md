@@ -34,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - size the composer with the staged-image tags (tui) [`0f6d9215`](https://github.com/jesusalcaladev/zode/commit/0f6d9215)
 - promoting a prerelease keeps its core version (release) [`e0db2c30`](https://github.com/jesusalcaladev/zode/commit/e0db2c30)
 - join the parallel batch instead of abandoning it at a deadline (agent) [`2dcbcad6`](https://github.com/jesusalcaladev/zode/commit/2dcbcad6)
-- a cancel answers every remaining tool call (agent) [`76af5af0`](https://github.com/jesusalcaladev/zode/commit/76af5af0)
+- a cancel answers every remaining tool call (agent) [`2f874ad3`](https://github.com/jesusalcaladev/zode/commit/2f874ad3)
+- the TUI's budget ladder, cancel check and exit-gate reason (headless) [`b7b75a19`](https://github.com/jesusalcaladev/zode/commit/b7b75a19)
 
 ### Performance
 

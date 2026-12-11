@@ -239,8 +239,9 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
     // Same root cause as the headless prompt: the headless path is a second, lesser
     // implementation of the same agent, and every place it diverges is a place
     // where `--chat` is quietly worse than the TUI.
-    // Task-scoped budget ladder, same policy as the TUI.
-    var policy = taskloop.Policy.init(agent.iterationLimit(), agent.loopBudgetFor(env).hard);
+    // Task-scoped budget ladder, same policy as the TUI: the WHOLE budget, not
+    // only its hard wall, or `--chat` ignores ZODE_LOOP_GRANT/ZODE_LOOP_EXTENSIONS.
+    var policy = taskloop.Policy{ .budget = agent.loopBudgetFor(env) };
     var iteration: usize = 0;
     var elided_total: usize = 0;
     var gate_continues: u8 = 0;
@@ -248,6 +249,12 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
     var last_mark: ?agent.LoopMark = null;
     var reason: taskloop.StopReason = .done;
     while (policy.budget.allows(iteration)) : (iteration += 1) {
+        // ESC is a STOP, not a "skip this answer" (same check as the TUI loop).
+        if (chat.cancel_current.load(.seq_cst)) {
+            chat.cancel_current.store(false, .seq_cst);
+            reason = .cancelled;
+            break;
+        }
         // Task-scoped budget checkpoint: only from iteration 1 on.
         if (iteration > 0) {
             const mark = agent.loopMarkFromGate(
@@ -405,11 +412,20 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
             if (auto_check.exitGate(&bg, gpa, io)) |refusal| {
                 defer gpa.free(refusal);
                 models.dbg("\n[not done] {s}\n", .{refusal});
+                // The refusal goes ON the wire, exactly as in the TUI: a reason
+                // printed to the log is one the model cannot read, and the
+                // generic nudge below cannot name it (it would say "no passing
+                // check" when the check is green and only `review` is missing).
+                try msgs.append(arena, .{ .role = "user", .content = try arena.dupe(u8, refusal) });
                 if (gate_continues >= gate_continue_limit) {
                     models.dbg(
                         "\nexit gate refused {d} times on a red build; ending this run anyway.\n",
                         .{ gate_continue_limit },
                     );
+                    try msgs.append(arena, .{
+                        .role = "user",
+                        .content = "The harness is ending this run after repeated exit-gate refusals. Write a final summary naming precisely what is done, what is not, and what you could not verify.",
+                    });
                     break;
                 }
                 gate_continues += 1;
