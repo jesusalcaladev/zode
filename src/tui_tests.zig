@@ -2311,6 +2311,40 @@ test "file editor: a click puts the caret on that line and a drag selects lines"
     try std.testing.expectEqual(@as(usize, 3), m.file_ed_sel.?.last);
 }
 
+test "file editor: the line under the pointer gets a hover band" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const path = "/tmp/zode-file-editor-hover.txt";
+    const io = std.testing.io;
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "one\ntwo\nthree" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+    _ = try drawTest(&m, a, 100, 24);
+    const g = m.file_ed_geom;
+
+    // Hover the second text row.
+    const row: i16 = @intCast(g.top_row + 1);
+    try std.testing.expect(m.fileEditorHandleMouse(.{ .type = .motion, .row = row, .col = 10, .button = .none, .mods = .{} }));
+    try std.testing.expectEqual(@as(?usize, 2), m.file_ed_hover_line);
+
+    const s = try drawTest(&m, a, 100, 24);
+    // The hovered row is a subtle band over every cell (the cursor is on
+    // line 1, so line 2 is free).
+    var col: u16 = 0;
+    while (col < 100) : (col += 1) {
+        try std.testing.expectEqual(theme.line.fg, s.readCell(col, @intCast(row)).style.bg);
+    }
+
+    // Leaving the text pane clears it.
+    try std.testing.expect(m.fileEditorHandleMouse(.{ .type = .motion, .row = 0, .col = 10, .button = .none, .mods = .{} }));
+    try std.testing.expectEqual(@as(?usize, null), m.file_ed_hover_line);
+}
+
 test "file editor: split mode uses the full width and height" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

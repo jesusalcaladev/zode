@@ -709,6 +709,9 @@ pub const Model = struct {
     /// Where the text pane landed on screen, recorded by the draw and read by
     /// the mouse (click a row = put the caret on that line).
     file_ed_geom: FileEdGeom = .{},
+    /// Line (1-based) under the pointer, painted with a subtle band distinct
+    /// from the selection. Cleared when the pointer leaves the text pane.
+    file_ed_hover_line: ?usize = null,
     /// `Ctrl+G` mini prompt inside the modal: `40` jumps, `40-120` selects.
     file_ed_goto_active: bool = false,
     file_ed_goto: [32]u8 = undefined,
@@ -2960,6 +2963,7 @@ pub const Model = struct {
         self.file_ed_dirty_ack = false;
         self.file_ed_visual = false;
         self.file_ed_sel = null;
+        self.file_ed_hover_line = null;
         self.file_ed_goto_active = false;
         self.file_ed_goto_len = 0;
         self.file_ed_search_active = false;
@@ -3486,6 +3490,15 @@ pub const Model = struct {
     pub fn fileEditorHandleMouse(self: *Model, m: vaxis.Mouse) bool {
         if (!self.file_ed_active) return false;
         switch (m.type) {
+            .motion => {
+                // Hover feedback: the line under the pointer gets a subtle
+                // band. Leaving the text pane clears it.
+                const line: ?usize = if (m.row < 0) null else self.fileEditorLineAt(@intCast(m.row));
+                if (self.file_ed_hover_line == line) return false;
+                self.file_ed_hover_line = line;
+                self.requestRedraw();
+                return true;
+            },
             .press => switch (m.button) {
                 .wheel_up, .wheel_down => {
                     var i: usize = 0;
@@ -14169,6 +14182,7 @@ fn paintEditorColumn(
     search: []const u8,
     search_icase: bool,
     geom: ?*FileEdGeom,
+    hover_line: ?usize,
 ) void {
     if (width < 8 or rows == 0) return;
     const gutter_digits = @max(diffview.digits(win.last), 1);
@@ -14220,12 +14234,18 @@ fn paintEditorColumn(
         if (changed) bg = change_bg;
         if (selected) bg = select_bg;
         if (is_cursor and !selected) bg = theme.code_border.bg;
+        // Hover is the lightest band of the three (selection > cursor line >
+        // hover), so pointing at a line never hides which line is selected.
+        const is_hover = !selected and !is_cursor and hover_line != null and hover_line.? == ln;
+        if (is_hover) bg = theme.line.fg;
         p.fillRange(x, x + width, row, " ", .{ .bg = bg });
 
         // Sign column: a real change marker, never a decoration on unchanged
         // lines. Without colour the `+` still says what happened.
+        var sign_style = if (changed) theme.diff_add else theme.code_gutter;
+        if (is_hover) sign_style.bg = bg;
         const sign: []const u8 = if (changed) "+" else " ";
-        _ = p.putClipped(x, row, sign, 1, if (changed) theme.diff_add else theme.code_gutter);
+        _ = p.putClipped(x, row, sign, 1, sign_style);
 
         // Right-aligned line number. Manual padding keeps this independent of
         // how many digits the longest line in THIS window has.
@@ -14233,12 +14253,15 @@ fn paintEditorColumn(
         const num = std.fmt.bufPrint(&num_buf, "{d}", .{ln}) catch "";
         const pad = gutter_digits -| num.len;
         var gx = x + 1;
+        var pad_style = theme.code_gutter;
+        if (is_hover) pad_style.bg = bg;
         var k: usize = 0;
         while (k < pad) : (k += 1) {
-            _ = p.putClipped(gx, row, " ", 1, theme.code_gutter);
+            _ = p.putClipped(gx, row, " ", 1, pad_style);
             gx += 1;
         }
-        const num_style: vaxis.Style = if (is_cursor or selected) theme.selected else theme.code_gutter;
+        var num_style: vaxis.Style = if (is_cursor or selected) theme.selected else theme.code_gutter;
+        if (is_hover) num_style.bg = bg;
         _ = p.putClipped(gx, row, num, @intCast(gutter_digits - pad), num_style);
 
         // One highlighter state walks the visible window, so a block comment
@@ -14973,11 +14996,11 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *Model) void {
         const body_y: u16 = 3;
         const body_rows: usize = if (height > 4) height - 4 else 1;
         const left_win = fileview.windowFor(baseline, cursor_line, body_rows);
-        paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null, "", false, null);
-        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, width -| (half + 1), sel, cursor_line, null, search_text, self.file_ed_search_icase, &self.file_ed_geom);
+        paintEditorColumn(p, baseline, no_marks, lang, left_win, 0, body_y, body_rows, half, null, 0, null, "", false, null, null);
+        paintEditorColumn(p, text, self.file_ed_marks, lang, win, half + 1, body_y, body_rows, width -| (half + 1), sel, cursor_line, null, search_text, self.file_ed_search_icase, &self.file_ed_geom, self.file_ed_hover_line);
     } else {
         paintEditorColumn(p, text, self.file_ed_marks, lang, win, 0, 2, rows, width, sel, cursor_line,
-            if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null, search_text, self.file_ed_search_icase, &self.file_ed_geom);
+            if (self.file_ed_pane == .diff) "DIFF · changed lines vs the file as opened" else null, search_text, self.file_ed_search_icase, &self.file_ed_geom, self.file_ed_hover_line);
     }
 
     // ── status bar: notice + selection + mode ────────────────────

@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a visible selection band in the composer and a contextual editor hint (tui) [`4a23e995`](https://github.com/jesusalcaladev/zode/commit/4a23e995)
 - banded ask and permission option rows (tui) [`f51014e7`](https://github.com/jesusalcaladev/zode/commit/f51014e7)
 - the picker's selected row is one full-width band (tui) [`6f1ab679`](https://github.com/jesusalcaladev/zode/commit/6f1ab679)
-- the band is continuous in the queue, board and listening views (tui) [`e0ff0b7e`](https://github.com/jesusalcaladev/zode/commit/e0ff0b7e)
+- the band is continuous in the queue, board and listening views (tui) [`1c9799fd`](https://github.com/jesusalcaladev/zode/commit/1c9799fd)
+- hover band on the line under the pointer (file editor) [`9f1c2cca`](https://github.com/jesusalcaladev/zode/commit/9f1c2cca)
 
 ### Bug Fixes
 
