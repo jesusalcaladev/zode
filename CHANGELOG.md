@@ -28,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a professional diff viewer (dual gutter, search, cursor, cache) (tui) [`5912fcbf`](https://github.com/jesusalcaladev/zode/commit/5912fcbf)
 - side-by-side gutters, tab expansion and diff-viewer polish (tui) [`497ffcf6`](https://github.com/jesusalcaladev/zode/commit/497ffcf6)
 - the prompt manifest - what the prompt carries, as chips (tui) [`478638c9`](https://github.com/jesusalcaladev/zode/commit/478638c9)
-- the project's own test suite as evidence before a turn ends (gate) [`1105fde2`](https://github.com/jesusalcaladev/zode/commit/1105fde2)
+- the project's own test suite as evidence before a turn ends (gate) [`612056b2`](https://github.com/jesusalcaladev/zode/commit/612056b2)
+- text objects and the change operator in the composer (vim) [`810966bc`](https://github.com/jesusalcaladev/zode/commit/810966bc)
 
 ### Bug Fixes
 

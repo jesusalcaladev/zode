@@ -761,6 +761,9 @@ pub const Model = struct {
     vim_normal: bool = false,
     /// Pending vim operator/key (e.g. 'd', 'g') in normal mode.
     vim_pending: u8 = 0,
+    /// Pending text-object MODIFIER after an operator: `diw` = pending 'd'
+    /// plus this 'i'. Zero when no object is being read.
+    vim_pending2: u8 = 0,
     /// Count prefix (`3w`, `5dd`). Digits accumulate until a command consumes
     /// them, and are reset on Esc, a mode change and any non-command key.
     vim_count: usize = 0,
@@ -11261,6 +11264,7 @@ pub fn dismissAutocomplete(self: *Model) void {
 /// leave a half-entered count, operator or visual selection behind.
 fn vimReset(self: *Model) void {
     self.vim_pending = 0;
+    self.vim_pending2 = 0;
     self.vim_count = 0;
     self.vim_visual = false;
 }
@@ -11282,6 +11286,115 @@ fn vimDeleteRange(self: *Model, start: usize, end: usize, dot: u8, count: usize)
     self.ed.deleteRange(start, end) catch return;
     self.vim_dot = dot;
     self.vim_dot_count = count;
+}
+
+/// The range a vim text object covers at the cursor, or null. `modifier` is
+/// 'i' (inner) or 'a' (around); `obj` is the object key (`w`, `"`, `(`, …).
+fn vimObjectRange(self: *Model, modifier: u8, obj: u8) ?struct { start: usize, end: usize } {
+    const text = self.ed.text();
+    const cur = self.ed.cursor;
+
+    if (obj == 'w') {
+        // The editor already knows words (and graphemes): reuse it, then put
+        // the cursor back where it was.
+        self.ed.selectWordAt(cur);
+        const sel = self.ed.selectionRange();
+        self.ed.setCursor(cur);
+        const r = sel orelse return null;
+        var start = r.start;
+        var end = r.end;
+        if (modifier == 'a') {
+            // `aw` takes the trailing blanks, or the leading ones at the end
+            // of the line.
+            while (end < text.len and (text[end] == ' ' or text[end] == '\t')) end += 1;
+            if (end == r.end) {
+                while (start > 0 and (text[start - 1] == ' ' or text[start - 1] == '\t')) start -= 1;
+            }
+        }
+        return .{ .start = start, .end = end };
+    }
+
+    if (obj == '"' or obj == '\'' or obj == '`') {
+        // Quotes pair within the LINE, like vim.
+        var line_start = cur;
+        while (line_start > 0 and text[line_start - 1] != '\n') line_start -= 1;
+        var line_end = cur;
+        while (line_end < text.len and text[line_end] != '\n') line_end += 1;
+        var open: ?usize = null;
+        var i = line_start;
+        while (i < line_end) : (i += 1) {
+            if (text[i] != obj) continue;
+            if (open == null) {
+                open = i;
+            } else {
+                if (open.? <= cur and cur <= i) {
+                    return .{
+                        .start = if (modifier == 'i') open.? + 1 else open.?,
+                        .end = if (modifier == 'i') i else i + 1,
+                    };
+                }
+                open = null;
+            }
+        }
+        return null;
+    }
+
+    const pair: ?struct { open: u8, close: u8 } = switch (obj) {
+        '(', ')', 'b' => .{ .open = '(', .close = ')' },
+        '[', ']' => .{ .open = '[', .close = ']' },
+        '{', '}', 'B' => .{ .open = '{', .close = '}' },
+        '<', '>' => .{ .open = '<', .close = '>' },
+        else => null,
+    };
+    const pr = pair orelse return null;
+    // Nearest enclosing pair, counting nesting. The scan starts one past the
+    // cursor so a cursor ON the bracket still finds it.
+    var depth: isize = 0;
+    var i: usize = @min(cur + 1, text.len);
+    var open_pos: ?usize = null;
+    while (i > 0) {
+        i -= 1;
+        if (text[i] == pr.close) depth += 1;
+        if (text[i] == pr.open) {
+            if (depth == 0) {
+                open_pos = i;
+                break;
+            }
+            depth -= 1;
+        }
+    }
+    const op = open_pos orelse return null;
+    depth = 0;
+    var j = op + 1;
+    while (j < text.len) : (j += 1) {
+        if (text[j] == pr.open) depth += 1;
+        if (text[j] == pr.close) {
+            if (depth == 0) {
+                if (modifier == 'i') return .{ .start = op + 1, .end = j };
+                return .{ .start = op, .end = j + 1 };
+            }
+            depth -= 1;
+        }
+    }
+    return null;
+}
+
+/// Runs an operator (`d`, `y`, `c`) over a text object. `c` leaves the editor
+/// in insert mode, like vim.
+fn vimApplyObject(self: *Model, ctx: *vxfw.EventContext, op: u8, modifier: u8, obj: u8) !bool {
+    const r = vimObjectRange(self, modifier, obj) orelse return false;
+    vimYankRange(self, r.start, r.end);
+    if (op == 'd' or op == 'c') {
+        self.ed.deleteRange(r.start, r.end) catch {};
+        if (op == 'd') {
+            self.vim_dot = 'd';
+            self.vim_dot_count = 1;
+        }
+    }
+    if (op == 'c') self.vim_normal = false;
+    syncAutocomplete(self);
+    ctx.redraw = true;
+    return true;
 }
 
 /// Repeats a motion `count` times. `vim_count` is a prefix, not a mode: a 0
@@ -11398,9 +11511,18 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
         return true;
     }
 
-    // Pending 'y' (yy): yank the whole line INCLUDING its newline, so `p`
-    // pastes a real new line rather than gluing text to the current one.
+    // Pending 'y' (yy, yiw, yi"): yank the whole line INCLUDING its newline,
+    // so `p` pastes a real new line rather than gluing text to the current one.
     if (self.vim_pending == 'y') {
+        if (self.vim_pending2 == 0 and (c == 'i' or c == 'a')) {
+            self.vim_pending2 = c;
+            return true;
+        }
+        if (self.vim_pending2 != 0) {
+            const mod = self.vim_pending2;
+            vimReset(self);
+            return try vimApplyObject(self, ctx, 'y', mod, c);
+        }
         vimReset(self);
         if (c != 'y') return false;
         const s = self.ed.text();
@@ -11424,8 +11546,17 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
         }
         return false;
     }
-    // Pending 'd' (dd, dw, db, d$)
+    // Pending 'd' (dd, dw, db, d$, diw, di")
     if (self.vim_pending == 'd') {
+        if (self.vim_pending2 == 0 and (c == 'i' or c == 'a')) {
+            self.vim_pending2 = c;
+            return true;
+        }
+        if (self.vim_pending2 != 0) {
+            const mod = self.vim_pending2;
+            vimReset(self);
+            return try vimApplyObject(self, ctx, 'd', mod, c);
+        }
         vimReset(self);
         if (c == 'd') {
             // delete current logical line
@@ -11463,6 +11594,43 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
             return true;
         }
         return false;
+    }
+
+    // Pending 'c' (change): `cc`, `cw`, `ciw`, `ci"`, `ci(` … Delete the
+    // range, then leave the editor in insert mode so you type the replacement.
+    if (self.vim_pending == 'c') {
+        if (self.vim_pending2 == 0 and (c == 'i' or c == 'a')) {
+            self.vim_pending2 = c;
+            return true;
+        }
+        if (self.vim_pending2 != 0) {
+            const mod = self.vim_pending2;
+            vimReset(self);
+            return try vimApplyObject(self, ctx, 'c', mod, c);
+        }
+        vimReset(self);
+        if (c == 'c') {
+            const s = self.ed.text();
+            var ls = self.ed.cursor;
+            while (ls > 0 and s[ls - 1] != '\n') ls -= 1;
+            var le = self.ed.cursor;
+            while (le < s.len and s[le] != '\n') le += 1;
+            vimYankRange(self, ls, le);
+            if (le > ls) self.ed.deleteRange(ls, le) catch {};
+        } else if (c == 'w') {
+            const start = self.ed.cursor;
+            self.ed.moveWordRight();
+            const end = self.ed.cursor;
+            self.ed.cursor = start;
+            vimYankRange(self, start, end);
+            if (end > start) self.ed.deleteRange(start, end) catch {};
+        } else {
+            return false;
+        }
+        self.vim_normal = false; // insert mode
+        syncAutocomplete(self);
+        ctx.redraw = true;
+        return true;
     }
 
     switch (c) {
@@ -11597,6 +11765,11 @@ fn vimNormalKey(self: *Model, ctx: *vxfw.EventContext, k: vaxis.Key) !bool {
                 ctx.redraw = true;
                 return true;
             }
+            // No message targeted: `c` is vim's change operator (`cc`, `ciw`,
+            // `ci"`…).
+            self.vim_pending = 'c';
+            ctx.redraw = true;
+            return true;
         },
         'i' => {
             self.vim_normal = false;

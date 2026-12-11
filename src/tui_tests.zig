@@ -350,6 +350,40 @@ test "vim composer: dd yanks the line and p pastes it back" {
     try std.testing.expect(std.mem.indexOf(u8, m.ed.text(), "two") != null);
 }
 
+test "vim composer: text objects (diw, ci\") and the change operator" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    m.vim_mode = true;
+    m.vim_normal = true;
+
+    // `diw`: delete the word under the cursor.
+    try m.ed.load("alpha beta gamma");
+    m.ed.setCursor(8); // inside "beta"
+    for ("diw") |ch| {
+        var kb: [1]u8 = .{ch};
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = ch, .text = &kb } });
+    }
+    try std.testing.expectEqualStrings("alpha  gamma", m.ed.text());
+
+    // `ci"`: change what is inside the quotes and stay in insert mode.
+    try m.ed.load("say \"hello world\" now");
+    m.ed.setCursor(8); // inside the quotes
+    for ("ci\"") |ch| {
+        var kb: [1]u8 = .{ch};
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = ch, .text = &kb } });
+    }
+    try std.testing.expectEqualStrings("say \"\" now", m.ed.text());
+    try std.testing.expect(!m.vim_normal);
+    try std.testing.expectEqualStrings("hello world", m.vim_register[0..m.vim_register_len]);
+}
+
 test "composer: whole-line shortcuts work through the real key handler" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
