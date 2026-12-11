@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const tui = @import("app").tui;
+const chat = @import("../chat.zig");
 const session_mod = @import("../session.zig");
 const tools_mod = @import("../tools/dispatch.zig");
 const permrules = @import("../lib/permrules.zig");
@@ -213,6 +214,22 @@ pub const ToolCallsOps = struct {
     perm_rules: permrules.Set,
 };
 
+pub const cancelled_result = "cancelled by the user (ESC) before the tool ran";
+
+/// Answers every remaining call of the message after a cancel.
+///
+/// The wire of the next request IS the session: a tool call with no tool result
+/// is rejected by providers, and a resumed session would carry the hole
+/// forever. Returns how many results were written.
+pub fn appendCancelledResults(s: *session_mod.Session, calls: []const TurnCtx.Call, from: usize) usize {
+    var n: usize = 0;
+    for (calls[from..]) |call| {
+        s.appendToolResult(call.id, call.name, cancelled_result) catch {};
+        n += 1;
+    }
+    return n;
+}
+
 pub fn execToolCalls(
     m: *tui.Model,
     s: *session_mod.Session,
@@ -232,6 +249,18 @@ pub fn execToolCalls(
 
     var i: usize = 0;
     while (i < t.calls.items.len) {
+        // ESC may arrive between two calls of the same assistant message. Stop
+        // the queue, but answer every remaining call first: the next wire is
+        // the session, and an assistant message whose tool calls have no
+        // matching tool results is a malformed conversation (resume included).
+        if (chat.cancel_current.load(.seq_cst)) {
+            for (t.calls.items[i..]) |rest| {
+                m.pushToolStart(rest.name, ops.parallel.toolArgSummary(ops.ctx, rest.name, rest.args_json, arena));
+                m.pushToolDone(rest.name, "cancelled", 0, cancelled_result, false);
+            }
+            _ = appendCancelledResults(s, t.calls.items, i);
+            break;
+        }
         const call = t.calls.items[i];
 
         if (std.mem.eql(u8, call.name, "ask")) {
@@ -745,6 +774,23 @@ test "tool_exec: a batch is joined before its results are read" {
     }
     joinAll(&threads);
     for (slots) |slot| try std.testing.expectEqual(@as(usize, 42), slot.value.load(.seq_cst));
+}
+
+test "tool_exec: a cancel answers every remaining call" {
+    // The wire of the next request is the session: a tool call without a tool
+    // result is a malformed conversation, and a resumed session keeps the hole.
+    var s = session_mod.Session.init(std.testing.allocator);
+    defer s.deinit();
+    const Call = TurnCtx.Call;
+    const calls = [_]Call{
+        .{ .id = "1", .name = "read", .args_json = "{}" },
+        .{ .id = "2", .name = "grep", .args_json = "{}" },
+        .{ .id = "3", .name = "glob", .args_json = "{}" },
+    };
+    try std.testing.expectEqual(@as(usize, 2), appendCancelledResults(&s, &calls, 1));
+    try std.testing.expectEqual(@as(usize, 2), s.messages.items.len);
+    try std.testing.expectEqualStrings("2", s.messages.items[0].tool_call_id.?);
+    try std.testing.expectEqualStrings(cancelled_result, s.messages.items[1].content);
 }
 
 test "tool_exec: background and read-only classification helpers" {
