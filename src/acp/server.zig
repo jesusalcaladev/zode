@@ -1038,7 +1038,8 @@ const Server = struct {
             if (ss.cancel_requested.load(.acquire) or chat.cancel_current.load(.acquire)) return "cancelled";
 
             if (result.ctx.parts.items.len == 0) {
-                if (ss.auto_check.exitGate(&ss.bg, self.gpa, self.io)) |refusal| {
+                // No goal or plan in this path; ZODE_EXIT_TESTS can still force the suite.
+                if (ss.auto_check.exitGate(&ss.bg, self.gpa, self.io, false)) |refusal| {
                     defer self.gpa.free(refusal);
                     self.sendMessageChunk(ss.id, "agent_message_chunk", refusal);
                     ss.msgs.append(turn_arena, .{ .role = "user", .content = "The harness will not end this run yet: fix the reported issues and continue." }) catch {};

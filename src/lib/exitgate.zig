@@ -41,6 +41,15 @@ pub const Decision = enum {
     /// Code was written and NO completed check covers it: unchecked, or a green from
     /// before the last edit. Both are the same failure — the evidence is stale.
     refused_unverified,
+    /// Code was written, the compiler accepted it, and the project's own test
+    /// suite has not passed over the current files.
+    ///
+    /// Separate from `refused_unverified` because the evidence is different: a
+    /// typecheck says the code is well-formed, a suite says it does what it
+    /// claims. The model is told which command to run.
+    refused_untested,
+    /// The last completed suite run was RED. As hard a stop as a red build.
+    refused_tests_failed,
     /// Code was written and there is no way to check it (no command known for this
     /// project, or the one that exists could not be run).
     ///
@@ -112,6 +121,15 @@ pub const Gate = struct {
     /// to read. Without it the gate says so and does not hold the turn — the same
     /// direction as `cannot_verify`, and for the same reason.
     reviewable: bool = false,
+    /// The caller asked for the project's test suite as evidence, and one is
+    /// known. Set by `AutoCheck` at gate time, never guessed here.
+    testable: bool = false,
+    /// The last completed suite run's verdict.
+    test_verdict: Verdict = .unchecked,
+    /// How many of `writes` that run was looking at. The same staleness
+    /// arithmetic as `verified_writes`: a green from before the last edit is
+    /// not evidence about the current files.
+    tested_writes: u32 = 0,
 
     pub fn reset(self: *Gate) void {
         self.* = .{};
@@ -148,9 +166,20 @@ pub const Gate = struct {
         self.reviewed_writes = self.writes;
     }
 
+    /// The suite finished, and `covers` is how many writes it was looking at.
+    pub fn noteTestsCompleted(self: *Gate, v: Verdict, covers: u32) void {
+        self.test_verdict = v;
+        self.tested_writes = covers;
+    }
+
     /// Writes no completed check covers.
     pub fn unverified(self: Gate) u32 {
         return if (self.writes > self.verified_writes) self.writes - self.verified_writes else 0;
+    }
+
+    /// Writes no completed suite run covers.
+    pub fn untested(self: Gate) u32 {
+        return if (self.writes > self.tested_writes) self.writes - self.tested_writes else 0;
     }
 
     /// Writes no completed review covers.
@@ -192,6 +221,13 @@ pub const Gate = struct {
         if (!self.checkable) return .cannot_verify;
         if (self.verdict == .failed) return .refused_failed;
         if (self.unverified() > 0) return .refused_unverified;
+        // The suite after the compiler: a red suite is as hard a stop as a red
+        // build, and a suite that has not run over the current files is the
+        // difference between "it compiles" and "it works".
+        if (self.testable) {
+            if (self.test_verdict == .failed) return .refused_tests_failed;
+            if (self.untested() > 0) return .refused_untested;
+        }
         // The review comes LAST, and the order is a decision rather than an accident:
         // a red build is worth more than an unread diff. Making the model read its own
         // diff before it has fixed a compile error is a worse turn than either problem
@@ -427,4 +463,70 @@ test "reset: the review does not survive into the next turn" {
     g.noteStarted(false);
     g.noteCompleted(.passed, 1);
     try t.expectEqual(Decision.refused_review, g.decide());
+}
+
+test "a test suite that has not passed over the current files holds the turn" {
+    var g: Gate = .{};
+    g.checkable = true;
+    g.testable = true;
+    g.noteWrite();
+    g.noteStarted(false);
+    g.noteCompleted(.passed, 1);
+    // Compiles, but nothing has shown it works.
+    try t.expectEqual(Decision.refused_untested, g.decide());
+
+    g.noteTestsCompleted(.failed, 1);
+    try t.expectEqual(Decision.refused_tests_failed, g.decide());
+
+    // A red suite stays red until a new run says otherwise.
+    g.noteTestsCompleted(.passed, 1);
+    try t.expectEqual(Decision.end, g.decide());
+}
+
+test "a test green goes stale exactly like a check green" {
+    var g: Gate = .{};
+    g.checkable = true;
+    g.testable = true;
+    g.noteWrite();
+    g.noteStarted(false);
+    g.noteCompleted(.passed, 1);
+    g.noteTestsCompleted(.passed, 1);
+    try t.expectEqual(Decision.end, g.decide());
+
+    g.noteWrite(); // an edit after the suite ran
+    try t.expectEqual(@as(u32, 1), g.untested());
+    // The typecheck is stale too, and it is reported first.
+    try t.expectEqual(Decision.refused_unverified, g.decide());
+    g.noteStarted(true);
+    g.noteCompleted(.passed, 2);
+    try t.expectEqual(Decision.refused_untested, g.decide());
+}
+
+test "the suite is only required when the caller asked for it" {
+    var g: Gate = .{};
+    g.checkable = true;
+    g.noteWrite();
+    g.noteStarted(false);
+    g.noteCompleted(.passed, 1);
+    try t.expectEqual(Decision.end, g.decide()); // testable stays false
+}
+
+test "a red suite outranks an unread diff, and a red build outranks the suite" {
+    var g: Gate = .{};
+    g.checkable = true;
+    g.reviewable = true;
+    g.testable = true;
+    g.noteWrite();
+    g.noteStarted(false);
+    g.noteCompleted(.passed, 1);
+    g.noteTestsCompleted(.failed, 1);
+    try t.expectEqual(Decision.refused_tests_failed, g.decide());
+
+    var h: Gate = .{};
+    h.checkable = true;
+    h.testable = true;
+    h.noteWrite();
+    h.noteStarted(false);
+    h.noteCompleted(.failed, 1);
+    try t.expectEqual(Decision.refused_failed, h.decide());
 }

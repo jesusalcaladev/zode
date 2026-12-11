@@ -32,6 +32,7 @@ const bgproc = @import("bgproc.zig");
 const check_tool = @import("tools/check.zig");
 const bg_tool = @import("tools/bg.zig");
 const typecheck_mod = @import("lib/typecheck.zig");
+const testplan_mod = @import("lib/testplan.zig");
 const exitgate = @import("lib/exitgate.zig");
 const review_mod = @import("lib/review.zig");
 const sleep_mod = @import("lib/sleep.zig");
@@ -295,6 +296,21 @@ pub const AutoCheck = struct {
     /// Why the last check did NOT start. See `StartFailure`.
     last_start_failure: StartFailure = .none,
 
+    /// The test suite, when asked for. The plan is resolved lazily from the
+    /// project markers, and the evidence lives in `gate` (tested_writes).
+    tests_checked: bool = false,
+    test_plan: ?testplan_mod.Plan = null,
+    test_cmd: [160]u8 = @splat(0),
+    test_cmd_len: usize = 0,
+    test_label: [64]u8 = @splat(0),
+    test_label_len: usize = 0,
+    /// The background job running the suite, 0 when none. A foreground run is
+    /// recorded directly from the tool result.
+    test_job: u32 = 0,
+    /// `gate.writes` when that job started: a suite that ran before the last
+    /// edit is not evidence about the current files.
+    test_job_covers: u32 = 0,
+
     /// User-written stop hook: the user's version of our exit gate.
     ///
     /// Null when none is configured. The gate always runs FIRST: if it refuses
@@ -346,6 +362,15 @@ pub const AutoCheck = struct {
         // does (`bgproc.requestKillAll`). A turn boundary is not that.
         _ = reg;
         self.job = 0;
+        // The suite is per turn too: a run from the previous turn covers none of
+        // this turn's writes (the gate's counters were just reset), and the plan
+        // is re-scanned because a worktree switch can change the markers.
+        self.tests_checked = false;
+        self.test_plan = null;
+        self.test_cmd_len = 0;
+        self.test_label_len = 0;
+        self.test_job = 0;
+        self.test_job_covers = 0;
     }
 
     /// A writing tool SUCCEEDED on code a compiler would care about.
@@ -644,11 +669,103 @@ pub const AutoCheck = struct {
     /// running for the next turn to read. Blocking here would be the harness deciding
     /// that a slow compile is worth more than the user's session. So the verdict is
     /// "still running", it says so out loud, and the turn goes.
+    /// The project's test plan, resolved once per turn. Pure string work after
+    /// the one directory scan, so it is safe to call from the tool path.
+    fn testPlan(self: *AutoCheck, io: std.Io) ?testplan_mod.Plan {
+        if (!self.tests_checked) {
+            self.tests_checked = true;
+            self.test_plan = testplan_mod.planAt(io, ".");
+            if (self.test_plan) |p| {
+                var used: usize = 0;
+                for (p.argv, 0..) |a, k| {
+                    if (k > 0 and used < self.test_cmd.len) {
+                        self.test_cmd[used] = ' ';
+                        used += 1;
+                    }
+                    const n = @min(a.len, self.test_cmd.len - used);
+                    @memcpy(self.test_cmd[used..][0..n], a[0..n]);
+                    used += n;
+                }
+                self.test_cmd_len = used;
+                const l = @min(p.label.len, self.test_label.len);
+                @memcpy(self.test_label[0..l], p.label[0..l]);
+                self.test_label_len = l;
+            }
+        }
+        return self.test_plan;
+    }
+
+    pub fn testLabelSlice(self: *const AutoCheck) []const u8 {
+        return self.test_label[0..self.test_label_len];
+    }
+
+    /// Feeds one executed tool call.
+    ///
+    /// It watches for the project's OWN test command, foreground or
+    /// backgrounded (`bash` auto-backgrounds slow verifications, so a test run
+    /// is usually a job id followed by `bash_output` polls), and records the
+    /// suite's verdict against the writes it was looking at. Nothing is spawned
+    /// here: the model runs the suite with the tool it already has, and the
+    /// gate only refuses to call the turn done without the evidence.
+    pub fn noteToolOutcome(
+        self: *AutoCheck,
+        io: std.Io,
+        name: []const u8,
+        args_json: []const u8,
+        result: []const u8,
+        arena: std.mem.Allocator,
+    ) void {
+        const plan = self.testPlan(io) orelse return;
+        const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch return;
+        if (parsed != .object) return;
+        if (std.mem.eql(u8, name, "bash")) {
+            const cmd_v = parsed.object.get("command") orelse return;
+            if (cmd_v != .string or !testplan_mod.commandMatches(plan, cmd_v.string)) return;
+            if (testplan_mod.startedJobId(result)) |id| {
+                self.test_job = id;
+                self.test_job_covers = self.gate.writes;
+                return;
+            }
+            if (testplan_mod.exitFromBashResult(result)) |code| {
+                self.gate.noteTestsCompleted(if (code == 0) .passed else .failed, self.gate.writes);
+            }
+            return;
+        }
+        if (std.mem.eql(u8, name, "bash_output")) {
+            const id_v = parsed.object.get("id") orelse return;
+            if (id_v != .integer or id_v.integer <= 0 or id_v.integer > std.math.maxInt(u32)) return;
+            if (@as(u32, @intCast(id_v.integer)) != self.test_job) return;
+            if (testplan_mod.finishedExitFromJobOutput(result)) |code| {
+                self.gate.noteTestsCompleted(if (code == 0) .passed else .failed, self.test_job_covers);
+                self.test_job = 0;
+            }
+        }
+    }
+
+    fn testsFailedText(self: *AutoCheck, gpa: std.mem.Allocator) ?[]u8 {
+        return std.fmt.allocPrint(
+            gpa,
+            "not done: the project's test suite ({s}) was RED on the code you wrote. Fix it, or declare `blocked` with what would unblock it.",
+            .{self.testLabelSlice()},
+        ) catch null;
+    }
+
+    fn untestedText(self: *AutoCheck, gpa: std.mem.Allocator) ?[]u8 {
+        return std.fmt.allocPrint(
+            gpa,
+            "not done: code was written and the project's test suite has not passed over it since. Run `{s}` once after your last edit (background is fine: poll it with bash_output), then end the turn.",
+            .{self.testLabelSlice()},
+        ) catch null;
+    }
+
+    /// `strict` is the caller's opinion on whether this turn deserves the test
+    /// suite; `ZODE_EXIT_TESTS` overrides it in both directions.
     pub fn exitGate(
         self: *AutoCheck,
         reg: *bgproc.Registry,
         gpa: std.mem.Allocator,
         io: std.Io,
+        strict: bool,
     ) ?[]u8 {
         // The one probe of the session, here and not in `resetTurn`: see the note on
         // `gitRepoCached`. It only runs when the turn has actually written something,
@@ -656,6 +773,16 @@ pub const AutoCheck = struct {
         if (!self.review_known and self.gate.wroteCode()) {
             self.review_known = true;
             self.gate.reviewable = gitRepoCached(io);
+        }
+        // The suite is evidence only when the caller asked for it (a goal or a
+        // plan says this is real work) or the user forced it with
+        // ZODE_EXIT_TESTS. A suite the project has is also a check: it makes a
+        // project with no known typecheck verifiable instead of "cannot verify".
+        if (env_mod.truthyIn(self.env, "ZODE_EXIT_TESTS", strict)) {
+            if (self.testPlan(io) != null) {
+                self.gate.testable = true;
+                self.gate.checkable = true;
+            }
         }
         switch (self.decideNow(reg, io)) {
             .end => return null,
@@ -701,8 +828,12 @@ pub const AutoCheck = struct {
                         gpa,
                         "the code you wrote is still not covered by a finished check",
                     ),
+                    .refused_tests_failed => return self.testsFailedText(gpa),
+                    .refused_untested => return self.untestedText(gpa),
                 }
             },
+            .refused_tests_failed => return self.testsFailedText(gpa),
+            .refused_untested => return self.untestedText(gpa),
         }
     }
 
@@ -809,6 +940,34 @@ test "the gate counts every tool that writes files, and only those" {
     try t.expect(!ac.noteWrite("task_create", "{\"subject\":\"Do the thing\"}"));
     try t.expect(!ac.noteWrite("read", "{\"path\":\"a.zig\"}"));
     try t.expectEqual(@as(u32, 4), ac.gate.writes);
+}
+
+test "the suite's evidence is recorded from the tool the model actually ran" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+
+    var ac: AutoCheck = .{};
+    ac.gate.checkable = true;
+    ac.gate.noteWrite();
+
+    // A foreground pass covers the write.
+    ac.noteToolOutcome(io, "bash", "{\"command\":\"zig build test\"}", "Exit: 0 (exit=0)\nStdout\nok\n", arena);
+    try t.expectEqual(exitgate.Verdict.passed, ac.gate.test_verdict);
+    try t.expectEqual(@as(u32, 0), ac.gate.untested());
+
+    // A different command is not evidence.
+    ac.gate.noteWrite();
+    ac.noteToolOutcome(io, "bash", "{\"command\":\"ls\"}", "Exit: 0 (exit=0)\n", arena);
+    try t.expectEqual(@as(u32, 1), ac.gate.untested());
+
+    // Backgrounded (the usual shape here): the id is remembered, the poll counts.
+    ac.noteToolOutcome(io, "bash", "{\"command\":\"zig build test\"}", "started in the background as job 7, because `zig build` is a slow verification", arena);
+    try t.expectEqual(@as(u32, 7), ac.test_job);
+    ac.noteToolOutcome(io, "bash_output", "{\"id\":7}", "[zig build test] finished exit=1\n", arena);
+    try t.expectEqual(exitgate.Verdict.failed, ac.gate.test_verdict);
+    try t.expectEqual(@as(u32, 0), ac.test_job);
 }
 
 test "ZODE_AUTO_CHECK is read from the AutoCheck's OWN environment" {

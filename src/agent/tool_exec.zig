@@ -665,6 +665,9 @@ pub fn execOneCall(
     }
     const wrote = m.auto_check.noteWrite(call.name, call.args_json);
     m.auto_check.afterTool(&m.bg, state.io, wrote);
+    // The suite's evidence: the model runs the project's tests with `bash`
+    // (or polls the job with `bash_output`), and the gate records what it proved.
+    m.auto_check.noteToolOutcome(state.io, call.name, call.args_json, res, arena);
     const ms = elapsedMs(state.io, call_t0);
     ops.noteTool(ops.ctx);
     if (TurnStats_isReadOnlyTool(call.name)) ops.noteRead(ops.ctx);

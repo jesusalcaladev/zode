@@ -414,7 +414,8 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
             // still in flight, and then wait for it at the very bottom and PRINT the
             // errors as a footnote of a run it had already called finished. A user
             // scripting this saw a clean exit and a red build.
-            if (auto_check.exitGate(&bg, gpa, io)) |refusal| {
+            // A script has no goal or plan to opt into the suite; ZODE_EXIT_TESTS=1 does it.
+            if (auto_check.exitGate(&bg, gpa, io, false)) |refusal| {
                 defer gpa.free(refusal);
                 models.dbg("\n[not done] {s}\n", .{refusal});
                 // The refusal goes ON the wire, exactly as in the TUI: a reason
@@ -544,6 +545,8 @@ pub fn runChat(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Envi
                 .content = res,
                 .tool_call_id = try arena.dupe(u8, p.id.items),
             });
+            // The suite's evidence, exactly as the TUI records it.
+            auto_check.noteToolOutcome(io, p.name.items, p.args.items, res, arena);
             // The AUTOMATIC typecheck, started here for the same reason the TUI
             // starts it: an edit to code is followed by a compiler run without the
             // model asking, because the model finds out it broke something one

@@ -9731,7 +9731,7 @@ test "the gate refuses a turn over a REAL failing build, through the real wrappe
     _ = ac.noteWrite("write", "{\"path\":\"src/a.zig\"}");
     try std.testing.expectEqual(@as(u32, 1), ac.gate.writes);
 
-    const refusal = ac.exitGate(reg, std.testing.allocator, h.threaded.io()) orelse
+    const refusal = ac.exitGate(reg, std.testing.allocator, h.threaded.io(), false) orelse
         return error.GateLetARedBuildThrough;
     defer std.testing.allocator.free(refusal);
     // "would end on it": the gate has to say what it is refusing, not just refuse.
@@ -9755,7 +9755,7 @@ test "the gate lets a turn end once a REAL build has passed over the files it wr
     _ = ac.noteWrite("write", "{\"path\":\"src/a.zig\"}");
     // The FIRST gate call has nothing behind that write, so it spends one of its own
     // checks: that is the gate doing its job, not the gate being impatient.
-    try std.testing.expect(ac.exitGate(reg, std.testing.allocator, h.threaded.io()) == null);
+    try std.testing.expect(ac.exitGate(reg, std.testing.allocator, h.threaded.io(), false) == null);
     try std.testing.expectEqual(exitgate.Verdict.passed, ac.gate.verdict);
     try std.testing.expectEqual(@as(u32, 1), ac.gate.forced);
     try std.testing.expectEqual(@as(u32, 0), ac.gate.unverified());
@@ -9765,7 +9765,7 @@ test "the gate lets a turn end once a REAL build has passed over the files it wr
     // whenever it was asked would spawn a build per iteration for the rest of the
     // session. What stops it is the files being covered — not the fact that it already
     // ran once, which is a different rule and a worse one.
-    try std.testing.expect(ac.exitGate(reg, std.testing.allocator, h.threaded.io()) == null);
+    try std.testing.expect(ac.exitGate(reg, std.testing.allocator, h.threaded.io(), false) == null);
     try std.testing.expectEqual(@as(u32, 1), ac.gate.forced);
 }
 
@@ -9778,7 +9778,7 @@ test "a green build followed by another edit makes the gate check AGAIN, for rea
     const reg = &h.reg;
 
     _ = ac.noteWrite("write", "{\"path\":\"src/a.zig\"}");
-    try std.testing.expect(ac.exitGate(reg, std.testing.allocator, h.threaded.io()) == null);
+    try std.testing.expect(ac.exitGate(reg, std.testing.allocator, h.threaded.io(), false) == null);
     try std.testing.expectEqual(exitgate.Verdict.passed, ac.gate.verdict);
 
     // The next edit is not covered by that check.
@@ -9867,7 +9867,7 @@ test "the gate stops re-checking after its budget, and says the code is not veri
         // Null is the expected answer here: the command exits 0, so each of these
         // checks passes and the turn is free to end. What is being spent is the gate's
         // OWN budget, not a refusal.
-        if (ac.exitGate(reg, std.testing.allocator, h.threaded.io())) |r| std.testing.allocator.free(r);
+        if (ac.exitGate(reg, std.testing.allocator, h.threaded.io(), false)) |r| std.testing.allocator.free(r);
         try std.testing.expectEqual(@as(u32, 0), ac.gate.unverified());
         try std.testing.expectEqual(exitgate.Verdict.passed, ac.gate.verdict);
     }
@@ -9879,7 +9879,7 @@ test "the gate stops re-checking after its budget, and says the code is not veri
     _ = ac.noteWrite("write", "{\"path\":\"src/a.zig\"}");
     try std.testing.expectEqual(@as(u32, 1), ac.gate.unverified());
 
-    const refusal = ac.exitGate(reg, std.testing.allocator, h.threaded.io()) orelse
+    const refusal = ac.exitGate(reg, std.testing.allocator, h.threaded.io(), false) orelse
         return error.GateClaimedGreenItCouldNotCheck;
     defer std.testing.allocator.free(refusal);
     try std.testing.expect(std.mem.indexOf(u8, refusal, "NOT verified") != null);

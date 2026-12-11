@@ -66,7 +66,11 @@ pub fn applyExitGateCheck(
     ops: UiOps,
 ) ExitGateAction {
     if (m.goal.status == goal_mod.Status.blocked) return .proceed;
-    if (m.auto_check.exitGate(&m.bg, m.allocator, ops.io)) |refusal| {
+    // A goal or a plan means this is real work, and real work deserves the
+    // project's own test suite as evidence. A quick one-file turn does not pay
+    // for it unless ZODE_EXIT_TESTS forces it.
+    const strict = m.goal.isOpen() or !m.plan.isEmpty();
+    if (m.auto_check.exitGate(&m.bg, m.allocator, ops.io, strict)) |refusal| {
         // A `met` that the code contradicts goes back to open.
         if (m.goal.status == goal_mod.Status.met) m.goal.status = goal_mod.Status.none;
         // The wire of every iteration is the session. A refusal shown only in
