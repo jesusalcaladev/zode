@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - one selection band in the palette, and an honest picker window (tui) [`a18ab95a`](https://github.com/jesusalcaladev/zode/commit/a18ab95a)
 - a visible selection band in the composer and a contextual editor hint (tui) [`4a23e995`](https://github.com/jesusalcaladev/zode/commit/4a23e995)
 - banded ask and permission option rows (tui) [`f51014e7`](https://github.com/jesusalcaladev/zode/commit/f51014e7)
+- the picker's selected row is one full-width band (tui) [`74a13023`](https://github.com/jesusalcaladev/zode/commit/74a13023)
 
 ### Bug Fixes
 
@@ -28,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
-- resolve the caret in the paint walk (tui) [`21a15648`](https://github.com/jesusalcaladev/zode/commit/21a15648)
+- resolve the caret in the paint walk (tui) [`a6718fd7`](https://github.com/jesusalcaladev/zode/commit/a6718fd7)
 
 ## [0.3.0-beta.4] - 2026-12-11
 

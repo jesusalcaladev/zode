@@ -16258,9 +16258,18 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
             const row = content_top + @as(u16, @intCast(i));
             if (row >= footer_row) break;
             const is_sel = ps.first_visible + i == ps.sel;
+            // A selected row is ONE band: the row is filled first and every
+            // run below keeps that background, so no segment punches a hole.
+            const band = theme.brand_faint.fg;
+            var st_marker = theme.brand_bold;
+            var st_label = if (is_sel) theme.selected else theme.text;
+            var st_desc = theme.dim;
             if (is_sel) {
-                p.fillRange(x0, x0 + box_w, row, " ", theme.selected);
-                _ = p.putText(x0 + 1, row, "▸", theme.brand_bold);
+                p.fillRange(x0, x0 + box_w, row, " ", .{ .bg = band });
+                st_marker.bg = band;
+                st_label.bg = band;
+                st_desc.bg = band;
+                _ = p.putText(x0 + 1, row, "▸", st_marker);
             } else {
                 p.fillRange(x0, x0 + box_w, row, " ", .{});
             }
@@ -16274,16 +16283,16 @@ pub fn drawPicker(p: *Painter, width: u16, height: u16, ps: PickerSnapshot) void
                 row,
                 it.label,
                 hbuf[0..hn],
-                if (is_sel) theme.selected else theme.text,
+                st_label,
                 null,
                 0,
             );
             if (it.desc.len > 0) {
-                after = p.putText(after, row, "  ", if (is_sel) theme.selected else theme.dim);
+                after = p.putText(after, row, "  ", st_desc);
                 const avail: u16 = if (after < box_w - 2) box_w - 2 - after else 0;
                 var dbuf: [textcap.scratchFor(256)]u8 = undefined;
                 const shown = textcap.clipInto(it.desc, avail, &dbuf);
-                _ = p.putClipped(after, row, shown, avail, if (is_sel) theme.selected else theme.dim);
+                _ = p.putClipped(after, row, shown, avail, st_desc);
             }
         }
         drawPickerScrollbar(p, box_w, content_top, item_rows, ps.first_visible, ps.total, ps.items.len);

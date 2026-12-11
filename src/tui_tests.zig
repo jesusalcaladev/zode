@@ -2225,6 +2225,30 @@ test "picker: a cut list shows a scrollbar thumb" {
     try std.testing.expect(saw_thumb);
 }
 
+test "picker: the selected row is one full-width band" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    const items = try m.allocator.alloc(tui.PickerItem, 3);
+    items[0] = .{ .label = try m.allocator.dupe(u8, "alpha"), .desc = try m.allocator.dupe(u8, "first") };
+    items[1] = .{ .label = try m.allocator.dupe(u8, "beta") };
+    items[2] = .{ .label = try m.allocator.dupe(u8, "gamma") };
+    const noop = struct {
+        fn f(_: *Model, _: u32, _: usize) void {}
+    }.f;
+    m.openPickerIdx(0x1234, "Test", items, noop, null);
+
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    // Geometry of drawPicker at 80x24: bottom = 20, box 13 rows from y0 = 7,
+    // so the first item row is 10. The selected row is the first one.
+    const row: u16 = 10;
+    var col: u16 = 0;
+    while (col < 80) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, row).style.bg);
+    }
+}
+
 test "file editor: Ctrl+C copies the selection and does not close the editor" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
