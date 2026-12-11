@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Features
 
 - mouse-driven pickers, ask options and provider preview (tui) [`6d993d4a`](https://github.com/jesusalcaladev/zode/commit/6d993d4a)
-- clickable permission answers and an ASCII fast path in the measurer (tui) [`a3da6eab`](https://github.com/jesusalcaladev/zode/commit/a3da6eab)
+- clickable permission answers and an ASCII fast path in the measurer (tui) [`1bf84863`](https://github.com/jesusalcaladev/zode/commit/1bf84863)
+- clickable autocomplete rows and stale-click guards (tui) [`a8ca594c`](https://github.com/jesusalcaladev/zode/commit/a8ca594c)
 
 ### Bug Fixes
 

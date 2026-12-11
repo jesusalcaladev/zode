@@ -948,6 +948,18 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 if (self.permHandleMouse(m)) ctx.redraw = true;
                 return;
             }
+            // The autocomplete popup over the composer is a list of buttons:
+            // hover selects a row, a click accepts it. A miss falls through
+            // to the rest of the UI (the popup does not cover the screen).
+            if (self.ac.active) {
+                if (self.acHandleMouse(m)) {
+                    if (m.type == .motion and self.prompt_dot_hover != null) {
+                        self.prompt_dot_hover = null;
+                    }
+                    ctx.redraw = true;
+                    return;
+                }
+            }
             // Every other open surface owns the mouse too. Without this gate
             // the wheel kept scrolling the transcript the modal was covering,
             // and a click in the hidden area started a text selection there.

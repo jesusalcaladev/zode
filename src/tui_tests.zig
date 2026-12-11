@@ -1205,6 +1205,27 @@ test "autocomplete: filters by prefix and accepts with tab" {
     try std.testing.expectEqualStrings("/mode ", m.ed.text());
 }
 
+test "autocomplete: a click on a popup row accepts that row" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    m.ed.insert("/mod") catch {};
+    syncAutocomplete(&m);
+    try std.testing.expect(m.ac.active);
+    try std.testing.expect(matchCount(&m) >= 2);
+    m.ac.sel = 0;
+    _ = try drawTest(&m, arena_state.allocator(), 80, 24);
+
+    // The second painted row is the second match (/mode after /model).
+    const second: u16 = m.ac_top + 1;
+    try std.testing.expect(m.acHandleMouse(.{
+        .type = .press, .button = .left, .row = @intCast(second), .col = 5, .mods = .{},
+    }));
+    try std.testing.expectEqualStrings("/mode ", m.ed.text());
+}
+
 test "autocomplete: a subsequence of a name matches, like in the palettes" {
     // "/cp" is neither a prefix nor a substring of "/copy", and the modal
     // palette would find it — the popup answering "no matches" to the same

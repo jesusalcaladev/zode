@@ -935,6 +935,10 @@ pub const Model = struct {
 
     /// `/` command autocompletion: visible + selection.
     ac: Autocomplete = .{},
+    /// Screen row where the autocomplete popup starts, recorded by the draw
+    /// and read by the mouse (the popup's position depends on the composer's
+    /// height, which only the layout knows).
+    ac_top: u16 = 0,
 
     /// Ctrl+P modal palette (commands and models in two columns).
     pal: palette.Palette = undefined,
@@ -4387,6 +4391,37 @@ pub const Model = struct {
         return self.status_buf[0..self.status_len];
     }
 
+    /// Mouse over the autocomplete popup: hover selects the row, a click
+    /// accepts it (the same as Tab). Returns true when something changed.
+    pub fn acHandleMouse(self: *Model, m: vaxis.Mouse) bool {
+        if (!self.ac.active or m.row < 0) return false;
+        const n = matchCount(self);
+        if (n == 0) return false;
+        const row: u16 = @intCast(m.row);
+        if (row < self.ac_top) return false;
+        const item_rows: u16 = @intCast(@min(n, self.ac.max_visible));
+        const off: u16 = row - self.ac_top;
+        if (off >= item_rows) return false;
+        const index: usize = self.ac.first + @as(usize, off);
+        if (index >= n) return false;
+        switch (m.type) {
+            .motion => {
+                if (self.ac.sel == index) return false;
+                self.ac.sel = index;
+                recomputeMatches(self);
+                return true;
+            },
+            .press => {
+                if (m.button != .left) return false;
+                self.ac.sel = index;
+                recomputeMatches(self);
+                _ = acceptAutocomplete(self);
+                return true;
+            },
+            else => return false,
+        }
+    }
+
     pub fn setStatusText(self: *Model, text: []const u8) void {
         self.lock();
         defer self.unlock();
@@ -4590,6 +4625,17 @@ pub const Model = struct {
         return self.perm_sandbox_available;
     }
 
+    /// The answers the open dialog actually offers, in paint order. One
+    /// source for the painter, the arrow keys and the mouse: a click can
+    /// never send an answer the dialog is not showing.
+    pub fn permOfferedAnswers(self: *Model, out: *[4]PermAnswer) usize {
+        self.permLock();
+        defer self.permUnlock();
+        const tool = self.perm_tool[0..self.perm_tool_len];
+        const sandbox = self.perm_sandbox_available and std.ascii.eqlIgnoreCase(tool, "bash");
+        return permissionAnswers(self.perm_allow_always, sandbox, out);
+    }
+
     /// UI: answers the open dialog.
     pub fn answerPermission(self: *Model, a: PermAnswer) void {
         self.permLock();
@@ -4646,6 +4692,16 @@ pub const Model = struct {
             break;
         }
         const a = answer orelse return false;
+        // The map can be one frame old (the answer set changes with sandbox/
+        // always availability): never send an answer the dialog no longer
+        // offers.
+        var offered: [4]PermAnswer = undefined;
+        const n = self.permOfferedAnswers(&offered);
+        var offered_now = false;
+        for (offered[0..n]) |o| {
+            if (o == a) offered_now = true;
+        }
+        if (!offered_now) return false;
         switch (m.type) {
             .motion => {
                 self.permLock();
@@ -5815,6 +5871,9 @@ pub const Model = struct {
             .press => {
                 if (m.button != .left) return false;
                 _ = self.askSelect(idx);
+                // A stale click map must not answer whatever happens to be
+                // selected now.
+                if (self.askSelection() != idx) return false;
                 return self.askAnswerSelected();
             },
             else => return false,
@@ -12350,6 +12409,7 @@ pub fn drawAutocomplete(
     total: usize,
 ) void {
     if (width < 10 or rows < 2) return;
+    self.ac_top = top;
     p.fillRange(0, width, top, " ", .{});
     // The bottom row is the FOOTER, not a bare rule: it carries the count. The
     // rule is kept underneath the text of that same row so the popup still has a
