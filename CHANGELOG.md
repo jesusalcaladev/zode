@@ -35,11 +35,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - promoting a prerelease keeps its core version (release) [`e0db2c30`](https://github.com/jesusalcaladev/zode/commit/e0db2c30)
 - join the parallel batch instead of abandoning it at a deadline (agent) [`2dcbcad6`](https://github.com/jesusalcaladev/zode/commit/2dcbcad6)
 - a cancel answers every remaining tool call (agent) [`2f874ad3`](https://github.com/jesusalcaladev/zode/commit/2f874ad3)
-- the TUI's budget ladder, cancel check and exit-gate reason (headless) [`b7b75a19`](https://github.com/jesusalcaladev/zode/commit/b7b75a19)
+- the TUI's budget ladder, cancel check and exit-gate reason (headless) [`18d3e0d2`](https://github.com/jesusalcaladev/zode/commit/18d3e0d2)
 
 ### Performance
 
 - resolve the caret in the paint walk (tui) [`a6718fd7`](https://github.com/jesusalcaladev/zode/commit/a6718fd7)
+
+### Tests
+
+- pin the layering rules the architecture depends on (lib) [`6e7be3ac`](https://github.com/jesusalcaladev/zode/commit/6e7be3ac)
 
 ### Other
 
