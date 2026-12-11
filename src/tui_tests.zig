@@ -8985,6 +8985,28 @@ test "input: a selection is a visible band" {
     try std.testing.expect(!std.meta.eql(s.readCell(9, row).style.bg, theme.brand_faint.fg));
 }
 
+test "input: the caret stays visible when only an image is staged" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+
+    m.draft_images.images[0] = .{
+        .mime = "image/png",
+        .data_b64 = "AAAA",
+        .path = try arena.dupe(u8, "clipboard.png"),
+    };
+    m.draft_images.len = 1;
+    m.draft_images.total_bytes = 4;
+
+    const s = try drawTest(&m, arena, 80, 24);
+    // The tag row is painted AND the caret still has a row: the composer
+    // used to be sized from the text alone, so on an empty draft the caret's
+    // row fell outside the box and it was not drawn at all.
+    try std.testing.expect(s.cursor != null);
+}
+
 test "input: a click in the composer places the caret at that row and column" {
     // The mouse used to only select text in the transcript; clicking the text
     // you were editing did nothing. The row map published by drawInput makes

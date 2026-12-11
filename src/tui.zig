@@ -1976,6 +1976,36 @@ pub const Model = struct {
         return !self.ed.isEmpty() or !self.draft_images.isEmpty();
     }
 
+    /// Appends the `[name] ` tags of the staged images to `out` (the same
+    /// text the composer paints above the prompt).
+    pub fn appendImageTags(self: *const Model, out: *std.ArrayList(u8), gpa: std.mem.Allocator) void {
+        var i: usize = 0;
+        while (i < self.draft_images.len) : (i += 1) {
+            const img = self.draft_images.images[i];
+            const base = if (img.path.len > 0) std.fs.path.basename(img.path) else "image";
+            out.appendSlice(gpa, "[") catch return;
+            out.appendSlice(gpa, base) catch return;
+            out.appendSlice(gpa, "] ") catch return;
+        }
+    }
+
+    /// Rows the staged-image tag block adds above the prompt.
+    ///
+    /// The layout used to size the composer from the TEXT alone, so with an
+    /// image staged the tags were painted into a window that did not have
+    /// room for them (and on an empty draft the caret was not drawn at all:
+    /// its row fell past the box).
+    pub fn imageTagRows(self: *const Model, width: u16, m: ed.Measurer, arena: std.mem.Allocator) usize {
+        if (self.draft_images.len == 0) return 0;
+        var tags: std.ArrayList(u8) = .empty;
+        self.appendImageTags(&tags, arena);
+        if (tags.items.len == 0) return 0;
+        var it = ed.RowIter.init(tags.items, width, m);
+        var n: usize = 0;
+        while (it.next() != null) n += 1;
+        return n;
+    }
+
     /// Replaces the editor's in-memory history with the persisted one. Called
     /// once after `attachIo`, so ↑ works on a fresh process too.
     pub fn loadPromptHistory(self: *Model) void {
@@ -12299,15 +12329,8 @@ pub fn drawInput(
     var tags: std.ArrayList(u8) = .empty;
     var tag_count: usize = 0;
     {
-        var i: usize = 0;
-        while (i < self.draft_images.len) : (i += 1) {
-            const img = self.draft_images.images[i];
-            const base = if (img.path.len > 0) std.fs.path.basename(img.path) else "image";
-            tags.appendSlice(p.arena, "[") catch {};
-            tags.appendSlice(p.arena, base) catch {};
-            tags.appendSlice(p.arena, "] ") catch {};
-            tag_count += 1;
-        }
+        self.appendImageTags(&tags, p.arena);
+        tag_count = self.draft_images.len;
     }
     const tag_text: []const u8 = if (tag_count == 0) "" else tags.items;
     var disp_all: []const u8 = disp_text;
@@ -12404,7 +12427,11 @@ pub fn drawInput(
         // The typed text sits `tag_rows` below the top of the box: the visual
         // row of the cursor is the editor's row PLUS the tag block.
         const vrow = cc.row + tag_rows;
-        if (vrow >= first and vrow < first + input_h and vrow < total_rows) {
+        // `vrow` may be one past the last painted row: an empty draft with
+        // staged tags has a caret row after them, and a draft ending in a
+        // newline has one after the last text row. If the box has room, the
+        // caret belongs there; only a row outside the window is dropped.
+        if (vrow >= first and vrow < first + input_h) {
             const col = 3 + @min(cc.col, ed_w - 1);
             surface.cursor = .{
                 .row = top + @as(u16, @intCast(vrow - first)),

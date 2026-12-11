@@ -19,11 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - open on the model in use (model palette) [`2219f4f9`](https://github.com/jesusalcaladev/zode/commit/2219f4f9)
 - one selection band in the palette, and an honest picker window (tui) [`a18ab95a`](https://github.com/jesusalcaladev/zode/commit/a18ab95a)
 - a visible selection band in the composer and a contextual editor hint (tui) [`4a23e995`](https://github.com/jesusalcaladev/zode/commit/4a23e995)
-- banded ask and permission option rows (tui) [`4a643a3c`](https://github.com/jesusalcaladev/zode/commit/4a643a3c)
+- banded ask and permission option rows (tui) [`f51014e7`](https://github.com/jesusalcaladev/zode/commit/f51014e7)
 
 ### Bug Fixes
 
 - provider search, readable toasts and a line-font wordmark (tui) [`a10e54fc`](https://github.com/jesusalcaladev/zode/commit/a10e54fc)
+- size the composer with the staged-image tags (tui) [`165405e6`](https://github.com/jesusalcaladev/zode/commit/165405e6)
 
 ## [0.3.0-beta.4] - 2026-12-11
 
