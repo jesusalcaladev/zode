@@ -712,6 +712,20 @@ pub const Editor = struct {
         self.recountLines();
     }
 
+    /// Ctrl+Delete / Alt+D: deletes up to the start of the next word (the
+    /// trailing separators included, like every other editor).
+    pub fn deleteWordAfter(self: *Editor) void {
+        if (self.selectionRange()) |r| {
+            self.deleteRange(r.start, r.end) catch {};
+            return;
+        }
+        const end = self.wordRightTarget();
+        if (end == self.cursor) return;
+        self.recordUndo(false, self.cursor);
+        self.buf.replaceRange(self.gpa, self.cursor, end - self.cursor, &.{}) catch return;
+        self.recountLines();
+    }
+
     // ── history ──────────────────────────────────────────────
 
     /// Saves the current prompt and clears the buffer (called on send).
@@ -1385,6 +1399,28 @@ test "word movement" {
     // And from there, on "gamma".
     e.moveWordRight();
     try std.testing.expectEqual(@as(usize, 11), e.cursor);
+}
+
+test "deleteWordAfter: deletes the rest of the word and its separators" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+
+    try e.load("alpha beta gamma");
+    e.setCursor(0);
+    e.deleteWordAfter();
+    try std.testing.expectEqualStrings("beta gamma", e.text());
+    try std.testing.expectEqual(@as(usize, 0), e.cursor);
+
+    // From the start of a word: the word goes, the space before it stays.
+    e.setCursor(5); // "gamma"
+    e.deleteWordAfter();
+    try std.testing.expectEqualStrings("beta ", e.text());
+
+    // At the end it is a no-op (and records no undo step).
+    e.moveToEnd();
+    const depth = e.undoDepth();
+    e.deleteWordAfter();
+    try std.testing.expectEqual(depth, e.undoDepth());
 }
 
 test "whole-line operations: delete, duplicate and move" {

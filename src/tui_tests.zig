@@ -2089,6 +2089,66 @@ test "file editor: Enter inserts a real newline and marks only the changed line"
     try std.testing.expectEqual(@as(usize, 0), m.file_ed_added);
 }
 
+test "picker: the pointer row maps to the painted item and a click is Enter" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    const items = try m.allocator.alloc(tui.PickerItem, 3);
+    items[0] = .{ .label = try m.allocator.dupe(u8, "alpha") };
+    items[1] = .{ .label = try m.allocator.dupe(u8, "beta") };
+    items[2] = .{ .label = try m.allocator.dupe(u8, "gamma") };
+    const noop = struct {
+        fn f(_: *Model, _: u32, _: usize) void {}
+    }.f;
+    m.openPickerIdx(0x1234, "Test", items, noop, null);
+    try std.testing.expect(m.pickerActive());
+
+    // Geometry of drawPicker at 80x24: bottom = 20, box_h = 13, y0 = 7,
+    // content rows start at 10 and end at 18.
+    try std.testing.expectEqual(@as(?usize, null), m.pickerHitTest(80, 24, 9));
+    try std.testing.expectEqual(@as(?usize, 0), m.pickerHitTest(80, 24, 10));
+    try std.testing.expectEqual(@as(?usize, 2), m.pickerHitTest(80, 24, 12));
+    try std.testing.expectEqual(@as(?usize, null), m.pickerHitTest(80, 24, 13)); // only 3 items
+
+    // Hover selects the second row...
+    try std.testing.expect(m.pickerHandleMouse(80, 24, .{ .type = .motion, .row = 11, .col = 5, .button = .none, .mods = .{} }));
+    try std.testing.expectEqual(@as(usize, 1), m.picker_sel);
+    // ...and a click activates it: the picker closes, exactly like Enter.
+    try std.testing.expect(m.pickerHandleMouse(80, 24, .{ .type = .press, .button = .left, .row = 11, .col = 5, .mods = .{} }));
+    try std.testing.expect(!m.pickerActive());
+}
+
+
+test "file editor: Ctrl+C copies the selection and does not close the editor" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const path = "/tmp/zode-file-editor-copy.txt";
+    const io = std.testing.io;
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "one\ntwo\nthree" });
+
+    var m = Model.init(a);
+    defer m.deinit();
+    m.attachIo(io);
+    try std.testing.expect(m.openFileEditor(path));
+
+    // Visual line selection over "two".
+    m.file_ed_visual = true;
+    m.file_ed_anchor = 4;
+    m.file_ed.cursor = 7;
+    const handled = m.fileEditorHandleKey(.{ .codepoint = 'c', .mods = .{ .ctrl = true } });
+    try std.testing.expect(handled);
+    // The editor stays OPEN: in an editor Ctrl+C is copy, not "close".
+    try std.testing.expect(m.file_ed_active);
+    const copied = m.copy_pending orelse return error.ExpectedCopy;
+    try std.testing.expect(std.mem.startsWith(u8, copied, "two"));
+
+    // Ctrl+X cuts the same range.
+    _ = m.fileEditorHandleKey(.{ .codepoint = 'x', .mods = .{ .ctrl = true } });
+    try std.testing.expect(std.mem.indexOf(u8, m.file_ed.text(), "two") == null);
+}
+
+
 test "file editor: Ctrl+G 2-3 selects a range and Ctrl+Enter stages it in the prompt" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -6286,6 +6346,35 @@ test "ask: the question is on screen AND in the strip with its clock" {
     // And the strip's clock.
     try std.testing.expect(findRow(s, "Waiting for your answer") != null);
 }
+
+test "ask: a click on an option row answers it" {
+    // The rows are buttons: the pointer answers the row it is on, and it can
+    // only answer a row the last draw actually painted.
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try openAskForTest(&m, "pick one", "", &.{ "alpha", "beta" });
+    _ = try drawTest(&m, arena, 100, 30);
+    try std.testing.expect(m.ask_hit.valid[1]);
+
+    const row: u16 = m.ask_hit.rows[1];
+    // Hover highlights the row under the pointer.
+    try std.testing.expect(m.askHandleMouse(.{
+        .type = .motion, .row = @intCast(row), .col = @intCast(m.ask_hit.left + 1), .button = .none, .mods = .{},
+    }));
+    try std.testing.expectEqual(@as(usize, 1), m.askSelection());
+
+    // A click answers it, exactly like Enter.
+    try std.testing.expect(m.askHandleMouse(.{
+        .type = .press, .row = @intCast(row), .col = @intCast(m.ask_hit.left + 1), .button = .left, .mods = .{},
+    }));
+    try std.testing.expect(!m.askActive());
+    try std.testing.expectEqualStrings("beta", m.ask_answer.?);
+}
+
 
 test "ask: the strip warns of the wait WITH SECONDS, not just that it waits" {
     // The number is what answers "is it hung?". Without it, "waiting for your

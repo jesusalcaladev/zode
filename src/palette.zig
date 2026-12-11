@@ -353,6 +353,16 @@ pub const Palette = struct {
         // provider query: then both columns must answer, otherwise typing a
         // provider name looks like the search does nothing.
         const focus = self.column();
+        // No query and the providers column focused: the models column
+        // PREVIEWS the highlighted provider, so moving through providers
+        // updates the right side. Without this the left column was decoration
+        // and Tab only changed where the arrows landed.
+        var preview_provider: ?[]const u8 = null;
+        if (self.mode == .models and q.len == 0 and focus == 0) {
+            if (self.selectedIn(0)) |it| {
+                if (it.kind == .provider) preview_provider = it.label;
+            }
+        }
         var provider_ids: [32][]const u8 = undefined;
         var provider_count: usize = 0;
         if (self.mode == .models and q.len > 0) {
@@ -406,6 +416,11 @@ pub const Palette = struct {
                     else
                         (it.kind == .model);
                     if (!in_col) continue;
+                    // Browsing providers with no query: the models column is
+                    // the highlighted provider's list.
+                    if (preview_provider) |pp| {
+                        if (c == 1 and (it.kind != .model or !std.ascii.eqlIgnoreCase(it.provider, pp))) continue;
+                    }
                     if (!single and c != focus and q.len > 0) {
                         self.filtered[c].append(self.gpa, @intCast(i)) catch return;
                         continue;
@@ -699,6 +714,35 @@ test "handleKey: ctrl+a in the model palette opens the connect flow" {
     pal.setItems(&items, &.{});
     const act = handleKey(&pal, .{ .codepoint = 'a', .mods = .{ .ctrl = true } });
     try t.expect(std.meta.activeTag(act) == .open_connect);
+}
+
+test "refilter: browsing providers previews their models" {
+    var pal = Palette.init(t.allocator);
+    defer pal.deinit();
+    pal.mode = .models;
+    const groups = [_]Group{ .{ .name = "Providers" }, .{ .name = "Models" } };
+    const items = [_]Item{
+        .{ .kind = .provider, .group = 1, .label = "openrouter" },
+        .{ .kind = .provider, .group = 1, .label = "groq" },
+        .{ .kind = .model, .group = 2, .label = "or-a", .provider = "openrouter" },
+        .{ .kind = .model, .group = 2, .label = "gq-a", .provider = "groq" },
+    };
+    pal.setItems(&items, &groups);
+    // The models column starts complete (it is the focused one).
+    try t.expectEqual(@as(usize, 2), pal.countIn(1));
+
+    // Move to the providers column and highlight groq: the right column
+    // previews groq's models only.
+    pal.col = 0;
+    pal.sel[0] = 1;
+    pal.refilter();
+    try t.expectEqual(@as(usize, 1), pal.countIn(1));
+    try t.expectEqualStrings("gq-a", pal.selectedIn(1).?.label);
+
+    // Back on the models column there is no preview: the full list again.
+    pal.col = 1;
+    pal.refilter();
+    try t.expectEqual(@as(usize, 2), pal.countIn(1));
 }
 
 test "refilter: two columns, providers and models do not mix" {
@@ -1567,6 +1611,9 @@ pub fn handleMouse(pal: *Palette, width: u16, height: u16, m: vaxis.Mouse) Mouse
             const hit = hitTest(pal, width, height, row, col) orelse return .{};
             if (pal.sel[hit.col] == hit.slot) return .{};
             pal.sel[hit.col] = hit.slot;
+            // Hovering the providers column updates the models preview, the
+            // same way the arrow keys do.
+            if (pal.mode == .models and hit.col == 0 and pal.query_len == 0) pal.refilter();
             return .{ .changed = true };
         },
         .press => switch (m.button) {
@@ -1681,18 +1728,22 @@ pub fn handleKey(pal: *Palette, key: vaxis.Key) Action {
     // ── navigation ──
     if (key.matches(vaxis.Key.up, .{})) {
         pal.move(c, -1);
+        if (pal.mode == .models and c == 0) pal.refilter();
         return .{ .none = {} };
     }
     if (key.matches(vaxis.Key.down, .{})) {
         pal.move(c, 1);
+        if (pal.mode == .models and c == 0) pal.refilter();
         return .{ .none = {} };
     }
     if (key.matches(vaxis.Key.page_up, .{})) {
         pal.move(c, -8);
+        if (pal.mode == .models and c == 0) pal.refilter();
         return .{ .none = {} };
     }
     if (key.matches(vaxis.Key.page_down, .{})) {
         pal.move(c, 8);
+        if (pal.mode == .models and c == 0) pal.refilter();
         return .{ .none = {} };
     }
     if (key.matches(vaxis.Key.escape, .{})) {

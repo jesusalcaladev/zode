@@ -54,6 +54,18 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             // user presses another key it is stale.
             self.input_too_long = false;
             self.input_err = "";
+            // The in-TUI file editor owns EVERY key while open, Ctrl+C
+            // included: in an editor that key means copy (or cancel a search),
+            // never "close this modal". It is checked before the global
+            // Ctrl+C branch for exactly that reason.
+            if (self.file_ed_active) {
+                if (self.fileEditorHandleKey(key)) {
+                    self.flushCopyPending(ctx);
+                    ctx.redraw = true;
+                    try self.armTick(ctx);
+                    return;
+                }
+            }
             // Ctrl+C: first clears the draft, the second press exits (so
             // half-typed text or a staged image is never lost in one go).
             if (key.matches('c', .{ .ctrl = true })) {
@@ -168,17 +180,6 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             // while it is open, like the picker.
             if (self.file_board_active) {
                 if (self.fileBoardHandleKey(key)) {
-                    self.flushCopyPending(ctx);
-                    ctx.redraw = true;
-                    try self.armTick(ctx);
-                    return;
-                }
-            }
-            // The in-TUI file editor owns every key while open (51.9). It is
-            // checked before global shortcuts so Ctrl+S saves the file instead
-            // of being swallowed by a picker or a composer binding.
-            if (self.file_ed_active) {
-                if (self.fileEditorHandleKey(key)) {
                     self.flushCopyPending(ctx);
                     ctx.redraw = true;
                     try self.armTick(ctx);
@@ -927,6 +928,19 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 const r = palette.handleMouse(&self.pal, self.frame_w, self.frame_h, m);
                 if (r.changed) ctx.redraw = true;
                 if (std.meta.activeTag(r.action) != .none) try self.applyPaletteAction(ctx, r.action);
+                return;
+            }
+            // The modal picker answers to the mouse too: hover highlights,
+            // the wheel moves and a click is Enter. It is a list of buttons,
+            // so the pointer has to work on it.
+            if (self.pickerActive()) {
+                if (self.pickerHandleMouse(self.frame_w, self.frame_h, m)) ctx.redraw = true;
+                return;
+            }
+            // The question's option rows are buttons: hover highlights and a
+            // click answers. The rows come from the last draw.
+            if (self.askActive()) {
+                if (self.askHandleMouse(m)) ctx.redraw = true;
                 return;
             }
             // Every other open surface owns the mouse too. Without this gate

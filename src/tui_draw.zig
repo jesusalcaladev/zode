@@ -481,7 +481,7 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     // over a question — you pressed ctrl+p while waiting — and then the palette
     // must win, because it is what you are typing into.
     if (self.askSnapshot(ctx.arena)) |snap| {
-        if (!self.pal.active) tui.drawAskPanel(&p, width, history_h, snap, self.askMillis());
+        if (!self.pal.active) tui.drawAskPanel(&p, width, history_h, snap, self.askMillis(), &self.ask_hit);
     }
 
     // ── modal palette (Ctrl+P): last, on top of everything ──

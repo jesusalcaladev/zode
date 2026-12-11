@@ -544,6 +544,15 @@ pub const AskSnapshot = struct {
     sel: usize = 0,
 };
 
+/// Which screen rows of the open ask menu are clickable. Recorded by
+/// `drawAskPanel` (the layout owner) and read by `askHandleMouse`.
+pub const AskHit = struct {
+    rows: [16]u16 = @splat(0),
+    valid: [16]bool = @splat(false),
+    left: u16 = 0,
+    right: u16 = 0,
+};
+
 /// Label of the last row of the `ask` menu: the way out of the model's options.
 ///
 /// It is an INDEX now, not a prefix compared against a string: the row IS the
@@ -1273,6 +1282,11 @@ pub const Model = struct {
     /// options (`ask.max_options`) a filter-and-scroll picker was a widget with
     /// a scrollbar for a menu that cannot scroll, drawn on top of the question.
     ask_sel: usize = 0,
+    /// Screen rows of the ask menu's clickable rows, recorded by the draw and
+    /// read by the mouse handler (index i = option i, the "Other" row is
+    /// `ask_options.len`). The draw owns the layout; recomputing it in the
+    /// event handler would be a second copy that drifts.
+    ask_hit: AskHit = .{},
     /// Fixed buffer for `askTitle` (see the comment there).
     ask_title_buf: [48]u8 = undefined,
     ask_title_len: usize = 0,
@@ -2978,6 +2992,22 @@ pub const Model = struct {
         self.pushInfoFmt("file: selected lines {d}-{d} added to the prompt", .{ r.first, r.last });
     }
 
+    /// Ctrl+C in the file editor: copies the selected lines to the clipboard
+    /// (OSC 52 through the render, like every other copy). Returns false when
+    /// there is no selection, so the key can keep its "close" meaning.
+    pub fn fileEditorCopySelection(self: *Model) bool {
+        if (!self.file_ed_visual and self.file_ed_sel == null) return false;
+        const r = self.fileEditorSelection() orelse return false;
+        const text = self.file_ed.text();
+        const start = fileview.offsetOfLine(text, r.first);
+        const end = if (r.last >= filerange.lineCount(text)) text.len else fileview.offsetOfLine(text, r.last + 1);
+        if (start >= end) return false;
+        // setCopyPending COPIES the bytes: the editor buffer stays free to
+        // change before the copy is flushed with the next render.
+        self.setCopyPending(text[start..end]);
+        return true;
+    }
+
     fn fileEditorDeleteSelection(self: *Model) void {
         const r = self.fileEditorSelection() orelse return;
         const text = self.file_ed.text();
@@ -3107,6 +3137,32 @@ pub const Model = struct {
         if (!self.file_ed_active) return false;
         const ctrl = key.mods.ctrl;
         const alt = key.mods.alt;
+
+        // Ctrl+C is COPY in an editor, not "close the modal" (the global
+        // handler used to close the whole file editor on a copy). It also
+        // cancels the two mini prompts. With nothing to copy it returns
+        // false, so Ctrl+C keeps its old "close" meaning.
+        if (key.matches('c', .{ .ctrl = true })) {
+            if (self.file_ed_goto_active) {
+                self.file_ed_goto_active = false;
+                self.file_ed_goto_len = 0;
+                self.requestRedraw();
+                return true;
+            }
+            if (self.file_ed_search_active) {
+                self.file_ed_search_active = false;
+                self.file_ed_search_len = 0;
+                self.requestRedraw();
+                return true;
+            }
+            return self.fileEditorCopySelection();
+        }
+        // Ctrl+X: cut. Copy first, then delete the same range.
+        if (key.matches('x', .{ .ctrl = true })) {
+            if (!self.fileEditorCopySelection()) return false;
+            self.fileEditorDeleteSelection();
+            return true;
+        }
 
         // The go-to-line mini prompt owns keys until Enter or Esc.
         if (self.file_ed_goto_active) {
@@ -3288,7 +3344,13 @@ pub const Model = struct {
             return true;
         }
         if (key.matches(vaxis.Key.delete, .{})) {
-            if (self.file_ed_visual) self.fileEditorDeleteSelection() else self.file_ed.deleteAfter();
+            if (self.file_ed_visual) {
+                self.fileEditorDeleteSelection();
+            } else if (ctrl or alt) {
+                self.file_ed.deleteWordAfter();
+            } else {
+                self.file_ed.deleteAfter();
+            }
             self.fileEditorAfterEdit();
             return true;
         }
@@ -4243,6 +4305,68 @@ pub const Model = struct {
             .preview = self.session_picker_preview and self.picker_tag == sessions_picker_tag,
             .preview_lines = preview_lines,
         };
+    }
+
+    /// Row under the pointer in the modal picker, as an index into
+    /// `picker_filtered`, or null. Mirrors `drawPicker`'s geometry exactly:
+    /// same box, same content rows, same first visible item.
+    pub fn pickerHitTest(self: *Model, width: u16, height: u16, row: u16) ?usize {
+        _ = width;
+        if (!self.picker_active) return null;
+        const preview = self.session_picker_preview and self.picker_tag == sessions_picker_tag;
+        const desired_h: u16 = @as(u16, if (preview) 20 else 13);
+        const bottom: u16 = if (height > 4) height - 4 else height;
+        var box_h: u16 = @min(desired_h, bottom);
+        if (box_h < 7) box_h = @min(@as(u16, 7), bottom);
+        if (box_h < 6 or height < 8) return null;
+        const y0: u16 = bottom - box_h;
+        const content_top = y0 + 3;
+        const footer_row = y0 + box_h - 1;
+        const item_rows: usize = if (footer_row > content_top) footer_row - content_top else 0;
+        if (row < content_top) return null;
+        const shown: usize = @as(usize, row - content_top);
+        if (shown >= item_rows) return null;
+        const visible: usize = 10;
+        const total = self.picker_filtered.items.len;
+        const start = @min(self.picker_scroll, if (total > visible) total - visible else 0);
+        if (shown >= visible) return null;
+        const target = start + shown;
+        if (target >= total) return null;
+        return target;
+    }
+
+    /// Mouse over the modal picker: motion moves the highlight, the wheel
+    /// moves the selection and a left click activates the row, exactly like
+    /// Enter. Returns true when something changed.
+    pub fn pickerHandleMouse(self: *Model, width: u16, height: u16, m: vaxis.Mouse) bool {
+        if (m.row < 0 or m.col < 0) return false;
+        const row: u16 = @intCast(m.row);
+        switch (m.type) {
+            .motion => {
+                const target = self.pickerHitTest(width, height, row) orelse return false;
+                if (self.picker_sel == target) return false;
+                self.picker_sel = target;
+                return true;
+            },
+            .press => switch (m.button) {
+                .wheel_up => {
+                    _ = self.pickerHandleKey(.{ .codepoint = 57352 });
+                    return true;
+                },
+                .wheel_down => {
+                    _ = self.pickerHandleKey(.{ .codepoint = 57353 });
+                    return true;
+                },
+                .left => {
+                    const target = self.pickerHitTest(width, height, row) orelse return false;
+                    self.picker_sel = target;
+                    _ = self.pickerHandleKey(.{ .codepoint = 13 });
+                    return true;
+                },
+                else => return false,
+            },
+            else => return false,
+        }
     }
 
     pub fn status(self: *const Model) []const u8 {
@@ -5606,6 +5730,47 @@ pub const Model = struct {
         else
             @min(cur + step, rows - 1);
         self.dirty = true;
+    }
+
+    /// Highlights `index` (mouse hover). Returns true when the highlight
+    /// moved. Clamped to the selectable rows like `askMove` is.
+    pub fn askSelect(self: *Model, index: usize) bool {
+        self.askLock();
+        defer self.askUnlock();
+        if (!self.ask_active or self.ask_typing) return false;
+        const rows = self.ask_options.items.len + 1; // + the "Other" row
+        if (index >= rows) return false;
+        if (self.ask_sel == index) return false;
+        self.ask_sel = index;
+        self.dirty = true;
+        return true;
+    }
+
+    /// Mouse over the open ask menu: hover highlights, a left click answers
+    /// the row (the same as Enter on it). The rows come from the last draw
+    /// (`ask_hit`), so the pointer can never answer a row that is not painted.
+    pub fn askHandleMouse(self: *Model, m: vaxis.Mouse) bool {
+        if (m.row < 0 or m.col < 0) return false;
+        const row: u16 = @intCast(m.row);
+        const col: u16 = @intCast(m.col);
+        if (col < self.ask_hit.left or col >= self.ask_hit.right) return false;
+        var hit_index: ?usize = null;
+        for (self.ask_hit.valid, 0..) |ok, i| {
+            if (ok and self.ask_hit.rows[i] == row) {
+                hit_index = i;
+                break;
+            }
+        }
+        const idx = hit_index orelse return false;
+        switch (m.type) {
+            .motion => return self.askSelect(idx),
+            .press => {
+                if (m.button != .left) return false;
+                _ = self.askSelect(idx);
+                return self.askAnswerSelected();
+            },
+            else => return false,
+        }
     }
 
     /// Answers option `index` directly (the `1..5` keys). The panel owns those
@@ -10158,7 +10323,14 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
         ctx.redraw = true;
         return true;
     }
-    if (k.matches(vaxis.Key.delete, .{}) or k.matches('d', .{ .ctrl = true })) {
+    if (k.matches(vaxis.Key.delete, .{})) {
+        // Ctrl/Alt+Delete is the forward twin of Ctrl+Backspace.
+        if (k.mods.ctrl or k.mods.alt) self.ed.deleteWordAfter() else self.ed.deleteAfter();
+        syncAutocomplete(self);
+        ctx.redraw = true;
+        return true;
+    }
+    if (k.matches('d', .{ .ctrl = true })) {
         self.ed.deleteAfter();
         syncAutocomplete(self);
         ctx.redraw = true;
@@ -13181,8 +13353,12 @@ pub fn drawAskPanel(
     height: u16,
     snap: AskSnapshot,
     waited_ms: u64,
+    hit: ?*AskHit,
 ) void {
     if (width < 6 or height == 0) return;
+    // The click map is rebuilt every frame: a stale row would answer an
+    // option that is no longer painted there.
+    if (hit) |h| h.* = .{};
 
     // The panel is ONE widget: the question and the options are in the same box,
     // which is what makes it impossible for one to erase the other. It used to be
@@ -13257,6 +13433,14 @@ pub fn drawAskPanel(
             const marker_cols = used - 1;
             const label = askLineForWidth(p, option, compact_w -| marker_cols, p.arena);
             _ = p.putClipped(used, compact_row, label, compact_w -| marker_cols, theme.selected);
+            if (hit) |h| {
+                if (idx < h.rows.len) {
+                    h.rows[idx] = compact_row;
+                    h.valid[idx] = true;
+                    h.left = 1;
+                    h.right = width -| 1;
+                }
+            }
             compact_row += 1;
         }
         if (compact_row < compact_rows) {
@@ -13370,6 +13554,14 @@ pub fn drawAskPanel(
             // what Enter takes. It used to be printed INSTEAD of the option (as
             // the picker's `desc`, which also made it read like a longer label).
             if (keep_tag) _ = p.putClipped(after, row, tag_text, tag_cols, if (is_sel) theme.ok else theme.hint);
+            if (hit) |h| {
+                if (i < h.rows.len) {
+                    h.rows[i] = row;
+                    h.valid[i] = true;
+                    h.left = inner_col;
+                    h.right = left + box_w - 1;
+                }
+            }
             row += 1;
         }
         // The recommendation is stated, not implied: the guidance tells the model

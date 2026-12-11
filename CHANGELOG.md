@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- mouse-driven pickers, ask options and provider preview (tui) [`01d4558e`](https://github.com/jesusalcaladev/zode/commit/01d4558e)
+
 ### Bug Fixes
 
-- provider search, readable toasts and a line-font wordmark (tui) [`38226e6f`](https://github.com/jesusalcaladev/zode/commit/38226e6f)
+- provider search, readable toasts and a line-font wordmark (tui) [`a10e54fc`](https://github.com/jesusalcaladev/zode/commit/a10e54fc)
 
 ## [0.3.0-beta.4] - 2026-12-11
 
