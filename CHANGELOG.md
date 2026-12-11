@@ -26,13 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the file board answers to the mouse (tui) [`dcc74a4c`](https://github.com/jesusalcaladev/zode/commit/dcc74a4c)
 - the diff viewer reads like a diff, and the prompt rail tolerates a near miss (tui) [`ae503d8a`](https://github.com/jesusalcaladev/zode/commit/ae503d8a)
 - a professional diff viewer (dual gutter, search, cursor, cache) (tui) [`5912fcbf`](https://github.com/jesusalcaladev/zode/commit/5912fcbf)
+- side-by-side gutters, tab expansion and diff-viewer polish (tui) [`37b9456f`](https://github.com/jesusalcaladev/zode/commit/37b9456f)
 
 ### Bug Fixes
 
 - provider search, readable toasts and a line-font wordmark (tui) [`a10e54fc`](https://github.com/jesusalcaladev/zode/commit/a10e54fc)
 - size the composer with the staged-image tags (tui) [`0f6d9215`](https://github.com/jesusalcaladev/zode/commit/0f6d9215)
 - promoting a prerelease keeps its core version (release) [`e0db2c30`](https://github.com/jesusalcaladev/zode/commit/e0db2c30)
-- join the parallel batch instead of abandoning it at a deadline (agent) [`85afdb76`](https://github.com/jesusalcaladev/zode/commit/85afdb76)
+- join the parallel batch instead of abandoning it at a deadline (agent) [`2dcbcad6`](https://github.com/jesusalcaladev/zode/commit/2dcbcad6)
 
 ### Performance
 

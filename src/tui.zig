@@ -16040,39 +16040,75 @@ pub fn drawDiffViewer(p: *Painter, m: *Model, width: u16, height: u16) void {
     }
 
     if (m.diff_side_by_side) {
-        // Two columns from the pure pairing layer. Each side keeps its own
-        // diff style; a `@@` header spans both columns.
+        // Two columns from the pure pairing layer, each with its own gutter
+        // number and its own diff tint; a `@@` header spans both columns.
         const sides = diffview.sideBySide(p.arena, para.text) catch &.{};
         const total_lines = sides.len;
         const max_scroll = if (total_lines > diff_rows) total_lines - diff_rows else 0;
         const scroll = @min(m.diff_viewer_scroll, max_scroll);
         const half: u16 = (box_w -| 6) / 2;
-        const divider = x0 + 3 + half;
-        p.fillRange(divider, divider + 1, diff_top, "│", theme.rule);
+        const divider = x0 + 2 + half;
+        // Gutter widths over the whole file: one hunk can be thousands of
+        // lines away and its digits must not shift the column.
+        var max_l: usize = 0;
+        var max_r: usize = 0;
+        for (sides) |r| {
+            if (r.left_no) |num| max_l = @max(max_l, num);
+            if (r.right_no) |num| max_r = @max(max_r, num);
+        }
+        const lw: u16 = @intCast(diffrows.digits(max_l));
+        const rw: u16 = @intCast(diffrows.digits(max_r));
+        // The divider is a column of its own for EVERY content row (it used
+        // to be painted on the first one only).
+        var dv: u16 = 0;
+        while (dv < diff_rows) : (dv += 1) {
+            _ = p.putStable(divider, diff_top + dv, "│", 1, theme.rule);
+        }
         var drawn: usize = 0;
-        for (sides, 0..) |row, line_idx| {
+        for (sides, 0..) |r, line_idx| {
             if (line_idx < scroll) continue;
             if (drawn >= diff_rows) break;
             const y = diff_top + @as(u16, @intCast(drawn));
-            if (row.header) {
-                _ = p.putClipped(x0 + 2, y, row.left, box_w -| 4, theme.diff_hunk);
+            if (r.header) {
+                _ = putTextExpanded(p, x0 + 2, y, x0 + 2 + (box_w -| 4), r.left, theme.diff_hunk, x0 + 2);
             } else {
-                const ls: vaxis.Style = switch (row.left_kind) {
+                var ls: vaxis.Style = switch (r.left_kind) {
                     .del => theme.diff_del,
                     .add => theme.diff_add,
                     .hunk => theme.diff_hunk,
                     else => theme.diff_ctx,
                 };
-                const rs: vaxis.Style = switch (row.right_kind) {
+                var rs: vaxis.Style = switch (r.right_kind) {
                     .del => theme.diff_del,
                     .add => theme.diff_add,
                     .hunk => theme.diff_hunk,
                     else => theme.diff_ctx,
                 };
-                _ = p.putClipped(x0 + 2, y, row.left, half, ls);
-                _ = p.putClipped(divider + 1, y, row.right, half, rs);
+                if (r.left_kind == .del) {
+                    p.fillRange(x0 + 2, x0 + 2 + half, y, " ", theme.diff_del_line_bg);
+                    ls.bg = theme.diff_del_line_bg.bg;
+                }
+                if (r.right_kind == .add) {
+                    p.fillRange(divider + 2, divider + 2 + (half -| 1), y, " ", theme.diff_add_line_bg);
+                    rs.bg = theme.diff_add_line_bg.bg;
+                }
+                const lx = paintGutter(p, x0 + 2, y, x0 + 2 + half, r.left_no, lw, ls.bg);
+                _ = putTextExpanded(p, lx, y, x0 + 2 + half, r.left, ls, lx);
+                const rx = paintGutter(p, divider + 2, y, divider + 2 + (half -| 1), r.right_no, rw, rs.bg);
+                _ = putTextExpanded(p, rx, y, divider + 2 + (half -| 1), r.right, rs, rx);
             }
             drawn += 1;
+        }
+        if (max_scroll > 0) {
+            const track: usize = diff_rows;
+            const thumb_len: usize = @max(1, track * diff_rows / total_lines);
+            const thumb_top: usize = scroll * (track - thumb_len) / max_scroll;
+            var rr: usize = 0;
+            while (rr < track) : (rr += 1) {
+                const row = diff_top + @as(u16, @intCast(rr));
+                const in_thumb = rr >= thumb_top and rr < thumb_top + thumb_len;
+                p.putStable(x0 + box_w - 2, row, if (in_thumb) "█" else "│", 1, if (in_thumb) theme.brand else theme.rule);
+            }
         }
         return;
     }
@@ -16231,6 +16267,26 @@ fn styleAt(off: usize, base: vaxis.Style, hits: []const SearchHitRange, words: [
     return base;
 }
 
+/// Paints `text` at (col, y), expanding TABs to 8-column stops measured from
+/// `origin` (a raw tab is a control byte: the painter would draw U+FFFD).
+fn putTextExpanded(p: *Painter, col: u16, y: u16, right: u16, text: []const u8, style: vaxis.Style, origin: u16) u16 {
+    var c = col;
+    if (std.mem.indexOfScalar(u8, text, '\t') == null) return p.putClipped(c, y, text, right -| c, style);
+    var it = vaxis.unicode.graphemeIterator(text);
+    while (it.next()) |g| {
+        if (c >= right) break;
+        const b = g.bytes(text);
+        if (b.len == 1 and b[0] == '\t') {
+            const stop: u16 = 8 - ((c -| origin) % 8);
+            var k: u16 = 0;
+            while (k < stop and c < right) : (k += 1) c = p.putClipped(c, y, " ", right -| c, style);
+        } else {
+            c = p.putClipped(c, y, b, right -| c, style);
+        }
+    }
+    return c;
+}
+
 /// Paints `body` grapheme by grapheme, giving each one the style of the
 /// search hit or word range it falls in (search wins over the word diff).
 fn paintMarkedBody(p: *Painter, col: u16, y: u16, right: u16, body: []const u8, base: vaxis.Style, words: []const diffrows.Range, word_bg: vaxis.Color, query: []const u8) void {
@@ -16256,13 +16312,13 @@ fn paintMarkedBody(p: *Painter, col: u16, y: u16, right: u16, body: []const u8, 
         const b = g.bytes(body);
         const st = styleAt(gstart, base, hits[0..nh], words, word_bg);
         if (!std.meta.eql(st, run_style)) {
-            c = p.putClipped(c, y, body[run_start..gstart], right -| c, run_style);
+            c = putTextExpanded(p, c, y, right, body[run_start..gstart], run_style, col);
             run_start = gstart;
             run_style = st;
         }
         gstart += b.len;
     }
-    if (run_start < body.len) _ = p.putClipped(c, y, body[run_start..], right -| c, run_style);
+    if (run_start < body.len) _ = putTextExpanded(p, c, y, right, body[run_start..], run_style, col);
 }
 
 /// A piece of the footer's right-hand group, with its style.

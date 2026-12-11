@@ -252,6 +252,9 @@ pub const SideRow = struct {
     right: []const u8 = "",
     left_kind: LineKind = .other,
     right_kind: LineKind = .other,
+    /// Line numbers of each side (null on a side the row does not touch).
+    left_no: ?usize = null,
+    right_no: ?usize = null,
     /// True for a `@@` header: it spans both columns.
     header: bool = false,
 };
@@ -259,43 +262,68 @@ pub const SideRow = struct {
 /// Builds two-column rows from a unified diff. Pure: text slices point into
 /// the caller's `text`, so nothing is copied except the row array itself.
 pub fn sideBySide(arena: std.mem.Allocator, text: []const u8) ![]SideRow {
+    const Pending = struct { text: []const u8, no: usize };
     var out: std.ArrayList(SideRow) = .empty;
-    var pending: ?[]const u8 = null;
+    var pending: ?Pending = null;
+    var old_no: usize = 0;
+    var new_no: usize = 0;
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
         const line = std.mem.trimEnd(u8, raw, "\r");
         if (line.len == 0) continue;
         if (line[0] == '@') {
             if (pending) |p| {
-                try out.append(arena, .{ .left = p, .left_kind = .del });
+                try out.append(arena, .{ .left = p.text, .left_kind = .del, .left_no = p.no });
                 pending = null;
+            }
+            if (parseHunkHeader(line)) |hh| {
+                old_no = hh.old_start;
+                new_no = hh.new_start;
             }
             try out.append(arena, .{ .left = line, .right = line, .header = true });
             continue;
         }
         switch (line[0]) {
             '-' => {
-                if (pending) |p| try out.append(arena, .{ .left = p, .left_kind = .del });
-                pending = line;
+                if (pending) |p| try out.append(arena, .{ .left = p.text, .left_kind = .del, .left_no = p.no });
+                pending = .{ .text = line, .no = old_no };
+                old_no += 1;
             },
             '+' => {
                 if (pending) |p| {
-                    try out.append(arena, .{ .left = p, .right = line, .left_kind = .del, .right_kind = .add });
+                    try out.append(arena, .{
+                        .left = p.text,
+                        .right = line,
+                        .left_kind = .del,
+                        .right_kind = .add,
+                        .left_no = p.no,
+                        .right_no = new_no,
+                    });
                     pending = null;
                 } else {
-                    try out.append(arena, .{ .right = line, .right_kind = .add });
+                    try out.append(arena, .{ .right = line, .right_kind = .add, .right_no = new_no });
                 }
+                new_no += 1;
             },
             else => {
                 if (pending) |p| {
-                    try out.append(arena, .{ .left = p, .left_kind = .del });
+                    try out.append(arena, .{ .left = p.text, .left_kind = .del, .left_no = p.no });
                     pending = null;
                 }
-                try out.append(arena, .{ .left = line, .right = line, .left_kind = .ctx, .right_kind = .ctx });
+                try out.append(arena, .{
+                    .left = line,
+                    .right = line,
+                    .left_kind = .ctx,
+                    .right_kind = .ctx,
+                    .left_no = old_no,
+                    .right_no = new_no,
+                });
+                old_no += 1;
+                new_no += 1;
             },
         }
     }
-    if (pending) |p| try out.append(arena, .{ .left = p, .left_kind = .del });
+    if (pending) |p| try out.append(arena, .{ .left = p.text, .left_kind = .del, .left_no = p.no });
     return out.toOwnedSlice(arena);
 }
 
@@ -317,6 +345,14 @@ test "sideBySide: pairs del/add runs and keeps unmatched lines" {
     try std.testing.expectEqualStrings("+new", rows[2].right);
     try std.testing.expectEqualStrings("", rows[3].left);
     try std.testing.expectEqualStrings("+extra", rows[3].right);
+    // Numbers per side: the context row is 1/1, the paired row 2/2, and the
+    // unmatched addition only has a right number.
+    try std.testing.expectEqual(@as(?usize, 1), rows[1].left_no);
+    try std.testing.expectEqual(@as(?usize, 1), rows[1].right_no);
+    try std.testing.expectEqual(@as(?usize, 2), rows[2].left_no);
+    try std.testing.expectEqual(@as(?usize, 2), rows[2].right_no);
+    try std.testing.expectEqual(@as(?usize, null), rows[3].left_no);
+    try std.testing.expectEqual(@as(?usize, 3), rows[3].right_no);
 }
 
 test "the numbers come from the two counters, not from the row's position" {

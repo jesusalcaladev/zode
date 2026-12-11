@@ -1965,6 +1965,28 @@ test "diff viewer: gutter, word diff, band and mouse wheel" {
     }
 }
 
+test "diff viewer: a tab expands instead of painting U+FFFD" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    agent.setAnswering("");
+    defer m.deinit();
+    _ = m.pushDiffLang("if x {\n\tconst y = 1;\n}\n", "if x {\n\tconst y = 2;\n}\n", "zig", "src/t.zig");
+    m.recordFileIntel("src/t.zig", 0, 1, 1, false, .modified);
+    try std.testing.expect(m.openDiffViewer());
+    const s = try drawTest(&m, arena, 100, 24);
+
+    // Only the viewer's content: a raw tab is a control byte and the painter
+    // would draw U+FFFD for it.
+    var buf: [512]u8 = undefined;
+    var r: u16 = m.diff_view_top;
+    while (r < m.diff_view_top + @as(u16, @intCast(m.diff_view_rows))) : (r += 1) {
+        try std.testing.expect(std.mem.indexOf(u8, rowText(s, r, &buf), "\u{fffd}") == null);
+    }
+    try std.testing.expect(findRow(s, "const y = 2;") != null);
+}
+
 test "nested tree: a structured subagent tree renders task and tool rows" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

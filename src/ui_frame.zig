@@ -112,6 +112,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "bash", .fill = sceneBash },
         .{ .name = "diff", .fill = sceneDiff },
         .{ .name = "diffviewer", .fill = sceneDiffViewer },
+        .{ .name = "diffviewer-split", .fill = sceneDiffViewerSplit },
         .{ .name = "review", .fill = sceneReview },
         .{ .name = "find", .fill = sceneFind },
         .{ .name = "board", .fill = sceneBoard },
@@ -380,6 +381,11 @@ fn sceneDiffViewer(m: *tui.Model) void {
     );
     m.recordFileIntel("src/a.zig", 0, 1, 1, false, .modified);
     _ = m.openDiffViewer();
+}
+
+fn sceneDiffViewerSplit(m: *tui.Model) void {
+    sceneDiffViewer(m);
+    m.diff_side_by_side = true;
 }
 
 fn sceneDiff(m: *tui.Model) void {
