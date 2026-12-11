@@ -12364,7 +12364,12 @@ pub fn drawInput(
             const row = top + @as(u16, @intCast(i));
             const text_style: vaxis.Style = .{ .fg = theme.input_text.fg };
             if (sel_now) |r| {
-                paintComposerRowSel(p, 3, row, piece.bytes, piece.offset, ed_w, text_style, theme.selected, r.start + self.input_text_start, r.end + self.input_text_start);
+                // A selection is a BAND, not just brighter text: it is the
+                // range the next key replaces, and it has to be obvious at a
+                // glance. Same faint brand fill as the selected rows.
+                var sel_style = theme.selected;
+                sel_style.bg = theme.brand_faint.fg;
+                paintComposerRowSel(p, 3, row, piece.bytes, piece.offset, ed_w, text_style, sel_style, r.start + self.input_text_start, r.end + self.input_text_start);
             } else if (find_q) |q| {
                 paintComposerRowFind(p, 3, row, piece.bytes, piece.offset, ed_w, text_style, theme.search_match_current, disp_text, self.input_text_start, q);
             } else {
@@ -14807,8 +14812,19 @@ pub fn drawFileEditor(p: *Painter, width: u16, height: u16, self: *Model) void {
     // ── always-visible shortcuts: discoverability is the UX ──────
     p.fillRange(0, width, 1, " ", .{ .bg = status_bg });
     {
+        // Contextual, not a wall: the keys that matter in the mode you are
+        // in. The old single line was longer than most terminals and got
+        // clipped, so the tail (the ones you needed) was the part lost.
+        const hint: []const u8 = if (self.file_ed_visual)
+            "visual: y stage in prompt · d delete · Ctrl+C copy · Shift+click extends · Esc cancel"
+        else if (self.file_ed_search_active or self.file_ed_search_len > 0)
+            "search: n/N next/prev · Ctrl+F new search · Ctrl+I case · Esc close"
+        else switch (self.file_ed_pane) {
+            .code => "Ctrl+S save · Ctrl+F find · v select · Ctrl+G line · Ctrl+D del line · Alt+↑↓ move · Ctrl+Enter prompt · Esc close",
+            .diff => "diff vs opened · Ctrl+R split · v select · Ctrl+Enter prompt · Esc close",
+            .split => "opened | current · Ctrl+R code · v select · Ctrl+Enter prompt · Esc close",
+        };
         // Ellipsis, not a half word: the hint is the discoverability.
-        const hint = "Ctrl+S save · Ctrl+R view · Ctrl+F find · v select · Ctrl+G line · Ctrl+D del line · Alt+↑↓ move · Ctrl+Enter prompt · Esc close";
         var hbuf: [textcap.scratchFor(200)]u8 = undefined;
         const shown = textcap.clipInto(hint, width -| 2, &hbuf);
         _ = p.putClipped(1, 1, shown, width -| 2, theme.key_hint);

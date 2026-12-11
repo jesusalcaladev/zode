@@ -8943,6 +8943,26 @@ test "ask: number keys answer a choice directly while the panel is open" {
     try std.testing.expectEqualStrings("beta", m.ask_answer.?);
 }
 
+test "input: a selection is a visible band" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    try m.ed.insert("hello world");
+    m.ed.moveTo(0, false);
+    m.ed.moveTo(5, true); // select "hello"
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    const row = findRow(s, "hello") orelse return error.TestExpectedEqual;
+    // The composer's text starts at column 3.
+    var col: u16 = 3;
+    while (col < 8) : (col += 1) {
+        try std.testing.expectEqual(theme.brand_faint.fg, s.readCell(col, row).style.bg);
+    }
+    // Right after the selection the band stops.
+    try std.testing.expect(!std.meta.eql(s.readCell(9, row).style.bg, theme.brand_faint.fg));
+}
+
 test "input: a click in the composer places the caret at that row and column" {
     // The mouse used to only select text in the transcript; clicking the text
     // you were editing did nothing. The row map published by drawInput makes
