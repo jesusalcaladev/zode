@@ -16093,13 +16093,17 @@ pub fn drawStateFooter(
         col = p.putClipped(col, row, shown, avail, legend_style);
     }
     if (detail.len > 0) {
-        // The detail is painted WHOLE or not at all: a clipped "B" at the end
-        // of the legend reads as a typo, and the detail is the first thing
-        // that may go when the row is narrow.
-        const detail_cols: u16 = @intCast(columnsOf(p, detail));
-        if (col + detail_cols <= left_limit) {
+        // Painted whole when it fits; when it does not, clipped WITH an
+        // ellipsis instead of vanishing: at 80 columns the queue + bg tail
+        // is exactly the detail a reader needs, and "nothing" taught them
+        // to open the dashboard. Below ~12 columns it still goes entirely —
+        // a two-word stub helps nobody.
+        const avail = left_limit -| (col + 1);
+        if (avail >= 12) {
+            var dbuf: [textcap.scratchFor(256)]u8 = undefined;
+            const shown = textcap.clipInto(detail, avail, &dbuf);
             const detail_style = theme.ink2;
-            col = p.putClipped(col + 1, row, detail, left_limit -| col, detail_style);
+            col = p.putClipped(col + 1, row, shown, avail, detail_style);
         }
     }
 

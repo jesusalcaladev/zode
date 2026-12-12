@@ -495,26 +495,32 @@ pub fn cmdIntegrations(m: *tui.Model, arg: ?[]const u8) void {
         plugins_enabled += 1;
     };
 
-    m.pushInfoOwned(gpa.dupe(u8, "Integrations  ·  providers · MCP · plugins · LSP · sandbox") catch return);
-    m.pushInfoFmt("  providers: {s} active · {d} connected of {d} enabled (/providers, /provider test <id>)", .{
+    // ONE paragraph, consecutive lines: nine separate info paragraphs put a
+    // blank row between every line and the board read like a sparse list.
+    // A board is a block; paint it as one.
+    var board = std.Io.Writer.Allocating.init(a);
+    const bw = &board.writer;
+    bw.writeAll("Integrations  ·  providers · MCP · plugins · LSP · sandbox") catch return;
+    bw.print("\n  providers: {s} active · {d} connected of {d} enabled (/providers, /provider test <id>)", .{
         active_def.name, connected, enabled,
-    });
-    m.pushInfoFmt("  mcp: {s} · {d} server(s) configured (/mcp for detail)", .{
+    }) catch {};
+    bw.print("\n  mcp: {s} · {d} server(s) configured (/mcp for detail)", .{
         if (mcp_manager.isReady()) "ready" else "not initialized",
         mcp_manager.configuredServers().len,
-    });
-    m.pushInfoFmt("  plugins: {d} installed · {d} enabled (/plugin)", .{ installed.len, plugins_enabled });
-    m.pushInfoFmt("  lsp: {d} user server(s) configured", .{agent.user_config.lsp_servers.len});
+    }) catch {};
+    bw.print("\n  plugins: {d} installed · {d} enabled (/plugin)", .{ installed.len, plugins_enabled }) catch {};
+    bw.print("\n  lsp: {d} user server(s) configured", .{agent.user_config.lsp_servers.len}) catch {};
     if (m.io_ready) {
         const path = agent.envGet(m.environ, "PATH");
         const kind = sandbox_mod.detect(m.io, std.Io.Dir.cwd(), path);
-        m.pushInfoFmt("  sandbox: {s}", .{kind.name()});
+        bw.print("\n  sandbox: {s}", .{kind.name()}) catch {};
     }
-    m.pushInfoFmt("  watch: {s} · {d} file(s) tracked (/watch)", .{
+    bw.print("\n  watch: {s} · {d} file(s) tracked (/watch)", .{
         if (agent.watch_enabled) "on" else "paused", agent.watchTrackedCount(m),
-    });
-    m.pushInfoFmt("  analytics: {s} (ZODE_ANALYTICS=off|memory|jsonl)", .{analytics.activeName()});
-    m.pushInfo("  open a section: /integrations providers | plugins | mcp");
+    }) catch {};
+    bw.print("\n  analytics: {s} (ZODE_ANALYTICS=off|memory|jsonl)", .{analytics.activeName()}) catch {};
+    bw.writeAll("\n  open a section: /integrations providers | plugins | mcp") catch {};
+    m.pushInfoOwned(gpa.dupe(u8, board.written()) catch return);
 }
 
 /// `/sandbox`: sandbox availability for flagged bash commands (35.13 panel, partial).

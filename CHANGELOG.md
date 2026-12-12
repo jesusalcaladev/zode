@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- clip the operation detail with an ellipsis instead of dropping it (footer) [`27b2dbb8`](https://github.com/jesusalcaladev/zode/commit/27b2dbb8)
+
 ## [0.3.0-beta.7] - 2026-12-12
 
 ### Bug Fixes
