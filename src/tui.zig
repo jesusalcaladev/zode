@@ -6592,15 +6592,14 @@ pub const Model = struct {
         // that you can act. Runtime truth, read here once at startup; the row
         // the footer paints every frame is the live one.
         {
-            var buf: [160]u8 = undefined;
+            var buf: [256]u8 = undefined;
             const where = agent.project_info.root() orelse agent.project_info.cwd();
             const pdef = agent.activeProviderDef(self.environ orelse agent.environ_global);
-            const line = std.mem.print(&buf, "~{s}~ · {s}·{s} · ready — /help to begin", .{
-                where,
-                pdef.name,
-                shownModelName(self),
-            }) catch "ready";
-            self.pushHero(line, theme.ink3, theme.brand_soft);
+            var w: std.Io.Writer = .fixed(&buf);
+            w.print("~{s}~", .{where}) catch {};
+            if (agent.project_info.branch()) |b| w.print(" ({s})", .{b}) catch {};
+            w.print(" · {s}·{s} · ready — /help to begin", .{ pdef.name, shownModelName(self) }) catch {};
+            self.pushHero(w.buffered(), theme.ink3, theme.brand_soft);
         }
     }
 
@@ -13013,6 +13012,9 @@ pub fn drawInput(
         }
     } else if (self.stashed_text != null and hint_row != top and width > 24) {
         const lab = "draft parked \u{00b7} ctrl+s restore";
+        _ = p.putClipped(width - 2 - @as(u16, @intCast(lab.len)), hint_row, lab, @as(u16, @intCast(lab.len)), theme.key_hint);
+    } else if (self.isBusy() and hint_row != top and width > 24) {
+        const lab = "enter queues \u{00b7} esc stops";
         _ = p.putClipped(width - 2 - @as(u16, @intCast(lab.len)), hint_row, lab, @as(u16, @intCast(lab.len)), theme.key_hint);
     } else if (pillAtCursor(self) != null and hint_row != top and width > 20) {
         const lab = "alt+e expand";

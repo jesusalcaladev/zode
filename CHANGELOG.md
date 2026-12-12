@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- a busy hint on the rule, and the git branch in the hero status (composer) [`f330f268`](https://github.com/jesusalcaladev/zode/commit/f330f268)
+
 ## [0.3.0-beta.11] - 2026-12-12
 
 ### Features
