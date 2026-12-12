@@ -6588,6 +6588,20 @@ pub const Model = struct {
         self.pushHeroRow("/help", "commands", "ctrl+p", "palette");
         self.pushHeroRow("/model", "choose a model", "ctrl+t", "models");
         self.pushHeroRow("@file", "attach a file", "\u{23ce}", "ask anything");
+        // A quiet status line under the grid: where you are, what answers, and
+        // that you can act. Runtime truth, read here once at startup; the row
+        // the footer paints every frame is the live one.
+        {
+            var buf: [160]u8 = undefined;
+            const where = agent.project_info.root() orelse agent.project_info.cwd();
+            const pdef = agent.activeProviderDef(self.environ orelse agent.environ_global);
+            const line = std.mem.print(&buf, "~{s}~ · {s}·{s} · ready — /help to begin", .{
+                where,
+                pdef.name,
+                shownModelName(self),
+            }) catch "ready";
+            self.pushHero(line, theme.ink3, theme.brand_soft);
+        }
     }
 
     /// One hero line with its own tones. `*…*` paints in `hi` and `~…~` in

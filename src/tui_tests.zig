@@ -4985,8 +4985,10 @@ test "the hero is ONLY the wordmark and its grid, with nothing hung below it" {
         if (std.mem.indexOf(u8, r, "choose a model") != null) found += 1;
         if (std.mem.indexOf(u8, r, "attach a file") != null) found += 1;
     }
-    // 5 art rows + 1 tagline + 3 grid rows. Nothing else.
-    try std.testing.expectEqual(@as(usize, 9), found);
+    // CHANGED ON PURPOSE: 5 art rows + 1 tagline + 3 grid rows + 1 quiet
+    // status line under the grid. The status text ("ready") is counted too.
+    if (std.mem.indexOf(u8, allText(s), "ready") != null) found += 1;
+    try std.testing.expectEqual(@as(usize, 10), found);
 }
 
 test "the hero has no blank rows between its lines and nothing hung below them" {
@@ -5029,6 +5031,7 @@ test "the hero has no blank rows between its lines and nothing hung below them" 
         "commands",
         "choose a model",
         "attach a file",
+        "ready", // the quiet status line under the grid (CHANGED ON PURPOSE)
     };
     var row: u16 = 0;
     // Start at the first non-empty history row: the hero is CENTERED
