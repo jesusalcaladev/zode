@@ -63,6 +63,19 @@ pub const Options = struct {
     word_diff: bool = true,
 };
 
+/// Above this many lines (or bytes) the word diff is skipped even when
+/// asked: pairing runs is O(changed lines × tokens²), and a preview that
+/// waits seconds to learn which words changed is not a preview. The row
+/// colours and numbers still paint; expanding a smaller hunk re-enables it
+/// through the caller's own opts.
+pub const word_diff_max_lines: usize = 600;
+pub const word_diff_max_bytes: usize = 256 * 1024;
+
+pub fn wordDiffAffordable(text: []const u8) bool {
+    if (text.len > word_diff_max_bytes) return false;
+    return std.mem.count(u8, text, "\n") + 1 <= word_diff_max_lines;
+}
+
 /// The empty range slice, shared by every line without changes.
 const no_ranges: []const diff_tokenizer.DiffRange = &.{};
 
@@ -132,7 +145,7 @@ pub fn analyze(arena: std.mem.Allocator, text: []const u8, opts: Options) ![]Lin
     setGutterWidth(lines[hunk_start..]);
 
     // ── pass 3: the word diff ──
-    if (opts.word_diff) try pairRuns(arena, lines);
+    if (opts.word_diff and wordDiffAffordable(text)) try pairRuns(arena, lines);
 
     return lines;
 }
@@ -480,4 +493,19 @@ test "a broken header does not stop the diff: the rows keep their word diffs" {
     const lines = try analyze(arena, diff, .{});
     try testing.expectEqual(LineKind.other, lines[0].kind);
     try testing.expect(lines[2].ranges.len > 0);
+}
+
+test "wordDiffAffordable: a huge diff is skipped, a normal one is not" {
+    const small = "@@ -1 +1 @@\n-old\n+new\n";
+    try std.testing.expect(wordDiffAffordable(small));
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const big = try a.alloc(u8, word_diff_max_bytes + 1);
+    @memset(big, 'x');
+    try std.testing.expect(!wordDiffAffordable(big));
+    // And analyze still returns every row, just without word ranges.
+    const lines = try analyze(a, big, .{ .word_diff = true });
+    try std.testing.expect(lines.len >= 1);
+    try std.testing.expectEqual(@as(usize, 0), lines[0].ranges.len);
 }
