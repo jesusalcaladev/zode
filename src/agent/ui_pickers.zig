@@ -10,8 +10,13 @@ const providers = @import("../lib/providers.zig");
 const chat = @import("../chat.zig");
 const usercmds_cache = @import("cmd_usercmds.zig");
 
+fn neverDisabled(_: []const u8) bool {
+    return false;
+}
+
 pub const Ctx = struct {
     all_providers: *const fn (std.mem.Allocator) []const providers.ProviderDef,
+    provider_disabled: *const fn ([]const u8) bool = neverDisabled,
     provider_id: *const fn () []const u8,
     cur_model: *const fn () []const u8,
     effective_effort: *const fn () chat.Effort,
@@ -33,19 +38,22 @@ pub fn openProviderPicker(m: *tui.Model, ctx: Ctx) void {
     defer defs_arena_state.deinit();
     const defs = ctx.all_providers(defs_arena_state.allocator());
     const items = gpa.alloc(tui.PickerItem, defs.len) catch return;
-    for (defs, 0..) |*d, i| {
+    var count: usize = 0;
+    for (defs) |*d| {
+        if (ctx.provider_disabled(d.id)) continue;
         const has_key = providers.hasKey(d, m.environ);
         const desc = std.fmt.allocPrint(
             gpa,
             "{s}{s}",
-            .{ if (has_key) "" else "sin key · ", d.default_model },
+            .{ if (has_key) "" else "no key · ", d.default_model },
         ) catch "";
-        items[i] = .{
+        items[count] = .{
             .label = gpa.dupe(u8, d.id) catch return,
             .desc = desc,
         };
+        count += 1;
     }
-    m.openPicker(2, "provider", items, ctx.on_provider_pick);
+    m.openPicker(2, "provider", items[0..count], ctx.on_provider_pick);
 }
 
 
@@ -141,11 +149,15 @@ pub fn openConnectPalette(m: *tui.Model, ctx: Ctx) void {
     for (defs, 0..) |*d, i| {
         const active = std.mem.eql(u8, d.id, ctx.provider_id());
         const has_key = providers.hasKey(d, m.environ);
+        const hint: []u8 = if (ctx.provider_disabled(d.id))
+            std.fmt.allocPrint(gpa, "disabled · /provider enable {s}", .{d.id}) catch return
+        else
+            ctx.key_hint(gpa, d, active, has_key) orelse return;
         items[i] = .{
             .kind = .provider,
             .group = 0,
             .label = gpa.dupe(u8, d.id) catch return,
-            .hint = ctx.key_hint(gpa, d, active, has_key) orelse return,
+            .hint = hint,
         };
     }
     if (m.pal.mode == .models) m.invalidateCatalogRequest();

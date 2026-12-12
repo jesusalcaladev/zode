@@ -1,6 +1,7 @@
 const std = @import("std");
 const agent = @import("app").agent;
 const roster_mod = @import("roster.zig");
+const providers = @import("lib/providers.zig");
 const tui = @import("app").tui;
 
 /// The pool of free models and the wheel that hands turns out among them
@@ -184,7 +185,15 @@ fn rosterWorker(job: *RosterJob) void {
 
     var astate = std.heap.ArenaAllocator.init(m.allocator);
     defer astate.deinit();
-    const defs = agent.allProviders(astate.allocator());
+    const all = agent.allProviders(astate.allocator());
+    // A hidden provider contributes nothing, even if it has a key and free
+    // models: hiding is the user's "delete this from my list".
+    var filtered: std.ArrayList(providers.ProviderDef) = .empty;
+    for (all) |d| {
+        if (agent.providerIsDisabled(d.id)) continue;
+        filtered.append(astate.allocator(), d) catch {};
+    }
+    const defs = filtered.items;
     const gpa = rosterGet(m.allocator).arena;
 
     var r = roster_mod.Roster.init(gpa);

@@ -11,6 +11,10 @@ const modelcache = @import("../lib/modelcache.zig");
 const model_catalog = @import("model_catalog.zig");
 const config_mod = @import("../config.zig");
 
+fn neverDisabled(_: []const u8) bool {
+    return false;
+}
+
 pub const Ctx = struct {
     io: std.Io,
     all_providers: *const fn (std.mem.Allocator) []const providers.ProviderDef,
@@ -18,6 +22,7 @@ pub const Ctx = struct {
     cur_provider: *const fn () []const u8,
     /// The model in use, so its row can say `current`.
     cur_model: *const fn () []const u8,
+    provider_disabled: *const fn ([]const u8) bool = neverDisabled,
 };
 
 pub fn buildModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]palette.Item {
@@ -46,6 +51,7 @@ pub fn buildModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]pal
     var any_connected = false;
     var model_count: usize = 0;
     for (defs) |d| {
+        if (ctx.provider_disabled(d.id)) continue;
         if (!providers.hasKey(&d, m.environ)) continue;
         any_connected = true;
         appendProviderRow(gpa, &items, &d, std.mem.eql(u8, d.id, ctx.cur_provider()), true, ctx);
@@ -65,7 +71,7 @@ pub fn buildModelItems(m: *tui.Model, list: []models_mod.Model, ctx: Ctx) ?[]pal
     if (model_count == 0 and !any_connected) {
         const active_def = ctx.active_def(m.environ);
         const active_id = ctx.cur_provider();
-        if (active_def.id.len > 0) {
+        if (active_def.id.len > 0 and !ctx.provider_disabled(active_def.id)) {
             appendProviderRow(gpa, &items, active_def, true, providers.hasKey(active_def, m.environ), ctx);
             var cache_arena = std.heap.ArenaAllocator.init(gpa);
             defer cache_arena.deinit();

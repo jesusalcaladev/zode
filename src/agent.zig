@@ -1390,7 +1390,13 @@ pub fn activeProviderDef(env: ?*const std.process.Environ.Map) *const providers.
 // API key of the active provider: first the one saved in `auth.json`, then
 /// the environment variable, then the generic one.
 fn curKey(m: *tui.Model) ?[]const u8 {
-    if (providers.keyFor(activeProviderDef(m.environ), m.environ)) |k| return k;
+    const def = activeProviderDef(m.environ);
+    if (providers.keyFor(def, m.environ)) |k| return k;
+    // The generic key is a fallback only for a provider that declares no key
+    // variables of its own. Sending `ZODE_API_KEY` to Anthropic/Groq/… just
+    // because it is set is the wrong-provider leak: a key for one service
+    // must never be presented to another.
+    if (def.key_env.len > 0) return null;
     if (api_key_global) |k| return k;
     return envGet(m.environ, "ZODE_API_KEY");
 }
@@ -6525,6 +6531,7 @@ fn paletteCtx() model_palette.Ctx {
         .active_def = activeProviderDef,
         .cur_provider = struct { fn f() []const u8 { return cur_provider_id; } }.f,
         .cur_model = curModel,
+        .provider_disabled = providerIsDisabled,
     };
 }
 fn buildModelItems(m: *tui.Model, list: []models_mod.Model) ?[]palette.Item {
@@ -6543,6 +6550,7 @@ const ui_pickers = @import("agent/ui_pickers.zig");
 fn pickerCtx() ui_pickers.Ctx {
     return .{
         .all_providers = allProviders,
+        .provider_disabled = providerIsDisabled,
         .provider_id = struct { fn f() []const u8 { return cur_provider_id; } }.f,
         .cur_model = curModel,
         .effective_effort = effectiveEffort,
@@ -6652,6 +6660,205 @@ pub fn removeProviderKey(m: *tui.Model, provider: []const u8) void {
 }
 pub fn storeKey(m: *tui.Model, provider: []const u8, key: []const u8) void {
     key_store.storeKey(m, provider, key, keyStoreOps());
+}
+
+pub fn providerIsDisabled(id: []const u8) bool {
+    return config_mod.isDisabled(user_config, id);
+}
+
+pub fn providerIsCustom(id: []const u8) bool {
+    return config_mod.isCustom(user_config, id);
+}
+
+fn providerDefCopy(id: []const u8) ?providers.ProviderDef {
+    if (config_mod.find(user_config, id)) |d| return d.*;
+    if (providers.byId(id)) |d| return d.*;
+    return null;
+}
+
+/// The provider to fall back to when the active one goes away: first enabled
+/// with a key, else first enabled needing none, else first enabled. Copied
+/// into `buf`, because a config reload frees the arena the ids point into.
+fn providerFallbackId(m: *tui.Model, exclude: []const u8, buf: []u8) ?[]const u8 {
+    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
+    defer arena_state.deinit();
+    const defs = allProviders(arena_state.allocator());
+    for (0..3) |pass| {
+        for (defs) |d| {
+            if (std.mem.eql(u8, d.id, exclude)) continue;
+            if (config_mod.isDisabled(user_config, d.id)) continue;
+            const ok = switch (pass) {
+                0 => providers.hasKey(&d, m.environ),
+                1 => d.key_env.len == 0,
+                else => true,
+            };
+            if (!ok) continue;
+            const n = @min(d.id.len, buf.len);
+            @memcpy(buf[0..n], d.id[0..n]);
+            return buf[0..n];
+        }
+    }
+    return null;
+}
+
+/// Hide or unhide a provider. Built-ins cannot be deleted from the binary,
+/// so this is their "delete"; custom providers can be removed outright with
+/// `deleteProvider`. Disabling the active provider switches to a fallback
+/// first, and refuses when there is none: a session with no provider at all
+/// is worse than the row the user is trying to hide.
+pub fn setProviderDisabled(m: *tui.Model, id: []const u8, disabled: bool) bool {
+    const def = providerDefCopy(id) orelse {
+        m.pushErrorFmt("unknown provider: {s}", .{id});
+        return false;
+    };
+    if (!m.io_ready) return false;
+    const was_active = std.mem.eql(u8, cur_provider_id, def.id);
+    var fallback_buf: [64]u8 = undefined;
+    const fallback: ?[]const u8 = if (disabled and was_active)
+       providerFallbackId(m, def.id, &fallback_buf)
+    else
+        null;
+    if (disabled and was_active and fallback == null) {
+        m.pushErrorFmt("cannot hide {s}: it is the only enabled provider", .{def.id});
+        return false;
+    }
+
+    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var list: std.ArrayList([]const u8) = .empty;
+    for (user_config.disabled_providers) |d| {
+        if (!disabled and std.mem.eql(u8, d, def.id)) continue;
+        list.append(a, a.dupe(u8, d) catch continue) catch {};
+    }
+    if (disabled) {
+        var present = false;
+        for (list.items) |d| if (std.mem.eql(u8, d, def.id)) { present = true; break; };
+        if (!present) list.append(a, a.dupe(u8, def.id) catch return false) catch return false;
+    }
+    config_mod.patchDisabledProviders(io_global, m.environ, list.items) catch {
+        m.pushErrorFmt("could not update config.json for {s}", .{def.id});
+        return false;
+    };
+    reloadUserConfig();
+    resetModelPaletteRefreshThrottle();
+    free_auto.rebuildPool(m);
+    if (fallback) |fb| applyProviderQuiet(m, fb) catch {};
+    openConnectPalette(m);
+    if (disabled) {
+        m.pushInfoFmt("provider hidden: {s} (/provider enable {s} to bring it back)", .{ def.id, def.id });
+    } else {
+        m.pushInfoFmt("provider enabled: {s}", .{def.id});
+    }
+    return true;
+}
+
+/// Delete a provider connection. A custom provider's definition and saved
+/// key go; a built-in has no definition to delete, so it is hidden instead
+/// (and says so). Deleting the active provider switches to a fallback, or
+/// refuses when there is none.
+pub fn deleteProvider(m: *tui.Model, id: []const u8) bool {
+    const def = providerDefCopy(id) orelse {
+        m.pushErrorFmt("unknown provider: {s}", .{id});
+        return false;
+    };
+    if (!m.io_ready) return false;
+    if (!config_mod.isCustom(user_config, def.id)) {
+        const ok = setProviderDisabled(m, def.id, true);
+        if (ok) m.pushInfoFmt("built-in provider hidden: {s} (it cannot be removed from the binary)", .{def.id});
+        return ok;
+    }
+    const was_active = std.mem.eql(u8, cur_provider_id, def.id);
+    var fallback_buf: [64]u8 = undefined;
+    const fallback: ?[]const u8 = if (was_active) providerFallbackId(m, def.id, &fallback_buf) else null;
+    if (was_active and fallback == null) {
+        m.pushErrorFmt("cannot delete {s}: it is the only enabled provider", .{def.id});
+        return false;
+    }
+    const removed = config_mod.patchRemoveCustomProvider(io_global, m.environ, def.id) catch false;
+    if (!removed) {
+        m.pushErrorFmt("could not remove {s} from config.json", .{def.id});
+        return false;
+    }
+    reloadUserConfig();
+    removeProviderKey(m, def.id);
+    if (fallback) |fb| applyProviderQuiet(m, fb) catch {};
+    openConnectPalette(m);
+    m.pushInfoFmt("provider deleted: {s} (definition and saved key removed)", .{def.id});
+    return true;
+}
+
+/// Tests a provider connection by fetching its catalogue on a worker, so the
+/// UI never blocks on the network. The result lands as an info line.
+pub fn testProvider(m: *tui.Model, id: []const u8) bool {
+    const def = providerDefCopy(id) orelse {
+        m.pushErrorFmt("unknown provider: {s}", .{id});
+        return false;
+    };
+    if (def.models_url.len == 0) {
+        m.pushInfoFmt("{s} publishes no model catalog to test (pick the model by hand)", .{def.id});
+        return false;
+    }
+    if (!m.io_ready) return false;
+    const gpa = m.allocator;
+    const Job = struct {
+        model: *tui.Model,
+        id: []u8,
+        url: []u8,
+        key: []u8,
+        style: providers.KeyStyle,
+    };
+    const job = gpa.create(Job) catch return false;
+    errdefer {
+        if (job.id.len > 0) gpa.free(job.id);
+        if (job.url.len > 0) gpa.free(job.url);
+        if (job.key.len > 0) gpa.free(job.key);
+        gpa.destroy(job);
+    }
+    job.* = .{
+        .model = m,
+        .id = gpa.dupe(u8, def.id) catch return false,
+        .url = gpa.dupe(u8, def.models_url) catch return false,
+        .key = gpa.dupe(u8, providers.keyFor(&def, m.environ) orelse "") catch return false,
+        .style = def.key_style,
+    };
+    const Runner = struct {
+        fn run(j: *Job) void {
+            const mm = j.model;
+            const alloc = mm.allocator;
+            defer alloc.destroy(j);
+            defer mm.endWorker();
+            defer {
+                if (j.id.len > 0) alloc.free(j.id);
+                if (j.url.len > 0) alloc.free(j.url);
+                if (j.key.len > 0) alloc.free(j.key);
+            }
+            var threaded: std.Io.Threaded = .init(alloc, .{});
+            defer threaded.deinit();
+            const worker_io = threaded.io();
+            var http = http_client.Http.init(alloc, worker_io);
+            defer http.deinit();
+            var list = models_mod.listModels(alloc, &http, j.url, providers.authWithKey(j.style, if (j.key.len > 0) j.key else null)) catch |err| {
+                mm.pushErrorFmt("{s} test failed: {s}", .{ j.id, errPhrase(err) });
+                return;
+            };
+            defer list.deinit(alloc);
+            mm.pushInfoFmt("{s} test ok: catalog answered with {d} models", .{ j.id, list.items.len });
+        }
+    };
+    m.beginWorker();
+    const th = std.Thread.spawn(.{}, Runner.run, .{job}) catch {
+        m.endWorker();
+        if (job.id.len > 0) gpa.free(job.id);
+        if (job.url.len > 0) gpa.free(job.url);
+        if (job.key.len > 0) gpa.free(job.key);
+        gpa.destroy(job);
+        m.pushErrorFmt("could not start the provider test for {s}", .{id});
+        return false;
+    };
+    th.detach();
+    m.pushInfoFmt("testing {s} …", .{id});
+    return true;
 }
 
 // ── key validation ────────────────────────────────────────────

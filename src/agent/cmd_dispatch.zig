@@ -64,7 +64,7 @@ pub fn submit(m: *tui.Model, input: []const u8, ctx: Ctx) !void {
     } else if (std.mem.eql(u8, cmd, "providers")) {
         commands_mod.cmdProviders(m);
     } else if (std.mem.eql(u8, cmd, "provider")) {
-        ctx.open_provider_picker(m);
+        commands_mod.cmdProvider(m, arg);
     } else if (std.mem.eql(u8, cmd, "model")) {
         // It opens RIGHT AWAY (the providers column is local) and the models are
         // painted when they arrive. Before, nothing opened until the network

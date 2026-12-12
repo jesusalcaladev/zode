@@ -3060,20 +3060,75 @@ pub fn cmdDiff(m: *tui.Model, arg: ?[]const u8) void {
     }
 }
 
-/// `/providers`: lists the providers with their key state.
+fn providerKeyState(m: *tui.Model, d: *const providers.ProviderDef) []const u8 {
+    if (agent.providerIsDisabled(d.id)) return "disabled";
+    if (d.key_env.len == 0) return "no key needed";
+    if (providers.savedKeyFor(d.id) != null) return "connected (saved)";
+    if (m.environ) |env| {
+        for (d.key_env) |name| if (env.get(name)) |k| if (k.len > 0) return "connected (env)";
+    }
+    return "no key";
+}
+
+/// `/providers`: lists the providers with their key state and source.
 pub fn cmdProviders(m: *tui.Model) void {
     var defs_arena_state = std.heap.ArenaAllocator.init(m.allocator);
     defer defs_arena_state.deinit();
     for (agent.allProviders(defs_arena_state.allocator())) |*d| {
-        const key_state: []const u8 =
-            if (d.key_env.len == 0) "sin key" else if (providers.keyFor(d, m.environ) != null) "key ok" else "SIN KEY";
+        const key_state = providerKeyState(m, d);
         const active: []const u8 = if (std.mem.eql(u8, d.id, agent.cur_provider_id)) " ←" else "";
+        const custom: []const u8 = if (agent.providerIsCustom(d.id)) " [custom]" else "";
         const line = std.fmt.allocPrint(
             m.allocator,
-            "{s:<11} {s} ({s}){s}  {s}",
-            .{ d.id, d.name, key_state, active, d.note },
+            "{s:<11} {s} ({s}){s}{s}  {s}",
+            .{ d.id, d.name, key_state, active, custom, d.note },
         ) catch "provider";
         m.pushInfoOwned(line);
+    }
+    m.pushInfo("manage: /provider disconnect|delete|disable|enable|test [id] · /providers lists state");
+}
+
+/// `/provider [disconnect|delete|disable|enable|test|connect] [id]`.
+///
+/// No verb opens the picker, as before. The id defaults to the active
+/// provider, because that is the connection the user is usually managing.
+/// Every visible word is English; the verbs are the runtime's, not prose.
+pub fn cmdProvider(m: *tui.Model, arg: ?[]const u8) void {
+    const text = std.mem.trim(u8, arg orelse "", " \t");
+    if (text.len == 0) {
+        agent.openProviderPicker(m);
+        return;
+    }
+    var it = std.mem.tokenizeScalar(u8, text, ' ');
+    const verb = it.next() orelse "";
+    const id = it.next() orelse agent.cur_provider_id;
+    if (std.mem.eql(u8, verb, "disconnect") or std.mem.eql(u8, verb, "remove-key")) {
+        agent.removeProviderKey(m, id);
+        // A saved key is gone; an env key lives in the process environment
+        // and is not zode's to erase. Say which one remains.
+        var defs_arena_state = std.heap.ArenaAllocator.init(m.allocator);
+        defer defs_arena_state.deinit();
+        for (agent.allProviders(defs_arena_state.allocator())) |*d| {
+            if (!std.mem.eql(u8, d.id, id)) continue;
+            if (providers.keyFor(d, m.environ) != null and providers.savedKeyFor(d.id) == null) {
+                m.pushInfoFmt("{s}: saved key removed; the environment key still applies", .{id});
+            }
+            break;
+        }
+    } else if (std.mem.eql(u8, verb, "delete") or std.mem.eql(u8, verb, "remove")) {
+        _ = agent.deleteProvider(m, id);
+    } else if (std.mem.eql(u8, verb, "disable") or std.mem.eql(u8, verb, "hide")) {
+        _ = agent.setProviderDisabled(m, id, true);
+    } else if (std.mem.eql(u8, verb, "enable") or std.mem.eql(u8, verb, "show")) {
+        _ = agent.setProviderDisabled(m, id, false);
+    } else if (std.mem.eql(u8, verb, "test") or std.mem.eql(u8, verb, "check")) {
+        _ = agent.testProvider(m, id);
+    } else if (std.mem.eql(u8, verb, "connect")) {
+        agent.openConnectPalette(m);
+    } else if (std.mem.eql(u8, verb, "switch") or std.mem.eql(u8, verb, "use")) {
+        agent.applyProvider(m, id) catch |err| m.pushErrorFmt("could not switch provider: {t}", .{err});
+    } else {
+        m.pushInfo("usage: /provider [disconnect|delete|disable|enable|test|connect|switch] [id]");
     }
 }
 
@@ -3131,8 +3186,8 @@ pub const commands = [_]Cmd{
     .{ .key = "/history", .desc = "search and reuse a past prompt" },
     .{ .key = "/focus", .desc = "quiet transcript: hide tool and diff details" },
     .{ .key = "/model", .desc = "pick a model in a modal", .key_hint = "ctrl+p" },
-    .{ .key = "/provider", .desc = "pick a provider in a modal" },
-    .{ .key = "/providers", .desc = "list providers" },
+    .{ .key = "/provider", .desc = "manage a provider connection", .key_hint = "disconnect|delete|disable|enable|test [id]" },
+    .{ .key = "/providers", .desc = "list providers with connection state" },
     .{ .key = "/effort", .desc = "none|minimal|low|medium|high|xhigh (no args: picker)" },
     .{ .key = "/diff-color", .desc = "the diff palette: default | daltonized (alias: /color, no args: picker)" },
     .{ .key = "/submodel", .desc = "which model the SUBAGENTS use (no args: report | <model> | <provider> <model> | off)" },
@@ -4965,4 +5020,24 @@ test "cache: /cache reports detected prefix breaks" {
 
 test "schedule: the routing prompt mentions recurring prompts and ticks" {
     try std.testing.expect(std.mem.indexOf(u8, agent.tool_routing_prompt, "schedule") != null);
+}
+
+test "provider: an unknown verb prints the management usage" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    try agent.submit(&m, "/provider frobnicate groq");
+    const text = try pendingText(&m, std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "usage: /provider [disconnect|delete|disable|enable|test|connect|switch]") != null);
+}
+
+test "providers: the list names key state in English, never SIN KEY" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    try agent.submit(&m, "/providers");
+    const text = try pendingText(&m, std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "SIN KEY") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "no key") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "manage: /provider") != null);
 }
