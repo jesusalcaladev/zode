@@ -3268,6 +3268,7 @@ pub const shortcuts = [_]struct { key: []const u8, desc: []const u8 }{
     .{ .key = "\\ + Enter", .desc = "continue on a new line (for terminals that cannot send Shift+Enter)" },
     .{ .key = "#note", .desc = "propose a durable memory (review with /memory pending)" },
     .{ .key = "ctrl+s", .desc = "stash the draft (text + images); press again on an empty input to restore" },
+    .{ .key = "ctrl+z / ctrl+shift+z", .desc = "undo / redo what you typed in the composer" },
     .{ .key = "ctrl+c", .desc = "clear the draft; press again on empty input to quit (Esc interrupts the turn)" },
     .{ .key = "ctrl+u / ctrl+d", .desc = "delete to start / end of line while typing; scroll half a page on empty input" },
     .{ .key = "page up / down", .desc = "scroll a page" },

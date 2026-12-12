@@ -12814,6 +12814,10 @@ pub fn drawInput(
     // nothing until the window is focused again, and the reader should see that.
     {
         var bs = bar_style;
+        // Shell mode recolors the bar too, not only the glyph: the whole
+        // composer says "Enter runs a command", at a glance, before a word
+        // is read.
+        if (self.ed.text().len > 0 and self.ed.text()[0] == '!') bs = theme.warn;
         if (!self.focused) bs.dim = true;
         var i: u16 = 0;
         while (i < well_h and top + i < p.height) : (i += 1) {
@@ -13007,6 +13011,9 @@ pub fn drawInput(
         if (lab.len > 0 and lab.len + 2 < width) {
             _ = p.putClipped(width - 2 - @as(u16, @intCast(lab.len)), hint_row, lab, @as(u16, @intCast(lab.len)), theme.key_hint);
         }
+    } else if (self.stashed_text != null and hint_row != top and width > 24) {
+        const lab = "draft parked \u{00b7} ctrl+s restore";
+        _ = p.putClipped(width - 2 - @as(u16, @intCast(lab.len)), hint_row, lab, @as(u16, @intCast(lab.len)), theme.key_hint);
     } else if (pillAtCursor(self) != null and hint_row != top and width > 20) {
         const lab = "alt+e expand";
         _ = p.putClipped(width - 2 - @as(u16, @intCast(lab.len)), hint_row, lab, @as(u16, @intCast(lab.len)), theme.key_hint);
@@ -13023,15 +13030,21 @@ pub fn drawInput(
         // and Enter does three different things: answers a question, queues
         // behind a running turn, or sends. Saying "Ask anything" while a turn
         // runs hides that the message is queued, not sent.
-        const ph: []const u8 = if (self.askActive())
-            "Type your answer\u{2026}  Enter to send \u{00b7} Esc to choose"
+        //
+        // Two tones: what to type dim, the keys that act on it brighter, so
+        // the eye lands on the verb first ("Ask anything") and the shortcuts
+        // second without re-reading the line.
+        const parts = if (self.askActive())
+            .{ "Type your answer\u{2026}  ", "Enter to send \u{00b7} Esc to choose" }
         else if (self.isBusy())
-            "Type to queue a message\u{2026}  Enter queues it \u{00b7} Esc interrupts"
+            .{ "Type to queue a message\u{2026}  ", "Enter queues it \u{00b7} Esc interrupts" }
         else
-            "Ask anything\u{2026}  / commands \u{00b7} @ files \u{00b7} ! shell";
-        // Placeholder on terminal background (no fill).
+            .{ "Ask anything\u{2026}  ", "/ commands \u{00b7} @ files \u{00b7} ! shell" };
         const ph_style: vaxis.Style = .{ .fg = theme.placeholder.fg };
-        _ = p.putClipped(3, top, ph, ed_w, ph_style);
+        const col = p.putClipped(3, top, parts[0], ed_w, ph_style);
+        if (col < 3 + ed_w) {
+            _ = p.putClipped(col, top, parts[1], 3 + ed_w -| col, theme.key_hint);
+        }
     }
 }
 

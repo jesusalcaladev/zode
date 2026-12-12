@@ -108,6 +108,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "dashboard", .fill = sceneDashboard },
         .{ .name = "integrations", .fill = sceneIntegrations },
         .{ .name = "summary", .fill = sceneSummary },
+        .{ .name = "composer", .fill = sceneComposer },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -456,6 +457,22 @@ fn sceneCompact(m: *tui.Model) void {
 }
 
 /// The integrations board: every connection zode can make, on one screen.
+/// The composer mid-work: a turn running (busy placeholder becomes queue
+/// mode), a parked draft announced on the rule, and shell mode recoloring
+/// the accent bar. One frame, three composer states that used to be
+/// indistinguishable.
+fn sceneComposer(m: *tui.Model) void {
+    m.pushHeader(.idle);
+    m.pushKind(.user, "fix the parser and run the tests");
+    m.pushToolStart("Bash", "zig build test --summary all");
+    m.streamStart();
+    m.busy = true;
+    m.ed.insert("then update the docs") catch {};
+    _ = m.stashDraft();
+    m.ed.insert("!zig build test") catch {};
+    sleepz.nap(30);
+}
+
 /// A finished task: the user's rail, two tool pairs, the model's answer,
 /// and the closing card every harness owes at the end of a task.
 fn sceneSummary(m: *tui.Model) void {
