@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0-beta.13] - 2026-12-12
+
 ### Features
 
-- the elbow rail, edits without a duplicate summary, and ✻ thinking (tui) [`fff21fed`](https://github.com/jesusalcaladev/zode/commit/fff21fed)
+- the elbow rail, edits without a duplicate summary, and ✻ thinking (tui) [`d295090e`](https://github.com/jesusalcaladev/zode/commit/d295090e)
+
+### Chores
+
+- record the 0.3.0-beta.13 changeset (release) [`d5649b4b`](https://github.com/jesusalcaladev/zode/commit/d5649b4b)
 
 ## [0.3.0-beta.12] - 2026-12-12
 
