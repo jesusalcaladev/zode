@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0-beta.5] - 2026-12-12
+
 ### Features
 
 - mouse-driven pickers, ask options and provider preview (tui) [`6d993d4a`](https://github.com/jesusalcaladev/zode/commit/6d993d4a)
@@ -41,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - manage connections from the TUI, not just paste a key (providers) [`7ef6f618`](https://github.com/jesusalcaladev/zode/commit/7ef6f618)
 - classify a provider failure once, per request (lib) [`b992c852`](https://github.com/jesusalcaladev/zode/commit/b992c852)
 - count an independent review like a check, with staleness (gate) [`d26af244`](https://github.com/jesusalcaladev/zode/commit/d26af244)
-- run the independent review at the exit gate, bounded by it (gate) [`58d389a8`](https://github.com/jesusalcaladev/zode/commit/58d389a8)
+- run the independent review at the exit gate, bounded by it (gate) [`736291ea`](https://github.com/jesusalcaladev/zode/commit/736291ea)
 
 ### Bug Fixes
 
@@ -53,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the TUI's budget ladder, cancel check and exit-gate reason (headless) [`18d3e0d2`](https://github.com/jesusalcaladev/zode/commit/18d3e0d2)
 - the repetition guard, and a summary prompt that is not a lie (headless) [`6f651f87`](https://github.com/jesusalcaladev/zode/commit/6f651f87)
 - a failed request reports its own failure, and /retry resumes (provider) [`404119fa`](https://github.com/jesusalcaladev/zode/commit/404119fa)
+
+### Chores
+
+- record the 0.3.0-beta.5 changeset (release) [`c983c16a`](https://github.com/jesusalcaladev/zode/commit/c983c16a)
 
 ### Refactors
 
