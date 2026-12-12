@@ -106,6 +106,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "dragsel", .fill = sceneDragSel },
         .{ .name = "statusline", .fill = sceneStatusline },
         .{ .name = "dashboard", .fill = sceneDashboard },
+        .{ .name = "integrations", .fill = sceneIntegrations },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -347,7 +348,8 @@ fn sceneOps(m: *tui.Model) void {
     m.task_batch_total = 3;
     m.task_batch_completed = 1;
     m.task_batch_running = 2;
-    m.bg.slots[0] = .{ .state = .running, .id = 7, .cmd_len = 14, .started_ns = 0 };
+    const now_ns = std.Io.Timestamp.now(m.io, .real).nanoseconds;
+    m.bg.slots[0] = .{ .state = .running, .id = 7, .cmd_len = 14, .started_ns = now_ns - 42 * std.time.ns_per_s };
     @memcpy(m.bg.slots[0].cmd_buf[0..14], "zig build test");
     sleepz.nap(60);
 }
@@ -450,6 +452,13 @@ fn sceneCompact(m: *tui.Model) void {
     m.streamStart();
     m.streamDelta("All 2244 tests pass. The only change is the range mention in `mentions.zig`.\n");
     m.streamEnd();
+}
+
+/// The integrations board: every connection zode can make, on one screen.
+fn sceneIntegrations(m: *tui.Model) void {
+    m.pushHeader(.idle);
+    m.pushKind(.user, "show me everything zode can connect to");
+    commands.cmdIntegrations(m, null);
 }
 
 /// A task the agent decided to wait for: the footer says how many watches are

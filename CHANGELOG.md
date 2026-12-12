@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- no dangling separator for a background job without an age (footer) [`5155ccbf`](https://github.com/jesusalcaladev/zode/commit/5155ccbf)
+
 ## [0.3.0-beta.6] - 2026-12-12
 
 ### Features

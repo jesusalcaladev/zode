@@ -15777,10 +15777,25 @@ pub fn drawStateFooter(
             break :blk duration.format(&age_buf, ms);
         };
         var bb: [192]u8 = undefined;
-        const tail = if (act.bg_running > 1)
-            std.mem.print(&bb, "bg #{d} {s} · {s} (+{d} more)", .{ job.id, cmd, age, act.bg_running - 1 }) catch ""
-        else
-            std.mem.print(&bb, "bg #{d} {s} · {s}", .{ job.id, cmd, age }) catch "";
+        // No dangling separator when the age is unknown (a fixture job, or a
+        // clock that has not started): omit the segment instead of painting
+        // `bg #7 zig build test ·  · …`.
+        const tail = blk: {
+            var more_buf: [24]u8 = undefined;
+            const more: []const u8 = if (act.bg_running > 1)
+                std.mem.print(&more_buf, " (+{d} more)", .{act.bg_running - 1}) catch ""
+            else
+                "";
+            var full: [192]u8 = undefined;
+            const head = if (age.len > 0)
+                std.mem.print(&full, "bg #{d} {s} · {s}", .{ job.id, cmd, age }) catch ""
+            else if (cmd.len > 0)
+                std.mem.print(&full, "bg #{d} {s}", .{ job.id, cmd }) catch ""
+            else
+                std.mem.print(&full, "bg #{d}", .{job.id}) catch "";
+            if (head.len == 0) break :blk "";
+            break :blk std.mem.print(&bb, "{s}{s}", .{ head, more }) catch head;
+        };
         if (tail.len > 0) {
             var both: [256]u8 = undefined;
             if (detail.len > 0) {
