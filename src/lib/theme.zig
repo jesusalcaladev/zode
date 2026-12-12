@@ -249,6 +249,19 @@ pub const dim = ink3;
 /// handling keep working without a second palette.
 pub const task_done = ok;
 pub const task_open = dim;
+
+/// Diagnostic text that is NOT a code block (a build diagnostic, an LSP type
+/// error or a tool-output error line). Deliberate ink: read as text, and the
+/// contrast on the well is what the text-pairs test measures.
+pub const diag: vaxis.Style = ink;
+
+/// The quiet metadata chip: a bracketed phase/mode tag whose TEXT is plain by
+/// design and whose frame is a hairline. Ink3 on the well is 5.6:1, which is
+/// why this is text and not `line`.
+pub const chip_text: vaxis.Style = ink3;
+/// The chip's rail, `line_bright` (1.9:1): deliberately below the text floor,
+/// because it is a frame and not a word.
+pub const chip_rail: vaxis.Style = line_bright;
 /// A markdown `[label](url)`: same brand hue as the prompt rail, so links are
 /// recognisable without underlining prose that is not a link.
 pub const link = brand;
@@ -354,6 +367,8 @@ pub const text_pairs = [_][2]vaxis.Style{
     .{ heading, panel_bg },
     .{ notice, panel_bg },
     .{ key_hint, panel_bg },
+    .{ diag, well_bg },
+    .{ chip_text, well_bg },
 };
 
 /// Minimum contrast for a pair that carries words.

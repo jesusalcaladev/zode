@@ -32,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - text objects and the change operator in the composer (vim) [`eb0d6b09`](https://github.com/jesusalcaladev/zode/commit/eb0d6b09)
 - named registers a-z and a correct dot-repeat for objects (vim) [`69f746eb`](https://github.com/jesusalcaladev/zode/commit/69f746eb)
 - a turn the exit gate cut still ends with the model's word (loop) [`4e247d11`](https://github.com/jesusalcaladev/zode/commit/4e247d11)
-- the active provider is named next to the model (footer) [`6a5e5d28`](https://github.com/jesusalcaladev/zode/commit/6a5e5d28)
+- the active provider is named next to the model (footer) [`3d887391`](https://github.com/jesusalcaladev/zode/commit/3d887391)
+- quiet semantic roles for diagnostics and metadata chips (theme) [`b23b6ebc`](https://github.com/jesusalcaladev/zode/commit/b23b6ebc)
 
 ### Bug Fixes
 
