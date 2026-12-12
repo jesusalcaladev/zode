@@ -76,6 +76,10 @@ pub const Config = struct {
     subagent_model: []const u8 = "",
     /// User-defined providers (appended to the compiled ones).
     extra: []const providers.ProviderDef = &.{},
+    /// Provider ids the user hid from the pickers. Built-in definitions
+    /// cannot be deleted from the binary, so "delete this provider" for one
+    /// of them is this list; a custom provider is removed instead.
+    disabled_providers: []const []const u8 = &.{},
     /// Wire format of each extra provider: "openai" (default) or "anthropic".
     anthropic_extra: []const bool = &.{},
     /// The user's own language servers (`lsp_servers`).
@@ -109,6 +113,16 @@ pub const Config = struct {
 
 /// provider_id → use Anthropic's native wire format?
 /// Compiled providers are resolved by id; extra ones by their flag.
+pub fn isDisabled(cfg: Config, id: []const u8) bool {
+    for (cfg.disabled_providers) |d| if (std.mem.eql(u8, d, id)) return true;
+    return false;
+}
+
+pub fn isCustom(cfg: Config, id: []const u8) bool {
+    for (cfg.extra) |d| if (std.mem.eql(u8, d.id, id)) return true;
+    return false;
+}
+
 pub fn isAnthropic(cfg: Config, id: []const u8) bool {
     if (providers.byId(id) != null) return chat.kindForProvider(id) == .anthropic;
     for (cfg.extra, 0..) |d, i| {
@@ -178,6 +192,7 @@ pub fn parse(arena: std.mem.Allocator, data: []const u8, path: []const u8) !Conf
     if (root.get("subagent_model")) |v| {
         if (v == .string) cfg.subagent_model = try arena.dupe(u8, v.string);
     }
+    cfg.disabled_providers = parseStringList(arena, root.get("disabled_providers"));
     // Custom keybindings: a flat { "key": "/command" } object. Keep the raw
     // object so keybinds.parseJsonObject can validate it without losing any
     // entry this binary does not understand.
@@ -873,6 +888,89 @@ pub fn patchKeybindings(
     try writeFileSecure(io, env, path, data);
 }
 
+fn readConfigRoot(io: std.Io, env: ?*const std.process.Environ.Map, arena: std.mem.Allocator) !std.json.Value {
+    var path_buf: [1024]u8 = undefined;
+    const path = configPath(env, &path_buf) orelse return error.NoHome;
+    const existing = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1024 * 1024)) catch "{}";
+    var root = std.json.parseFromSliceLeaky(std.json.Value, arena, existing, .{}) catch return error.BadConfig;
+    if (root != .object) root = .{ .object = std.json.ObjectMap.init(arena, &.{}, &.{}) catch return error.OutOfMemory };
+    return root;
+}
+
+fn writeConfigRoot(io: std.Io, env: ?*const std.process.Environ.Map, arena: std.mem.Allocator, root: std.json.Value) !void {
+    var path_buf: [1024]u8 = undefined;
+    const path = configPath(env, &path_buf) orelse return error.NoHome;
+    const data = try std.json.Stringify.valueAlloc(arena, root, .{ .whitespace = .indent_1 });
+    try writeFileSecure(io, env, path, data);
+}
+
+/// Replaces the top-level `"disabled_providers"` list, preserving everything
+/// else in config.json exactly as `patchSettings` does.
+pub fn patchDisabledProviders(
+    io: std.Io,
+    env: ?*const std.process.Environ.Map,
+    ids: []const []const u8,
+) !void {
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var root = try readConfigRoot(io, env, arena);
+    var arr: std.json.Array = .init(arena);
+    for (ids) |id| {
+        const clean = std.mem.trim(u8, id, " \t\r\n");
+        if (clean.len == 0) continue;
+        var dup = false;
+        for (arr.items) |v| if (v == .string and std.mem.eql(u8, v.string, clean)) { dup = true; break; };
+        if (dup) continue;
+        try arr.append(.{ .string = try arena.dupe(u8, clean) });
+    }
+    try root.object.put(arena, "disabled_providers", .{ .array = arr });
+    try writeConfigRoot(io, env, arena, root);
+}
+
+/// Removes ONE custom provider definition from `"providers"`, preserving all
+/// other fields. Returns false when no such custom entry existed. A compiled
+/// provider is never "removed" here: hiding it is `patchDisabledProviders`.
+pub fn patchRemoveCustomProvider(
+    io: std.Io,
+    env: ?*const std.process.Environ.Map,
+    id: []const u8,
+) !bool {
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var root = try readConfigRoot(io, env, arena);
+    const pv = root.object.get("providers") orelse return false;
+    if (pv != .array) return false;
+    var kept: std.json.Array = .init(arena);
+    var removed = false;
+    for (pv.array.items) |entry| {
+        var drop = false;
+        if (entry == .object) {
+            if (entry.object.get("id")) |v| {
+                if (v == .string and std.mem.eql(u8, v.string, id)) drop = true;
+            }
+        }
+        if (drop) removed = true else try kept.append(entry);
+    }
+    if (!removed) return false;
+    if (kept.items.len == 0) {
+        _ = root.object.swapRemove("providers");
+    } else {
+        try root.object.put(arena, "providers", .{ .array = kept });
+    }
+    // A default pointing at a deleted provider would be repaired by load to
+    // the built-in fallback anyway; removing the stale pointer is cleaner.
+    if (root.object.get("provider")) |v| {
+        if (v == .string and std.mem.eql(u8, v.string, id)) _ = root.object.swapRemove("provider");
+    }
+    if (root.object.get("subagent_provider")) |v| {
+        if (v == .string and std.mem.eql(u8, v.string, id)) _ = root.object.swapRemove("subagent_provider");
+    }
+    try writeConfigRoot(io, env, arena, root);
+    return true;
+}
+
 /// Patches ONLY `settings.statusline` (null removes it), preserving every
 /// other field including unknown ones. `/statusline` persists through it, so
 /// the personal footer survives a restart.
@@ -1267,4 +1365,40 @@ test "config: patching the statusline keeps every other field" {
     defer std.testing.allocator.free(gone);
     try std.testing.expect(std.mem.indexOf(u8, gone, "statusline") == null);
     try std.testing.expect(std.mem.indexOf(u8, gone, "\"effort\": \"high\"") != null);
+}
+
+test "providers: disable list and custom removal patch only their own fields" {
+    var env_map = std.process.Environ.Map.init(std.testing.allocator);
+    defer env_map.deinit();
+    const home: [:0]const u8 = "HOME=/tmp/zode-providerpatch-test\x00";
+    try env_map.putPosixBlock(.{ .slice = &.{home} });
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const dir = "/tmp/zode-providerpatch-test/.config/zode";
+    std.Io.Dir.cwd().deleteTree(io, "/tmp/zode-providerpatch-test") catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, "/tmp/zode-providerpatch-test") catch {};
+    try std.Io.Dir.cwd().createDirPath(io, dir);
+    const path = "/tmp/zode-providerpatch-test/.config/zode/config.json";
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = path,
+        .data = "{\"provider\":\"custom\",\"keep_me\":true,\"providers\":[{\"id\":\"custom\",\"base_url\":\"http://localhost/v1\"},{\"id\":\"other\",\"base_url\":\"http://localhost:2/v1\"}]}",
+    });
+
+    try patchDisabledProviders(io, &env_map, &.{ "groq", "groq", " openrouter " });
+    try std.testing.expect(try patchRemoveCustomProvider(io, &env_map, "custom"));
+    try std.testing.expect(!(try patchRemoveCustomProvider(io, &env_map, "missing")));
+
+    var ap = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ap.deinit();
+    const cfg = load(ap.allocator(), io, &env_map);
+    try std.testing.expectEqual(@as(usize, 2), cfg.disabled_providers.len);
+    try std.testing.expect(isDisabled(cfg, "groq"));
+    try std.testing.expect(isDisabled(cfg, "openrouter"));
+    try std.testing.expect(!isCustom(cfg, "custom"));
+    try std.testing.expect(isCustom(cfg, "other"));
+    const got = try std.Io.Dir.cwd().readFileAlloc(io, path, std.testing.allocator, .limited(8192));
+    defer std.testing.allocator.free(got);
+    try std.testing.expect(std.mem.indexOf(u8, got, "\"keep_me\": true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "\"id\": \"other\"") != null);
 }

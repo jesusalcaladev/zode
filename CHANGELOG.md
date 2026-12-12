@@ -36,7 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - quiet semantic roles for diagnostics and metadata chips (theme) [`41c94add`](https://github.com/jesusalcaladev/zode/commit/41c94add)
 - a bracketed language chip and diagnostic rows in tool output (blocks) [`3d5d95f1`](https://github.com/jesusalcaladev/zode/commit/3d5d95f1)
 - show what is actually running: subagents and background jobs (footer) [`5f5da9b6`](https://github.com/jesusalcaladev/zode/commit/5f5da9b6)
-- a quiet status line under the hero grid (welcome) [`1177fed7`](https://github.com/jesusalcaladev/zode/commit/1177fed7)
+- a quiet status line under the hero grid (welcome) [`ae3bde8c`](https://github.com/jesusalcaladev/zode/commit/ae3bde8c)
+- persist disabled providers and delete custom ones safely (config) [`0e35a0f9`](https://github.com/jesusalcaladev/zode/commit/0e35a0f9)
 
 ### Bug Fixes
 
