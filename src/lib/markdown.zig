@@ -1201,8 +1201,8 @@ fn constClose(line: []const u8, from: usize, needle: []const u8) ?usize {
 /// |---|---|---|
 /// | `›` | you | the only thing in the accent color, so it is always findable |
 /// | `●` | a tool ran | a filled dot reads as "something happened here" |
-/// | `│` | its output | a rail ties a body to the call above it |
-/// | `└` | the body's end | the elbow: this is the bottom of it |
+/// | `⎿` | its output (first row) | the elbow hooks the result under its call |
+/// | `│` | its output (continuation) | the rail ties the body to the call above it |
 /// | `✗` | it failed | the one glyph nobody misreads |
 /// | `·` | a notice | the smallest thing on screen, and the smallest thing it says |
 ///
@@ -1219,7 +1219,9 @@ pub fn prefix(kind: Kind) struct { text: []const u8, style: Style } {
         .info => .{ .text = "· ", .style = styles.info },
         .tool => .{ .text = "● ", .style = styles.tool_bold },
         .tool_run => .{ .text = "● ", .style = styles.tool_bold },
-        .tool_res => .{ .text = "│ ", .style = theme.gutter },
+        // The elbow: the first row of a result hooks under its call, and the
+        // wrap gutter below continues it with a plain rail.
+        .tool_res => .{ .text = "⎿ ", .style = theme.gutter },
         .diff => .{ .text = "", .style = styles.diff_ctx },
         .error_msg => .{ .text = "✗ ", .style = styles.err },
         .banner => .{ .text = "", .style = styles.banner },
@@ -2380,6 +2382,7 @@ test "the transcript has five marks and not six" {
             // Only the marks below are allowed. Anything else is a sixth glyph.
             const allowed = std.mem.eql(u8, p.text, "› ") or
                 std.mem.eql(u8, p.text, "● ") or
+                std.mem.eql(u8, p.text, "⎿ ") or
                 std.mem.eql(u8, p.text, "│ ") or
                 std.mem.eql(u8, p.text, "✗ ") or
                 std.mem.eql(u8, p.text, "· ") or

@@ -6482,7 +6482,7 @@ pub const Model = struct {
         if (text.len == 0) return;
         const shown: usize = @min(text.len, 800);
         var buf: [960]u8 = undefined;
-        const block = std.mem.print(&buf, "◇ Thinking · {d} chars\n{s}{s}", .{
+        const block = std.mem.print(&buf, "✻ Thinking · {d} chars\n{s}{s}", .{
             text.len,
             text[0..shown],
             if (text.len > shown) "…" else "",

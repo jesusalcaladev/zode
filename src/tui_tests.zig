@@ -269,7 +269,7 @@ test "the bottom furniture is exactly two rows and nothing else" {
     try std.testing.expect(m.hist_rows == h - 3);
 }
 
-test "render: tool blocks use ●/│ and the result expands" {
+test "render: tool blocks use ●/⎿ and the result expands" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -292,13 +292,14 @@ test "render: tool blocks use ●/│ and the result expands" {
         var buf: [256]u8 = undefined;
         const r = findRow(s, "read(src/tui.zig)").?;
         try std.testing.expectEqualStrings("\u{25cf} read(src/tui.zig)", std.mem.trim(u8, rowText(s, r, &buf), " "));
-        // The `⎿` is a `│`. The elbow pointed nowhere; a RAIL is a line the
-        // eye can follow down, which is what an expanded result needs to be
-        // tied to the call it came from.
+        // CHANGED ON PURPOSE: the first row carries the elbow `⎿` (it hooks
+        // under its call, like the reference), and continuation rows keep
+        // the plain rail below. The collapsed summary is a single row, so
+        // it wears the elbow.
         const r2 = findRow(s, "Read 1006 lines").?;
         // Collapsed: summary plus the ^R hint that the full transcript is
         // available.
-        try std.testing.expectEqualStrings("\u{2502} Read 1006 lines \u{b7} 3ms · ^R", std.mem.trim(u8, rowText(s, r2, &buf), " "));
+        try std.testing.expectEqualStrings("\u{23bf} Read 1006 lines \u{b7} 3ms · ^R", std.mem.trim(u8, rowText(s, r2, &buf), " "));
     }
 
     // ^R expands the full result (several lines).
@@ -2175,7 +2176,7 @@ test "reasoning: a thinking block is its own paragraph, not assistant text" {
     const row = findRow(s, "Thinking") orelse return error.TestExpectedEqual;
     var buf: [512]u8 = undefined;
     const text = rowText(s, row, &buf);
-    try std.testing.expect(std.mem.indexOf(u8, text, "◇ Thinking") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "✻ Thinking") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "chars") != null);
 }
 

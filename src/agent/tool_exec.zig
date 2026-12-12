@@ -674,7 +674,21 @@ pub fn execOneCall(
     ops.noteTool(ops.ctx);
     if (TurnStats_isReadOnlyTool(call.name)) ops.noteRead(ops.ctx);
     if (std.mem.eql(u8, call.name, "bash") and startedBackground(res)) m.bench.bg_jobs += 1;
-    const summary = ops.toolResultSummary(ops.ctx, call.name, res, arena);
+    // The diff paints BEFORE the result line, like the reference: header,
+    // diff, then a one-word `applied`. The old order (summary, then diff)
+    // said the same thing twice, once before the change and once after it.
+    var diff_shown = false;
+    if (before) |old| {
+        if (ops.filePathOf(ops.ctx, call.args_json, arena)) |pth| {
+            const after = std.Io.Dir.cwd().readFileAlloc(state.io, pth, arena, .limited(4 * 1024 * 1024)) catch {
+                s.appendToolResult(call.id, call.name, res) catch {};
+                return 1;
+            };
+            ops.pushFileDiffAndNote(ops.ctx, m, old, after, pth);
+            diff_shown = true;
+        }
+    }
+    const summary: []const u8 = if (diff_shown) "applied" else ops.toolResultSummary(ops.ctx, call.name, res, arena);
     ops.pushToolDone(ops.ctx, m, call.name, summary, ms, res, true);
     // 50.2: PostToolUseFailure is a separate event from PostToolUse so an
     // observer can react to failures without parsing the result text itself.
@@ -690,15 +704,6 @@ pub fn execOneCall(
             .tool = call.name,
             .subject = trimmed_res,
         }, state.io) catch &[_]hooks_mod.RunResult{};
-    }
-    if (before) |old| {
-        if (ops.filePathOf(ops.ctx, call.args_json, arena)) |pth| {
-            const after = std.Io.Dir.cwd().readFileAlloc(state.io, pth, arena, .limited(4 * 1024 * 1024)) catch {
-                s.appendToolResult(call.id, call.name, res) catch {};
-                return 1;
-            };
-            ops.pushFileDiffAndNote(ops.ctx, m, old, after, pth);
-        }
     }
     if (ops.filePathOf(ops.ctx, call.args_json, arena)) |pth| {
         if (tool_exec_policy.isWriteTool(call.name)) {

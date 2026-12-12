@@ -489,7 +489,7 @@ fn sceneSummary(m: *tui.Model) void {
         "zig",
         "src/lib/filerange.zig",
     );
-    m.pushToolDone("Edit", "Edit  src/lib/filerange.zig", 31, "x", true);
+    m.pushToolDone("Edit", "applied", 31, "x", true);
     m.streamStart();
     m.streamDelta("Fixed: the range parser now honours the 1-based contract, and both callers compile against it.\n");
     m.streamEnd();
