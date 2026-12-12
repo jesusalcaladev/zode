@@ -786,3 +786,28 @@ test "manager: a server whose binary is missing says the binary is missing" {
     try t.expect(std.mem.indexOf(u8, err_text.slice(), "not installed") != null);
     try t.expect(std.mem.indexOf(u8, err_text.slice(), "zode-no-such-mcp-binary") != null);
 }
+
+test "manager: the simulated boltdocs server answers search through the real client" {
+    // End to end over a real stdio process: handshake, catalogue, and a
+    // search_docs call against the fixture docs. This is the shape of the
+    // live boltdocs server, without the SaaS or a database.
+    init(t.allocator, std.testing.io, null);
+    defer shutdown();
+    try setServers(&[_]servers.Server{.{
+        .name = "boltdocs",
+        .command = &.{ "python3", "tools/fake_boltdocs_mcp.py" },
+    }});
+
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    var err_text: ErrText = .{};
+    const catalog = try list(a, &err_text);
+    try t.expect(std.mem.indexOf(u8, catalog, "search_docs") != null);
+    try t.expect(std.mem.indexOf(u8, catalog, "read_page") != null);
+
+    const found = try callTool(a, "boltdocs", "search_docs", "{\"query\":\"analytics\"}", &err_text);
+    try t.expect(std.mem.indexOf(u8, found, "guides/analytics") != null);
+    try t.expect(std.mem.indexOf(u8, found, "secreto") != null); // drafts are searchable
+}
