@@ -74,6 +74,14 @@ pub const Model = struct {
     price_prompt: f64 = 0,
     /// Price per completion token in USD.
     price_completion: f64 = 0,
+    /// Does the catalog say this model accepts function/tool calls?
+    ///
+    /// OpenRouter publishes `supported_parameters`; without the key the
+    /// answer is unknown and stays true (most providers do not publish it,
+    /// and excluding every model of theirs would empty the picker). A model
+    /// that DECLARES no tools can never drive this harness, so the pickers
+    /// and the free pool skip it instead of failing on the first turn.
+    supports_tools: bool = true,
     /// [roster] Is it really free? See `isFreeId` and `isFreeByPrice`.
     ///
     /// Before, this was decided by the consumer with `endsWith(id, "-free")`, and
@@ -291,6 +299,18 @@ pub const ModelList = struct {
     }
 };
 
+/// Does a `supported_parameters` value declare tool support? Absent or
+/// non-array means unknown, which stays true: only a published list without
+/// "tools" excludes the model.
+pub fn toolsSupported(sv: ?std.json.Value) bool {
+    const v = sv orelse return true;
+    if (v != .array) return true;
+    for (v.array.items) |param| {
+        if (param == .string and std.mem.eql(u8, param.string, "tools")) return true;
+    }
+    return false;
+}
+
 /// GET /models (OpenAI format: {"object":"list","data":[{"id":...}]}).
 pub fn listModels(
     gpa: std.mem.Allocator,
@@ -385,6 +405,8 @@ pub fn listModels(
         const free = isFreeId(id_copy) or isFreeByPrice(has_pricing, p_prompt, p_completion);
         if (free) free_count += 1;
 
+        const supports_tools = toolsSupported(entry.object.get("supported_parameters"));
+
         items[i] = .{
             .id = id_copy,
             .owned_by = owner_copy,
@@ -392,6 +414,7 @@ pub fn listModels(
             .price_prompt = p_prompt,
             .price_completion = p_completion,
             .is_free = free,
+            .supports_tools = supports_tools,
         };
     }
 
@@ -641,4 +664,16 @@ test "isVision: the match is at a word boundary" {
     try std.testing.expect(containsAtWord("openai/gpt-4o", "gpt-4o"));
     try std.testing.expect(!containsAtWord("supervised-visionless-tiny", "vision"));
     try std.testing.expect(!containsAtWord("mygpt-4o-clone", "gpt-4o"));
+}
+
+
+test "toolsSupported: a published list without tools excludes, absent stays true" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const with_tools = try std.json.parseFromSliceLeaky(std.json.Value, a, "[\"temperature\",\"tools\"]", .{});
+    try std.testing.expect(toolsSupported(with_tools));
+    const chat_only = try std.json.parseFromSliceLeaky(std.json.Value, a, "[\"temperature\"]", .{});
+    try std.testing.expect(!toolsSupported(chat_only));
+    try std.testing.expect(toolsSupported(null));
 }

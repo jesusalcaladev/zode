@@ -30,8 +30,12 @@ pub fn chooseCatalogModel(def: *const providers.ProviderDef, list: []const model
     // oldest row. The preference list is a suggestion (a retired id fails loudly
     // at the first request), and anything not present in the catalog is skipped
     // instead of guessed.
+    // A model that declares no tool support can never drive the loop, so it
+    // is skipped at every rung (the last resort below keeps it only when
+    // NOTHING in the catalog supports tools).
     for (def.preferred_models) |want| {
         for (list) |info| {
+            if (!info.supports_tools) continue;
             if (std.mem.eql(u8, info.id, want)) {
                 return .{ .model = info, .why = "one of its preferred models" };
             }
@@ -39,13 +43,17 @@ pub fn chooseCatalogModel(def: *const providers.ProviderDef, list: []const model
     }
 
     // 2. The first free model (alphabetical, so the answer is stable between
-    //    runs), else the first entry the catalog listed.
+    //    runs), else the first tool-capable entry, else the first entry.
     var best: ?models_mod.Model = null;
     for (list) |info| {
+        if (!info.supports_tools) continue;
         if (!isFree(info)) continue;
         if (best == null or std.mem.lessThan(u8, info.id, best.?.id)) best = info;
     }
     if (best) |b| return .{ .model = b, .why = "the first free model in its catalog" };
+    for (list) |info| {
+        if (info.supports_tools) return .{ .model = info, .why = "the first tool-capable model in its catalog" };
+    }
     return .{ .model = list[0], .why = "the first model in its catalog (it publishes no free ones)" };
 }
 
@@ -166,4 +174,14 @@ test "outputCapFor: the provider cap and the user's ceiling, smaller wins" {
     const bad: [:0]const u8 = "ZODE_MAX_OUTPUT_TOKENS=not-a-number\x00";
     try env3.putPosixBlock(.{ .slice = &.{bad} });
     try std.testing.expectEqual(@as(u32, 16384), outputCapFor(nvidia, &env3));
+}
+
+test "chooseCatalogModel: a free model without tools is skipped for a tool-capable one" {
+    const def = providers.byId("openrouter").?;
+    const list = [_]models_mod.Model{
+        .{ .id = "aaa/chat-only:free", .owned_by = "x", .is_free = true, .supports_tools = false },
+        .{ .id = "zzz/with-tools:free", .owned_by = "x", .is_free = true, .supports_tools = true },
+    };
+    const choice = chooseCatalogModel(def, &list) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("zzz/with-tools:free", choice.model.id);
 }

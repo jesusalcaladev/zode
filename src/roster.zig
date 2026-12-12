@@ -222,6 +222,9 @@ pub const Roster = struct {
 
             for (list.items) |mo| {
                 if (!mo.is_free) continue;
+                // A free model that cannot call tools cannot drive the loop:
+                // offering it would burn a rotation on the first turn.
+                if (!mo.supports_tools) continue;
                 // Free is not the same as usable: an aggregator's free tier is
                 // full of embeddings, image and audio models, and offering one of
                 // those as "the model to write code with" fails on the first

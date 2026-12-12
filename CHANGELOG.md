@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- skip models that cannot call tools, and show last failure (providers) [`3cca7503`](https://github.com/jesusalcaladev/zode/commit/3cca7503)
+
 ## [0.3.0-beta.10] - 2026-12-12
 
 ### Features

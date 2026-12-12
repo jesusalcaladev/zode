@@ -3150,10 +3150,16 @@ pub fn cmdProviders(m: *tui.Model) void {
         const key_state = providerKeyState(m, d);
         const active: []const u8 = if (std.mem.eql(u8, d.id, agent.cur_provider_id)) " ←" else "";
         const custom: []const u8 = if (agent.providerIsCustom(d.id)) " [custom]" else "";
+        var health_buf: [24]u8 = undefined;
+        const health: []const u8 = agent.providerLastFailure(d.id, &health_buf) orelse "";
+        const health_owned: []const u8 = if (health.len > 0)
+            std.fmt.allocPrint(defs_arena_state.allocator(), " · last failure: {s}", .{health}) catch ""
+        else
+            "";
         const line = std.fmt.allocPrint(
             m.allocator,
-            "{s:<11} {s} ({s}){s}{s}  {s}",
-            .{ d.id, d.name, key_state, active, custom, d.note },
+            "{s:<11} {s} ({s}){s}{s}{s}  {s}",
+            .{ d.id, d.name, key_state, active, custom, health_owned, d.note },
         ) catch "provider";
         m.pushInfoOwned(line);
     }

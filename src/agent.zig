@@ -6045,6 +6045,10 @@ fn errorReportOps() error_report.Ops {
 fn pushRetryNotice(m: *tui.Model, err: anyerror, attempt: usize) void {
     error_report.pushRetryNotice(m, err, attempt, errorReportOps());
 }
+pub fn providerLastFailure(id: []const u8, buf: []u8) ?[]const u8 {
+    return error_report.lastFailure(id, buf);
+}
+
 fn reportErr(m: *tui.Model, err: anyerror) void {
     error_report.reportErr(m, err, errorReportOps());
 }

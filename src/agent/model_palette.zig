@@ -124,7 +124,7 @@ fn appendProviderRow(gpa: std.mem.Allocator, items: *std.ArrayList(palette.Item)
 /// use, so the palette says which one you already have.
 fn appendModelRow(gpa: std.mem.Allocator, items: *std.ArrayList(palette.Item), provider_id: []const u8, mi: models_mod.Model, active: bool) bool {
     var hint_buf: [32]u8 = undefined;
-    const tag: []const u8 = if (mi.is_free) "free" else if (mi.context_length > 0)
+    const tag: []const u8 = if (!mi.supports_tools) "no tools" else if (mi.is_free) "free" else if (mi.context_length > 0)
         std.mem.print(&hint_buf, "{d}k", .{mi.context_length / 1024}) catch ""
     else
         "";

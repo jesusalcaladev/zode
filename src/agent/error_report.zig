@@ -43,12 +43,67 @@ pub fn pushRetryNotice(m: *tui.Model, err: anyerror, attempt: usize, ops: Ops) v
 }
 
 
+/// Last failure category per provider, for `/providers`: which connection
+/// has been failing, and how, without opening the transcript. Fixed buffers
+/// and a spin lock, like the rest of the process state here; copies out.
+const Health = struct {
+    id: [48]u8 = @splat(0),
+    id_len: u8 = 0,
+    cat: [24]u8 = @splat(0),
+    cat_len: u8 = 0,
+};
+var health_lock: std.atomic.Mutex = .unlocked;
+var health_entries: [32]Health = @splat(.{});
+var health_len: usize = 0;
+
+fn healthLock() void {
+    while (!health_lock.tryLock()) std.Thread.yield() catch {};
+}
+
+pub fn noteFailure(provider: []const u8, category: []const u8) void {
+    if (provider.len == 0) return;
+    healthLock();
+    defer health_lock.unlock();
+    for (health_entries[0..health_len]) |*h| {
+        if (std.mem.eql(u8, h.id[0..h.id_len], provider)) {
+            const n = @min(category.len, h.cat.len);
+            @memcpy(h.cat[0..n], category[0..n]);
+            h.cat_len = @intCast(n);
+            return;
+        }
+    }
+    if (health_len >= health_entries.len) return;
+    var h = &health_entries[health_len];
+    health_len += 1;
+    const ni = @min(provider.len, h.id.len);
+    @memcpy(h.id[0..ni], provider[0..ni]);
+    h.id_len = @intCast(ni);
+    const nc = @min(category.len, h.cat.len);
+    @memcpy(h.cat[0..nc], category[0..nc]);
+    h.cat_len = @intCast(nc);
+}
+
+/// Copies the last failure category for `provider` into `buf`, or null.
+pub fn lastFailure(provider: []const u8, buf: []u8) ?[]const u8 {
+    healthLock();
+    defer health_lock.unlock();
+    for (health_entries[0..health_len]) |*h| {
+        if (std.mem.eql(u8, h.id[0..h.id_len], provider)) {
+            const n = @min(h.cat_len, buf.len);
+            @memcpy(buf[0..n], h.cat[0..n]);
+            return buf[0..n];
+        }
+    }
+    return null;
+}
+
 pub fn reportErr(m: *tui.Model, err: anyerror, ops: Ops) void {
     const reason = chat.lastErrorBody();
     const gpa = m.allocator;
     {
         const f = provider_failure.classify(err, reason, ops.provider_id(), ops.model());
         analytics.record(.{ .kind = .provider, .name = @tagName(f.category), .value = 1 });
+        noteFailure(ops.provider_id(), @tagName(f.category));
     }
     switch (err) {
         error.Cancelled => {
@@ -210,3 +265,13 @@ test "the key error names a variable that EXISTS, and lists them all" {
 }
 
 
+
+test "provider health: last failure category is recorded and copied out" {
+    noteFailure("healthtestprov", "tls");
+    var buf: [24]u8 = undefined;
+    const got = lastFailure("healthtestprov", &buf) orelse return error.NoHealth;
+    try std.testing.expectEqualStrings("tls", got);
+    noteFailure("healthtestprov", "auth");
+    try std.testing.expectEqualStrings("auth", lastFailure("healthtestprov", &buf) orelse return error.NoHealth);
+    try std.testing.expect(lastFailure("never-seen-prov", &buf) == null);
+}
