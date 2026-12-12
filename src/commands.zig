@@ -3088,6 +3088,11 @@ pub fn cmdProviders(m: *tui.Model) void {
     m.pushInfo("manage: /provider disconnect|delete|disable|enable|test [id] · /providers lists state");
 }
 
+/// `/retry`: resume the last turn from the session after a provider failure.
+pub fn cmdRetry(m: *tui.Model) void {
+    agent.resumeLastTurn(m) catch |err| m.pushErrorFmt("could not resume the turn: {t}", .{err});
+}
+
 /// `/provider [disconnect|delete|disable|enable|test|connect] [id]`.
 ///
 /// No verb opens the picker, as before. The id defaults to the active
@@ -3186,6 +3191,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/history", .desc = "search and reuse a past prompt" },
     .{ .key = "/focus", .desc = "quiet transcript: hide tool and diff details" },
     .{ .key = "/model", .desc = "pick a model in a modal", .key_hint = "ctrl+p" },
+    .{ .key = "/retry", .desc = "resume the last turn after a provider failure" },
     .{ .key = "/provider", .desc = "manage a provider connection", .key_hint = "disconnect|delete|disable|enable|test [id]" },
     .{ .key = "/providers", .desc = "list providers with connection state" },
     .{ .key = "/effort", .desc = "none|minimal|low|medium|high|xhigh (no args: picker)" },

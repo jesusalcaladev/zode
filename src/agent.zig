@@ -2752,6 +2752,7 @@ fn runWorkerTurn(m: *tui.Model, user_text: []const u8, mode: ChatJob.Mode) void 
         .runPipeline = runPipeline,
         .runCodeReview = runCodeReview,
         .runNormalTurn = runNormalTurn,
+        .runResumeTurn = runResumeTurn,
     });
 }
 
@@ -2784,6 +2785,45 @@ fn runNormalTurn(m: *tui.Model, user_text: []const u8) void {
         .runAgentLoop = runAgentLoop,
         .endTurn = endTurn,
     });
+}
+
+fn noAppendUserLine(_: *tui.Model, _: []const u8) void {}
+
+/// Resumes a turn the provider cut. The user line is ALREADY in the session
+/// (that is the invariant that makes resume possible at all), so this turn
+/// must not append it again: the loop simply runs from the wire as it stands.
+fn runResumeTurn(m: *tui.Model, user_text: []const u8) void {
+    normal_turn.run(m, user_text, .{
+        .io = io_global,
+        .appendUserLine = noAppendUserLine,
+        .resetTurnBudget = resetTurnBudget,
+        .resetTurnStats = resetTurnStatsForNormalTurn,
+        .deinitTurnStats = deinitTurnStatsForNormalTurn,
+        .runAgentLoop = runAgentLoop,
+        .endTurn = endTurn,
+    });
+}
+
+/// `/retry`: continue the last turn from the session, without retyping it and
+/// without duplicating its user line. Used after a provider failure the
+/// automatic retries already gave up on.
+pub fn resumeLastTurn(m: *tui.Model) !void {
+    const s = ensureSession(m, m.allocator);
+    var last_user: ?[]const u8 = null;
+    var i: usize = s.messages.items.len;
+    while (i > 0) {
+        i -= 1;
+        const msg = s.messages.items[i];
+        if (msg.role == .user) {
+            last_user = msg.content;
+            break;
+        }
+    }
+    const text = last_user orelse {
+        m.pushError("nothing to resume: no user message in this session yet");
+        return;
+    };
+    try startTurn(m, text, ChatJob.Mode.resumed, &.{}, false);
 }
 
 /// What the loop ended with.

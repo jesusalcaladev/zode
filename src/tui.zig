@@ -15148,6 +15148,7 @@ pub fn drawQueueView(p: *Painter, width: u16, height: u16, self: *const Model) v
             .normal => "turn",
             .pipeline => "pipe",
             .review => "review",
+            .resumed => "retry",
         };
         _ = p.putClipped(8, y, mode, 7, st_mode);
         // One line per row: the first one. The full text is what Enter edits.

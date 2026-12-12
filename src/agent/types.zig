@@ -25,5 +25,5 @@ pub const ChatJob = struct {
     /// before the turn (using bash_allow_rules + permission checks).
     expand_cmdsubst: bool = false,
 
-    pub const Mode = enum { normal, pipeline, review };
+    pub const Mode = enum { normal, pipeline, review, resumed };
 };

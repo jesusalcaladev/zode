@@ -853,6 +853,7 @@ fn streamRaw(
     //    signal and everybody obeys it); only the clearing is per-turn.
     if (ctx.mirror_globals) {
         last_usage = .{};
+        main_err = .{};
         clearCancel();
     }
 
@@ -892,6 +893,13 @@ fn streamRaw(
         if (err == error.Cancelled) {
             ctx.partial = true; // the text received up to the ESC is kept
             return;
+        }
+        // A transport failure has no server body. Record THIS request's own
+        // error name now, or the global keeps the previous request's HTTP
+        // message and the report glues two failures into one line.
+        if (ctx.err.len == 0) {
+            storeErrText(&ctx.err, @errorName(err));
+            if (ctx.mirror_globals) main_err = ctx.err;
         }
         return err;
     };

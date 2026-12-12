@@ -8,6 +8,7 @@ const tui = @import("app").tui;
 const chat = @import("../chat.zig");
 const error_policy = @import("error_policy.zig");
 const providers = @import("../lib/providers.zig");
+const provider_failure = @import("../lib/provider_failure.zig");
 
 const errPhrase = error_policy.errPhrase;
 const retryNoticeText = error_policy.retryNoticeText;
@@ -119,16 +120,26 @@ pub fn reportErr(m: *tui.Model, err: anyerror, ops: Ops) void {
             });
         },
         error.RateLimited, error.Overloaded => {
-            // `errPhrase`, not `@errorName`: a person reads this line and
-            // "RateLimited" tells nobody anything. It is the same rule the retry
-            // notices already follow, and they do it right.
-            m.pushErrorFmt("{s} after several attempts: {s}", .{ errPhrase(err), reason });
+            // The structured line: category, THIS request's server words, and
+            // the next action (/retry resumes the same turn).
+            const f = provider_failure.classify(err, reason, ops.provider_id(), ops.model());
+            const line = provider_failure.format(gpa, f) orelse {
+                m.pushErrorFmt("{s} after several attempts: {s}", .{ errPhrase(err), reason });
+                return;
+            };
+            m.pushErrorOwned(line);
         },
         else => {
-            // `errPhrase` and not `@errorName`: this line is read by a person and
-            // "ServerError" tells nobody anything. And it goes out as an ERROR
-            // (red) because that is what it is.
-            m.pushErrorFmt("{s}: {s}", .{ errPhrase(err), reason });
+            // Every other failure (TLS, DNS, transport, 5xx) goes through the
+            // same classified line, so a transport error can never wear the
+            // previous request's HTTP body: `reason` here is this request's
+            // own captured detail, and empty means the phrase, not history.
+            const f = provider_failure.classify(err, reason, ops.provider_id(), ops.model());
+            const line = provider_failure.format(gpa, f) orelse {
+                m.pushErrorFmt("{s}: {s}", .{ errPhrase(err), reason });
+                return;
+            };
+            m.pushErrorOwned(line);
         },
     }
 }

@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a quiet status line under the hero grid (welcome) [`ae3bde8c`](https://github.com/jesusalcaladev/zode/commit/ae3bde8c)
 - persist disabled providers and delete custom ones safely (config) [`846bb21b`](https://github.com/jesusalcaladev/zode/commit/846bb21b)
 - manage connections from the TUI, not just paste a key (providers) [`7ef6f618`](https://github.com/jesusalcaladev/zode/commit/7ef6f618)
-- classify a provider failure once, per request (lib) [`19220f3c`](https://github.com/jesusalcaladev/zode/commit/19220f3c)
+- classify a provider failure once, per request (lib) [`b992c852`](https://github.com/jesusalcaladev/zode/commit/b992c852)
 
 ### Bug Fixes
 
@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a cancel answers every remaining tool call (agent) [`2f874ad3`](https://github.com/jesusalcaladev/zode/commit/2f874ad3)
 - the TUI's budget ladder, cancel check and exit-gate reason (headless) [`18d3e0d2`](https://github.com/jesusalcaladev/zode/commit/18d3e0d2)
 - the repetition guard, and a summary prompt that is not a lie (headless) [`6f651f87`](https://github.com/jesusalcaladev/zode/commit/6f651f87)
+- a failed request reports its own failure, and /retry resumes (provider) [`6a369d41`](https://github.com/jesusalcaladev/zode/commit/6a369d41)
 
 ### Refactors
 

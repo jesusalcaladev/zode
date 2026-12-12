@@ -44,6 +44,9 @@ fn isRetryableTransport(err: anyerror) bool {
         error.NameServerFailure,
         error.TemporaryNameServerFailure,
         error.EndOfStream,
+        error.TlsFailed,
+        error.TlsHandshakeFailed,
+        error.TlsInitializationFailed,
         error.Canceled, // io_timeout bound fired (one 'l'), not ESC
         => true,
         else => false,
@@ -198,7 +201,7 @@ pub fn errPhrase(err: anyerror) []const u8 {
         error.ModelNotFound => "model not found",
         error.InvalidUrl => "invalid url",
         error.Cancelled => "cancelled",
-        error.TlsFailed, error.TlsHandshakeFailed => "tls failed",
+        error.TlsFailed, error.TlsHandshakeFailed, error.TlsInitializationFailed => "tls failed",
         error.ConnectionFailed, error.ConnectionRefused, error.ConnectionResetByPeer => "connection failed",
         error.TemporaryNameServerFailure, error.NameServerFailure, error.UnknownHostName, error.HostLackingDnsResolver => "dns failed",
         error.ReadTimeout, error.ConnectionTimedOut => "timed out",
@@ -283,6 +286,7 @@ test "quotaVerdict: the table of the seven signals" {
     try std.testing.expect(isRetryable(error.ServerError));
     // Transport failures: the socket died, not the request. A transient reset
     // must not lose the whole turn while a 429 gets three attempts.
+    try std.testing.expect(isRetryable(error.TlsInitializationFailed));
     try std.testing.expect(isRetryable(error.ConnectionResetByPeer));
     try std.testing.expect(isRetryable(error.ConnectionRefused));
     try std.testing.expect(isRetryable(error.ReadFailed));
