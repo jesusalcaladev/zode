@@ -117,6 +117,12 @@ pub const Gate = struct {
     /// this were a bool the model would review once at the start of the turn and the
     /// harness would call the last three files "reviewed" for the rest of it.
     reviewed_writes: u32 = 0,
+    /// An INDEPENDENT review (a subagent that did not write the diff) is
+    /// required before the turn may end. Set by the caller from the turn's
+    /// strictness and `ZODE_REVIEW_GATE`; the gate only counts coverage.
+    independent_required: bool = false,
+    /// Writes a completed independent review was looking at.
+    independent_reviewed_writes: u32 = 0,
     /// A review is possible here: the project is a git repository, so there is a diff
     /// to read. Without it the gate says so and does not hold the turn — the same
     /// direction as `cannot_verify`, and for the same reason.
@@ -166,6 +172,10 @@ pub const Gate = struct {
         self.reviewed_writes = self.writes;
     }
 
+    pub fn noteIndependentReview(self: *Gate) void {
+        self.independent_reviewed_writes = self.writes;
+    }
+
     /// The suite finished, and `covers` is how many writes it was looking at.
     pub fn noteTestsCompleted(self: *Gate, v: Verdict, covers: u32) void {
         self.test_verdict = v;
@@ -185,6 +195,11 @@ pub const Gate = struct {
     /// Writes no completed review covers.
     pub fn unreviewed(self: Gate) u32 {
         return if (self.writes > self.reviewed_writes) self.writes - self.reviewed_writes else 0;
+    }
+
+    /// Writes no completed independent review covers.
+    pub fn unreviewedIndependent(self: Gate) u32 {
+        return if (self.writes > self.independent_reviewed_writes) self.writes - self.independent_reviewed_writes else 0;
     }
 
     pub fn wroteCode(self: Gate) bool {
@@ -233,6 +248,10 @@ pub const Gate = struct {
         // diff before it has fixed a compile error is a worse turn than either problem
         // alone, and it costs an iteration on top of the one the build already cost.
         if (self.reviewable and self.unreviewed() > 0) return .refused_review;
+        // The independent review after the author's own: same decision, same
+        // staleness arithmetic, because the reviewer must have seen the diff
+        // as it is now.
+        if (self.reviewable and self.independent_required and self.unreviewedIndependent() > 0) return .refused_review;
         return .end;
     }
 };
@@ -529,4 +548,29 @@ test "a red suite outranks an unread diff, and a red build outranks the suite" {
     h.noteStarted(false);
     h.noteCompleted(.failed, 1);
     try t.expectEqual(Decision.refused_failed, h.decide());
+}
+
+test "an independent review is required only when the caller asked for it" {
+    var g: Gate = .{};
+    g.checkable = true;
+    g.reviewable = true;
+    g.noteWrite();
+    g.noteStarted(false);
+    g.noteCompleted(.passed, 1);
+    g.noteReview();
+    // Not required: the author's own review ends the turn, as before.
+    try t.expectEqual(Decision.end, g.decide());
+
+    g.independent_required = true;
+    try t.expectEqual(Decision.refused_review, g.decide());
+    g.noteIndependentReview();
+    try t.expectEqual(Decision.end, g.decide());
+
+    // A later edit makes the independent review stale too.
+    g.noteWrite();
+    g.noteStarted(true);
+    g.noteCompleted(.passed, 2);
+    g.noteReview();
+    try t.expectEqual(@as(u32, 1), g.unreviewedIndependent());
+    try t.expectEqual(Decision.refused_review, g.decide());
 }

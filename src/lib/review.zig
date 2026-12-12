@@ -75,6 +75,53 @@ pub const items = [_]Item{
     },
 };
 
+/// The highest severity a review report declares, or null when it declares
+/// none. The wire format is the pipeline reviewer's: one finding per line,
+/// `SEVERITY: high|medium|low` — matched case-insensitively and by the word
+/// after the colon, so prose mentioning severity does not count.
+pub const Severity = enum { low, medium, high };
+
+fn indexOfSeverityTag(haystack: []const u8) ?usize {
+    const needle = "SEVERITY:";
+    if (haystack.len < needle.len) return null;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[i..][0..needle.len], needle)) return i;
+    }
+    return null;
+}
+
+pub fn severityOf(report: []const u8) ?Severity {
+    var best: ?Severity = null;
+    var rest = report;
+    while (indexOfSeverityTag(rest)) |at| {
+        const after = std.mem.trimStart(u8, rest[at + "SEVERITY:".len ..], " \t");
+        const word: []const u8 = blk: {
+            var end: usize = 0;
+            while (end < after.len and std.ascii.isAlphabetic(after[end])) end += 1;
+            break :blk after[0..end];
+        };
+        const sev: ?Severity = if (std.ascii.eqlIgnoreCase(word, "high"))
+            .high
+        else if (std.ascii.eqlIgnoreCase(word, "medium"))
+            .medium
+        else if (std.ascii.eqlIgnoreCase(word, "low"))
+            .low
+        else
+            null;
+        if (sev) |s| {
+            const rank = @intFromEnum(s);
+            if (best == null or rank > @intFromEnum(best.?)) best = s;
+        }
+        rest = rest[at + "SEVERITY:".len ..];
+    }
+    return best;
+}
+
+pub fn hasHighSeverity(report: []const u8) bool {
+    return severityOf(report) == .high;
+}
+
 /// The text the model reads after its own diff.
 ///
 /// It says what the harness has ALREADY done, so the model does not re-run a check the
@@ -212,4 +259,12 @@ test "a project with no git is told so, and is NOT blocked forever" {
     // never ends a turn in a non-git project, and that is a lot of projects.
     try t.expect(std.mem.indexOf(u8, notARepoText, "cannot require one") != null);
     try t.expect(std.mem.indexOf(u8, notARepoText, "not a git repository") != null);
+}
+
+test "severityOf: the highest declared severity wins, prose does not count" {
+    try t.expectEqual(Severity.high, severityOf("SEVERITY: medium: a\nSEVERITY: high: b") orelse return error.NoSev);
+    try t.expectEqual(Severity.low, severityOf("severity: low — fine") orelse return error.NoSev);
+    try t.expect(severityOf("this looks high quality overall") == null);
+    try t.expect(hasHighSeverity("SEVERITY: HIGH: breaks the build"));
+    try t.expect(!hasHighSeverity("SEVERITY: medium: tidy this up"));
 }

@@ -742,6 +742,20 @@ pub const AutoCheck = struct {
         }
     }
 
+    /// The reviewer could not run: stop requiring it THIS turn (the author's
+    /// own review still stands) instead of caging the turn on a second call
+    /// that will never answer.
+    pub fn disableIndependentReview(self: *AutoCheck) void {
+        self.gate.independent_required = false;
+    }
+
+    fn reviewRefusalText(self: *AutoCheck, gpa: std.mem.Allocator) ?[]u8 {
+        if (self.gate.independent_required and self.gate.unreviewedIndependent() > self.gate.unreviewed()) {
+            return std.fmt.allocPrint(gpa, "Your turn cannot end yet: an independent review has not run over {d} file edit(s). The harness runs it next; if it finds nothing, the turn may end.", .{self.gate.unreviewedIndependent()}) catch null;
+        }
+        return self.reviewRefusalText(gpa);
+    }
+
     fn testsFailedText(self: *AutoCheck, gpa: std.mem.Allocator) ?[]u8 {
         return std.fmt.allocPrint(
             gpa,
@@ -774,6 +788,10 @@ pub const AutoCheck = struct {
             self.review_known = true;
             self.gate.reviewable = gitRepoCached(io);
         }
+        // Independent review follows the same strictness: a goal/plan turn
+        // asks for it, `ZODE_REVIEW_GATE` overrides either way, and a quick
+        // one-file turn does not pay for a second model call unless forced.
+        self.gate.independent_required = env_mod.truthyIn(self.env, "ZODE_REVIEW_GATE", strict);
         // The suite is evidence only when the caller asked for it (a goal or a
         // plan says this is real work) or the user forced it with
         // ZODE_EXIT_TESTS. A suite the project has is also a check: it makes a
@@ -798,7 +816,7 @@ pub const AutoCheck = struct {
             // The code compiles and nobody has read the diff. It is the LAST refusal on
             // purpose: a red build is worth more than an unread diff, so by the time the
             // gate gets here the build is already accounted for.
-            .refused_review => return review_mod.missingText(gpa, self.gate.unreviewed()) catch null,
+            .refused_review => return self.reviewRefusalText(gpa),
             .refused_failed => return std.fmt.allocPrint(
                 gpa,
                 "not done: the last {s} was RED and this turn would end on code that does not build. Fix the problems, or declare `blocked` with what would unblock it.",
@@ -818,7 +836,7 @@ pub const AutoCheck = struct {
                         "Your turn cannot end yet: {s} is STILL RUNNING as job {d} and its verdict is unknown. Poll it with `bash_output` and carry on working while it goes.",
                         .{ self.labelSlice(), self.job },
                     ) catch null,
-                    .refused_review => return review_mod.missingText(gpa, self.gate.unreviewed()) catch null,
+                    .refused_review => return self.reviewRefusalText(gpa),
                     .refused_failed => return std.fmt.allocPrint(
                         gpa,
                         "not done: {s} found {d} problem(s) in the code you just wrote and this turn would end on it. Fix them, or declare `blocked`.",
