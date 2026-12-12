@@ -38,7 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - show what is actually running: subagents and background jobs (footer) [`5f5da9b6`](https://github.com/jesusalcaladev/zode/commit/5f5da9b6)
 - a quiet status line under the hero grid (welcome) [`ae3bde8c`](https://github.com/jesusalcaladev/zode/commit/ae3bde8c)
 - persist disabled providers and delete custom ones safely (config) [`846bb21b`](https://github.com/jesusalcaladev/zode/commit/846bb21b)
-- manage connections from the TUI, not just paste a key (providers) [`a3288782`](https://github.com/jesusalcaladev/zode/commit/a3288782)
+- manage connections from the TUI, not just paste a key (providers) [`7ef6f618`](https://github.com/jesusalcaladev/zode/commit/7ef6f618)
+- classify a provider failure once, per request (lib) [`19220f3c`](https://github.com/jesusalcaladev/zode/commit/19220f3c)
 
 ### Bug Fixes
 

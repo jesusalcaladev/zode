@@ -156,6 +156,7 @@ pub const selfupdate = @import("lib/selfupdate.zig");
 pub const release = @import("lib/release.zig");
 pub const memaudit = @import("lib/memaudit.zig");
 pub const archcheck = @import("lib/archcheck.zig");
+pub const provider_failure = @import("lib/provider_failure.zig");
 pub const authstore = @import("lib/authstore.zig");
 pub const json_escape = @import("lib/json_escape.zig");
 pub const textcase = @import("lib/textcase.zig");
