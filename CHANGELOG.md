@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0-beta.10] - 2026-12-12
+
 ### Features
 
-- two-tone placeholder, shell-mode bar, parked-draft chip (composer) [`258d39d1`](https://github.com/jesusalcaladev/zode/commit/258d39d1)
+- two-tone placeholder, shell-mode bar, parked-draft chip (composer) [`cd949683`](https://github.com/jesusalcaladev/zode/commit/cd949683)
+
+### Chores
+
+- record the 0.3.0-beta.10 changeset (release) [`710806d0`](https://github.com/jesusalcaladev/zode/commit/710806d0)
 
 ## [0.3.0-beta.9] - 2026-12-12
 
