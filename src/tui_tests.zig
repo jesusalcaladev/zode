@@ -1750,6 +1750,7 @@ test "status: the segments are live, whole text" {
     var m = Model.init(std.testing.allocator);
     agent.setAnswering(""); // reset globals leaked by agent tests
     agent.cur_model = "";
+    agent.setProviderId("opencode");
     defer m.deinit();
     const segs = sessionInfo(&m, arena_state.allocator()) orelse return;
     for (segs) |sg| {
@@ -1772,8 +1773,8 @@ test "status: the segments are live, whole text" {
     var saw_provider = false;
     var saw_model = false;
     for (with_model) |sg| {
-        if (std.mem.eql(u8, sg.text, "/")) saw_sep = true;
-        if (std.mem.eql(u8, sg.text, "opencode")) saw_provider = true;
+        if (std.mem.eql(u8, sg.text, " · ")) saw_sep = true;
+        if (std.mem.eql(u8, sg.text, "OpenCode")) saw_provider = true;
         if (std.mem.eql(u8, sg.text, "test")) saw_model = true;
     }
     try std.testing.expect(saw_sep);
@@ -1781,14 +1782,18 @@ test "status: the segments are live, whole text" {
     try std.testing.expect(saw_model);
 }
 
-test "status: the row is ONLY the model name in the normal case" {
-    // The row used to carry provider/model, effort, mode, tokens and ctx%.
-    // Now it shows ONLY the model name. Everything else has a command.
+test "status: the row is the provider and the model, and nothing else in the normal case" {
+    // CHANGED ON PURPOSE: the row used to carry the model alone, on the
+    // argument that everything else has a command. The provider is the
+    // exception the user paid for: a key pasted for one provider while another
+    // is active is invisible, and the 403 gets read as the model's fault.
+    // Effort, mode, tokens and ctx% are still out.
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var m = Model.init(std.testing.allocator);
     agent.setAnswering(""); // reset globals leaked by agent tests
     agent.cur_model = "";
+    agent.setProviderId("opencode");
     defer m.deinit();
 
     // Simulate a resolved model (normally done by resolveStatusModel from cache)
@@ -1803,10 +1808,11 @@ test "status: the row is ONLY the model name in the normal case" {
     for (segs) |sg| try joined.appendSlice(std.testing.allocator, sg.text);
     const all = joined.items;
 
-    // Should show the model name
+    // The provider is named, next to the model it belongs to.
+    try std.testing.expect(std.mem.indexOf(u8, all, "OpenCode") != null);
     try std.testing.expect(std.mem.indexOf(u8, all, "kimi") != null);
-    // No provider prefix, no slash, no extra info
-    for ([_][]const u8{ "ctx ", " cached", " prompt", " tok", " min", " med", " xhigh", "opencode", "/" }) |gone| {
+    // Still no effort, mode, tokens, cache or ctx noise.
+    for ([_][]const u8{ "ctx ", " cached", " prompt", " tok", " min", " med", " xhigh" }) |gone| {
         try std.testing.expect(std.mem.indexOf(u8, all, gone) == null);
     }
 }
@@ -1827,6 +1833,7 @@ test "status: the DEFAULT permission mode costs NOTHING on the row, and a deviat
     defer arena_state.deinit();
     var m = Model.init(std.testing.allocator);
     defer m.deinit();
+    agent.setProviderId("opencode");
 
     // Simulate a resolved model
     const model_name = "kimi-k2.6";
@@ -1851,18 +1858,18 @@ test "status: the DEFAULT permission mode costs NOTHING on the row, and a deviat
         );
     }
 
-    // The DEFAULT: nothing but the model name. A test for the ABSENCE of a
-    // mark is the only thing that keeps a future "just add the mode back"
-    // from silently undoing the change.
+    // The DEFAULT: the provider and the model, and no mode mark. A test for the
+    // ABSENCE of a mark is the only thing that keeps a future "just add the
+    // mode back" from silently undoing the change.
     agent.setPermMode(&m, .default);
     {
         const segs = sessionInfo(&m, arena_state.allocator()) orelse return error.TestUnexpectedResult;
         var joined: std.ArrayList(u8) = .empty;
         defer joined.deinit(std.testing.allocator);
         for (segs) |sg| try joined.appendSlice(std.testing.allocator, sg.text);
-        try std.testing.expect(std.mem.indexOf(u8, joined.items, " · ") == null);
-        try std.testing.expect(std.mem.indexOf(u8, joined.items, "opencode") == null);
-        try std.testing.expect(std.mem.indexOf(u8, joined.items, "/") == null);
+        try std.testing.expect(std.mem.indexOf(u8, joined.items, "OpenCode") != null);
+        try std.testing.expect(std.mem.indexOf(u8, joined.items, "◐") == null);
+        try std.testing.expect(std.mem.indexOf(u8, joined.items, "●") == null);
     }
 
     // A DEVIATION: the glyph, and only the glyph.
@@ -1875,8 +1882,9 @@ test "status: the DEFAULT permission mode costs NOTHING on the row, and a deviat
         // The glyph is there...
         try std.testing.expect(std.mem.indexOf(u8, joined.items, "◐") != null or
             std.mem.indexOf(u8, joined.items, "●") != null);
-        // ...and it is ONE column wide: no word, no provider, no path.
-        try std.testing.expect(std.mem.indexOf(u8, joined.items, "opencode") == null);
+        // ...and it is ONE column wide: no word, no path. The provider name
+        // stays, because it is always on the row now.
+        try std.testing.expect(std.mem.indexOf(u8, joined.items, "OpenCode") != null);
         try std.testing.expect(std.mem.indexOf(u8, joined.items, "/") == null);
         try std.testing.expect(std.mem.indexOf(u8, joined.items, "read-only") == null);
         try std.testing.expect(std.mem.indexOf(u8, joined.items, "bypass") == null);
@@ -1891,7 +1899,9 @@ test "status: the DEFAULT permission mode costs NOTHING on the row, and a deviat
         defer joined.deinit(std.testing.allocator);
         for (segs) |sg| try joined.appendSlice(std.testing.allocator, sg.text);
         try std.testing.expect(std.mem.indexOf(u8, joined.items, "◉") == null);
-        try std.testing.expect(std.mem.indexOf(u8, joined.items, " · ") == null);
+        // Provider · model is still two segments, so one separator is there;
+        // what must NOT appear is a second one for the mode.
+        try std.testing.expect(std.mem.count(u8, joined.items, " · ") == 1);
     }
     // …and the chip is in the composer's footer, on the left, in the accent.
     {
@@ -4225,6 +4235,7 @@ test "status: the token counters moved to /context and are off the row" {
     var m = Model.init(std.testing.allocator);
     agent.setAnswering(""); // reset globals leaked by agent tests
     agent.cur_model = "";
+    agent.setProviderId("opencode");
     defer m.deinit();
     agent.cacheSessionStatsForTest().* = .{};
     agent.cacheSessionStatsForTest().record(.{ .prompt = 1000, .cached = 900, .completion = 100 });
@@ -4234,7 +4245,7 @@ test "status: the token counters moved to /context and are off the row" {
     var joined: std.ArrayList(u8) = .empty;
     defer joined.deinit(std.testing.allocator);
     for (segs) |sg| try joined.appendSlice(std.testing.allocator, sg.text);
-    try std.testing.expect(std.mem.indexOf(u8, joined.items, "opencode") != null);
+    try std.testing.expect(std.mem.indexOf(u8, joined.items, "OpenCode") != null);
     for ([_][]const u8{ "ctx ", "cached", "prompt", " tok" }) |gone| {
         try std.testing.expect(std.mem.indexOf(u8, joined.items, gone) == null);
     }

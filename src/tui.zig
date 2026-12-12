@@ -16705,6 +16705,20 @@ fn shortCount(buf: []u8, n: u64) []const u8 {
 pub fn sessionInfo(m: *Model, arena: std.mem.Allocator) ?[]const InfoSeg {
     var out: std.ArrayList(InfoSeg) = .empty;
 
+    // The provider the turn is talking to, BEFORE the model.
+    //
+    // The row used to carry the model alone, and the documented reason was
+    // "everything else has a command". That is wrong for this one: a key
+    // pasted for one provider while the active one is another is invisible,
+    // and the user reads the 403 as the model's fault. The name is the
+    // provider's own (`OpenRouter`), not the id, because this row is read at a
+    // glance and not parsed.
+    const pdef = agent.activeProviderDef(m.environ orelse agent.environ_global);
+    if (pdef.name.len > 0) {
+        out.append(arena, .{ .text = pdef.name, .style = theme.ink3 }) catch return null;
+        out.append(arena, .{ .text = " · ", .style = theme.line }) catch return null;
+    }
+
     // The model that will answer.
     const shown_model = shownModelName(m);
 
