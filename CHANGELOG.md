@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- role rails, a closing summary card, and a subagent wave header (tui) [`d07bc8ef`](https://github.com/jesusalcaladev/zode/commit/d07bc8ef)
+
 ## [0.3.0-beta.8] - 2026-12-12
 
 ### Bug Fixes

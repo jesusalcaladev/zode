@@ -576,15 +576,25 @@ pub fn buildLinesBase(
         for (blk.lines) |src| {
             var cells: std.ArrayList(CellRun) = .empty;
             if (first_line) {
-                const pre = md.prefix(para.kind);
-                var pit = vaxis.unicode.graphemeIterator(pre.text);
-                while (pit.next()) |pg| {
-                    const pb = pg.bytes(pre.text);
-                    try cells.append(pa, .{
-                        .text = pb,
-                        .w = theme.graphemeWidth(ctx, pb),
-                        .style = pre.style,
-                    });
+                if (para.kind == .user) {
+                    // The user's rail: `▌›` in the accent, and the wrap below
+                    // continues it with `▌` in brand on every row. A short
+                    // user message ("done!") can no longer be misread as a
+                    // tool result sitting under the assistant's prose.
+                    try cells.append(pa, .{ .text = "\u{258c}", .w = 1, .style = theme.brand });
+                    try cells.append(pa, .{ .text = "\u{203a}", .w = 1, .style = theme.user });
+                    try cells.append(pa, .{ .text = " ", .w = 1, .style = .{} });
+                } else {
+                    const pre = md.prefix(para.kind);
+                    var pit = vaxis.unicode.graphemeIterator(pre.text);
+                    while (pit.next()) |pg| {
+                        const pb = pg.bytes(pre.text);
+                        try cells.append(pa, .{
+                            .text = pb,
+                            .w = theme.graphemeWidth(ctx, pb),
+                            .style = pre.style,
+                        });
+                    }
                 }
                 first_line = false;
             }
@@ -618,9 +628,10 @@ pub fn buildLinesBase(
                 }
             }
             const avail = width;
-            const gutter: ?vaxis.Style = if (blk.kind == .diff) null else theme.gutter;
-            const indent: u16 = if (blk.kind == .diff) diffRowIndent(cells.items) else 2;
-            try wrapCellsGutter(pa, &lines, cells.items, avail, indent, gutter, blk.kind != .diff);
+            const gutter: ?vaxis.Style = if (blk.kind == .diff) null else if (para.kind == .user) theme.brand else theme.gutter;
+            const gutter_glyph: []const u8 = if (para.kind == .user) "\u{258c}" else "\u{2502}";
+            const indent: u16 = if (blk.kind == .diff) diffRowIndent(cells.items) else if (para.kind == .user) 3 else 2;
+            try wrapCellsGutter(pa, &lines, cells.items, avail, indent, gutter, gutter_glyph, blk.kind != .diff);
         }
     }
 

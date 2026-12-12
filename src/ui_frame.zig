@@ -107,6 +107,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "statusline", .fill = sceneStatusline },
         .{ .name = "dashboard", .fill = sceneDashboard },
         .{ .name = "integrations", .fill = sceneIntegrations },
+        .{ .name = "summary", .fill = sceneSummary },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -455,6 +456,29 @@ fn sceneCompact(m: *tui.Model) void {
 }
 
 /// The integrations board: every connection zode can make, on one screen.
+/// A finished task: the user's rail, two tool pairs, the model's answer,
+/// and the closing card every harness owes at the end of a task.
+fn sceneSummary(m: *tui.Model) void {
+    m.pushHeader(.idle);
+    m.pushKind(.user, "fix the parser and run the tests");
+    m.pushToolStart("Read", "src/lib/filerange.zig");
+    m.toolRunEnd();
+    m.pushToolDone("Read", "Read 142 lines", 9, "src/lib/filerange.zig\n  142 lines\n", true);
+    m.pushToolStart("Edit", "src/lib/filerange.zig");
+    m.toolRunEnd();
+    _ = m.pushDiffLang(
+        "const r = parse(\"40-120\");\n",
+        "const r = parseRange(\"40-120\").?;\n",
+        "zig",
+        "src/lib/filerange.zig",
+    );
+    m.pushToolDone("Edit", "Edit  src/lib/filerange.zig", 31, "x", true);
+    m.streamStart();
+    m.streamDelta("Fixed: the range parser now honours the 1-based contract, and both callers compile against it.\n");
+    m.streamEnd();
+    m.pushInfo("Done \u{b7} 48.2s \u{b7} 12 tools \u{b7} 84k tok (51% cached)\nFiles: src/lib/filerange.zig (+12 \u{2212}4) \u{b7} /file board\nEvidence: tested");
+}
+
 fn sceneIntegrations(m: *tui.Model) void {
     m.pushHeader(.idle);
     m.pushKind(.user, "show me everything zode can connect to");

@@ -16,6 +16,9 @@ pub const Ctx = struct {
     stats: *turn_stats_mod.TurnStats,
     ctx_used: *const fn () i64,
     cache_hit: *const fn () u8,
+    /// The word for what the harness actually proved this turn ("tested",
+    /// "typechecked", ...), or null when nothing was proven. Static text.
+    proof_word: *const fn (*tui.Model) ?[]const u8,
 };
 
 pub fn pushTurnSummary(m: *tui.Model, ctx: Ctx) void {
@@ -36,34 +39,41 @@ pub fn pushTurnSummary(m: *tui.Model, ctx: Ctx) void {
     const plan_now = m.planCopy();
     if (plan_now.allDone()) m.clearPlan();
 
-    // Execution stats are footer chrome, not transcript. In quiet output an
-    // ordinary answer ends with NO `⏺ Done · 0 tools · …` line: that line was
-    // the thing that made zode look like a tool log instead of an answer.
-    // `ZODE_QUIET_OUTPUT=0` restores the old, verbose paragraph.
-    if (m.quiet_output) {
-        if (s.files.items.len == 0 and s.yolo_open.items.len == 0 and s.denied == 0) return;
-        var quiet_buf: [192]u8 = undefined;
-        const board_hint: []const u8 = if (s.files.items.len > 0) " · /file board" else "";
-        var dur_buf: [24]u8 = undefined;
-        const dur = duration.format(&dur_buf, ms);
-        const compact = std.mem.print(&quiet_buf, "Turn: {d} file{s} changed · {s}{s}", .{
-            s.files.items.len,
-            if (s.files.items.len == 1) "" else "s",
-            dur,
-            board_hint,
-        }) catch return;
-        m.pushFeedback(compact);
-        var detail_buf: [512]u8 = undefined;
-        const detail = s.detailLine(&detail_buf) catch return;
-        if (detail.len > 0) m.pushFeedback(detail);
-    } else {
-        var line_buf: [256]u8 = undefined;
-        const line = s.summaryLine(&line_buf, ms, ctx.ctx_used(), ctx.cache_hit()) catch return;
-        m.pushInfo(line);
-        if (s.files.items.len == 0 and s.yolo_open.items.len == 0) return;
-        var detail_buf: [512]u8 = undefined;
-        const detail = s.detailLine(&detail_buf) catch return;
-        if (detail.len > 0) m.pushInfo(detail);
+    // The closing card: ONE paragraph, because the old shape (a Done line, a
+    // blank row, a detail line) read as three unrelated notices. In quiet
+    // output an ordinary answer still ends with no card at all — only a turn
+    // that changed something earns one. Verbose keeps its always-on line,
+    // now as the card's first line.
+    if (m.quiet_output and s.files.items.len == 0 and s.yolo_open.items.len == 0 and s.denied == 0) return;
+    {
+        var card_buf: [1024]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&card_buf);
+        if (m.quiet_output) {
+            var dur_buf: [24]u8 = undefined;
+            const dur = duration.format(&dur_buf, ms);
+            w.print("Done · {s} · {d} tool{s}", .{ dur, s.tools, if (s.tools == 1) "" else "s" }) catch return;
+            if (s.denied > 0) w.print(" · {d} denied", .{s.denied}) catch {};
+            const hit = ctx.cache_hit();
+            if (hit > 0) w.print(" · {d}% cached", .{hit}) catch {};
+        } else {
+            var line_buf: [256]u8 = undefined;
+            const line = s.summaryLine(&line_buf, ms, ctx.ctx_used(), ctx.cache_hit()) catch return;
+            w.writeAll(line) catch return;
+        }
+        if (s.files.items.len > 0) {
+            var detail_buf: [512]u8 = undefined;
+            const detail = s.detailLine(&detail_buf) catch "";
+            w.writeAll("\nFiles: ") catch {};
+            w.writeAll(detail) catch {};
+            if (s.lines_added > 0 or s.lines_removed > 0) {
+                w.print(" (+{d} \u{2212}{d})", .{ s.lines_added, s.lines_removed }) catch {};
+            }
+            w.writeAll(" · /file board") catch {};
+        }
+        if (ctx.proof_word(m)) |word| {
+            w.print("\nEvidence: {s}", .{word}) catch {};
+        }
+        m.pushInfo(w.buffered());
     }
 
     // The questions nobody answered, in the summary.

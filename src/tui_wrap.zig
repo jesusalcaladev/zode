@@ -14,7 +14,7 @@ pub fn wrapCells(
     width: u16,
     indent: u16,
 ) !void {
-    return wrapCellsGutter(pa, lines, cells, width, indent, null, false);
+    return wrapCellsGutter(pa, lines, cells, width, indent, null, "\u{2502}", false);
 }
 
 /// `wrapCells` with a visible GUTTER on the continuation rows.
@@ -31,6 +31,7 @@ pub fn wrapCellsGutter(
     width: u16,
     indent: u16,
     gutter: ?vaxis.Style,
+    gutter_glyph: []const u8,
     word_wrap: bool,
 ) !void {
     if (cells.len == 0) {
@@ -60,7 +61,7 @@ pub fn wrapCellsGutter(
                 }
             }
             const safe_line_used: u16 = if (line_used > std.math.maxInt(u16)) std.math.maxInt(u16) else @intCast(line_used);
-            try appendContinuation(pa, lines, cells[start..split], safe_line_used, if (first) 0 else ind_w, if (first) null else gutter);
+            try appendContinuation(pa, lines, cells[start..split], safe_line_used, if (first) 0 else ind_w, if (first) null else gutter, gutter_glyph);
             start = split;
             first = false;
             used = 0;
@@ -73,7 +74,7 @@ pub fn wrapCellsGutter(
             const cw_next: usize = @intCast(@min(c.w, next_limit));
             if (used > 0 and used + cw_next > next_limit) {
                 const safe_used: u16 = if (used > std.math.maxInt(u16)) std.math.maxInt(u16) else @intCast(used);
-                try appendContinuation(pa, lines, cells[start..i], safe_used, ind_w, gutter);
+                try appendContinuation(pa, lines, cells[start..i], safe_used, ind_w, gutter, gutter_glyph);
                 start = i;
                 used = 0;
             }
@@ -85,7 +86,7 @@ pub fn wrapCellsGutter(
         }
     }
     const safe_used_final: u16 = if (used > std.math.maxInt(u16)) std.math.maxInt(u16) else @intCast(used);
-    try appendContinuation(pa, lines, cells[start..], safe_used_final, if (first) 0 else ind_w, if (first) null else gutter);
+    try appendContinuation(pa, lines, cells[start..], safe_used_final, if (first) 0 else ind_w, if (first) null else gutter, gutter_glyph);
 }
 
 /// Appends a line to the array, with `pad` indent columns at the start.
@@ -100,6 +101,7 @@ pub fn appendContinuation(
     used: u16,
     pad: u16,
     gutter: ?vaxis.Style,
+    gutter_glyph: []const u8,
 ) !void {
     if (pad == 0) {
         try lines.append(pa, .{ .cells = cells, .w = used });
@@ -111,7 +113,7 @@ pub fn appendContinuation(
         // The gutter is the FIRST indent column and it is a `│`; the rest stay
         // blank so the text still lines up with the first row.
         const cell_style: vaxis.Style = if (gutter != null and i == 0) gutter.? else .{};
-        const text: []const u8 = if (gutter != null and i == 0) "\u{2502}" else " ";
+        const text: []const u8 = if (gutter != null and i == 0) gutter_glyph else " ";
         try out.append(pa, .{ .text = text, .w = 1, .style = cell_style });
     }
     try out.appendSlice(pa, cells);
@@ -167,7 +169,7 @@ test "appendContinuation: a zero pad keeps the caller's runs" {
     const a = arena.allocator();
     const cells = [_]CellRun{.{ .text = "x", .w = 1, .style = .{} }};
     var lines: std.ArrayList(PLine) = .empty;
-    try appendContinuation(a, &lines, &cells, 1, 0, null);
+    try appendContinuation(a, &lines, &cells, 1, 0, null, "\u{2502}");
     try std.testing.expectEqual(@as(usize, 1), lines.items.len);
     try std.testing.expectEqual(@as(usize, 1), lines.items[0].cells.len);
 }

@@ -3528,6 +3528,11 @@ fn turnSummaryCtx() turn_summary.Ctx {
         .stats = &turn_stats,
         .ctx_used = struct { fn f() i64 { return ctx_used; } }.f,
         .cache_hit = cacheHitPct,
+        .proof_word = struct {
+            fn f(mm: *tui.Model) ?[]const u8 {
+                return mm.auto_check.proofPhrase();
+            }
+        }.f,
     };
 }
 fn pushTurnSummary(m: *tui.Model) void {
@@ -4972,6 +4977,15 @@ fn runTaskBatch(
         return .{ .ok = ok, .denied = 0 };
     };
     var malformed: usize = 0;
+    if (n > 1) {
+        // The wave header in the thread itself: the footer count alone made
+        // parallel subagents indistinguishable from one slow tool.
+        const wave = std.fmt.allocPrint(m.allocator, "*{d} subagents in parallel*", .{n}) catch null;
+        if (wave) |wv| {
+            defer m.allocator.free(wv);
+            m.pushKindEx(.tool_run, wv, m.quiet_output and !m.tool_lines_visible);
+        }
+    }
     for (t.calls.items[from..to]) |call| {
         const arg = toolArgSummary(call.name, call.args_json, arena);
         m.pushToolStart(call.name, arg);
