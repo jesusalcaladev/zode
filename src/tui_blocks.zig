@@ -44,6 +44,51 @@ fn appendTextRun(
     }
 }
 
+/// `[zig]` — the chip TEXT, composed from the label and (when enabled) the
+/// Nerd Font icon. Bracketed: a tag reads as a tag, not as a sentence.
+pub fn langChipText(raw_lang: []const u8, nerd_icons: bool, buf: []u8) []const u8 {
+    const chip = lang_icons.lookup(raw_lang, nerd_icons);
+    if (chip.label.len == 0) return "";
+    var used: usize = 0;
+    if (chip.icon) |icon| {
+        if (used + icon.len + 1 <= buf.len) {
+            @memcpy(buf[used..][0..icon.len], icon);
+            used += icon.len;
+            buf[used] = ' ';
+            used += 1;
+        }
+    }
+    const n = @min(chip.label.len, buf.len -| used);
+    @memcpy(buf[used..][0..n], chip.label[0..n]);
+    return buf[0 .. used + n];
+}
+
+/// A diagnostic line from a `bash` result: `path:line:col: error: message`.
+/// Matched strictly, so prose mentioning a file does not become a diagnostic.
+pub fn isDiagnosticLine(line: []const u8) bool {
+    var i: usize = 0;
+    while (i < line.len and line[i] != ' ' and line[i] != '\t' and line[i] != ':') : (i += 1) {}
+    if (i == 0) return false;
+    if (i < line.len and line[i] == ':') {
+        var j = i + 1;
+        if (j >= line.len or !std.ascii.isDigit(line[j])) return false;
+        while (j < line.len and std.ascii.isDigit(line[j])) j += 1;
+        if (j < line.len and line[j] == ':') {
+            var k = j + 1;
+            if (k < line.len and std.ascii.isDigit(line[k])) {
+                while (k < line.len and std.ascii.isDigit(line[k])) k += 1;
+                if (k < line.len and line[k] == ':') {
+                    const rest = std.mem.trimStart(u8, line[k + 1 ..], " ");
+                    return std.mem.startsWith(u8, rest, "error") or
+                        std.mem.startsWith(u8, rest, "warning") or
+                        std.mem.startsWith(u8, rest, "note");
+                }
+            }
+        }
+    }
+    return false;
+}
+
 /// Optional language chip row: `│ ` + [icon + space] + label + padding + ` │`.
 /// The icon comes from Nerd Fonts when enabled; the label is always shown.
 fn appendLangChipLine(
@@ -54,25 +99,31 @@ fn appendLangChipLine(
     box_w: u16,
     nerd_icons: bool,
 ) !void {
-    const chip = lang_icons.lookup(raw_lang, nerd_icons);
-    if (chip.label.len == 0) return;
+    var probe: [32]u8 = undefined;
+    if (langChipText(raw_lang, nerd_icons, &probe).len == 0) return;
 
+    _ = ctx;
     var cells: std.ArrayList(CellRun) = .empty;
     try cells.append(pa, .{ .text = "\u{2502} ", .w = 2, .style = theme.code_border }); // │
 
     // Budget inside the box: left `│ ` (2) + content + right ` │` (2).
+    // Bracketed, quiet ink: a tag a reader scans past, never a second topic.
     var remaining: u16 = box_w -| 4;
-    if (chip.icon) |icon| {
-        try appendTextRun(pa, ctx, &cells, icon, theme.code_lang, &remaining);
-        if (remaining > 0) {
-            try cells.append(pa, .{ .text = " ", .w = 1, .style = theme.code_lang });
+    try cells.append(pa, .{ .text = "[", .w = 1, .style = theme.chip_rail });
+    remaining -|= 1;
+    {
+        var buf: [32]u8 = undefined;
+        const text = langChipText(raw_lang, nerd_icons, &buf);
+        for (text) |c| {
+            if (remaining == 0) break;
+            const one = try pa.alloc(u8, 1);
+            one[0] = c;
+            try cells.append(pa, .{ .text = one, .w = 1, .style = theme.chip_text });
             remaining -= 1;
         }
-    } else {
-        try cells.append(pa, .{ .text = "\u{259A} ", .w = 2, .style = theme.code_lang }); // ▚  (fallback marker)
-        remaining -|= 2;
     }
-    try appendTextRun(pa, ctx, &cells, chip.label, theme.code_lang, &remaining);
+    try cells.append(pa, .{ .text = "]", .w = 1, .style = theme.chip_rail });
+    remaining -|= 1;
 
     // Pad to align the closing border with code rows: `│ ` + content + pad + ` │` = box_w.
     while (remaining > 0) : (remaining -= 1) {
@@ -521,7 +572,7 @@ pub fn buildLinesBase(
             continue;
         }
 
-        // ── prose / table (unchanged) ───────────────────────────────────────
+        // ── prose / table ───────────────────────────────────────────────────
         for (blk.lines) |src| {
             var cells: std.ArrayList(CellRun) = .empty;
             if (first_line) {
@@ -537,6 +588,15 @@ pub fn buildLinesBase(
                 }
                 first_line = false;
             }
+            // A build diagnostic INSIDE a tool result paints as a diagnostic,
+            // not as prose: the severity word carries the error (styled by the
+            // parser), and the location travels as a hyperlink the user can
+            // open. The match is strict (`isDiagnosticLine`), so prose stays
+            // prose.
+            var row_text_buf: std.ArrayList(u8) = .empty;
+            defer row_text_buf.deinit(pa);
+            for (src) |seg| row_text_buf.appendSlice(pa, seg.text) catch {};
+            const diagnostic = para.kind == .tool_res and isDiagnosticLine(row_text_buf.items);
             for (src) |seg| {
                 const spans = detectLinks(pa, seg.text);
                 var it = vaxis.unicode.graphemeIterator(seg.text);
@@ -546,10 +606,12 @@ pub fn buildLinesBase(
                     // A markdown `[label](url)` carries its target on the
                     // segment; bare URLs are still found by detectLinks.
                     const uri = seg.link orelse linkForOffset(spans, off);
+                    var st = seg.style;
+                    if (diagnostic) st = theme.diag;
                     try cells.append(pa, .{
                         .text = b,
                         .w = theme.graphemeWidth(ctx, b),
-                        .style = seg.style,
+                        .style = st,
                         .link = if (uri) |u| .{ .uri = u } else .{},
                         .match = searchHitAt(seg.text, off, search),
                     });
@@ -577,13 +639,30 @@ test "buildLinesBase: a prose paragraph becomes at least one painted row" {
     const ctx: vxfw.DrawContext = .{ .arena = a, .min = .{}, .max = .{}, .cell_size = .{} };
     var para = Para{ .kind = .user, .text = "hello world" };
     const lines = try buildLinesBase(a, ctx, &para, 40, false, null);
-    try std.testing.expect(lines.len >= 1);
-    try std.testing.expect(lines[0].w > 0);
+    try @import("std").testing.expect(lines.len >= 1);
+    try @import("std").testing.expect(lines[0].w > 0);
 }
 
 test "buildLinesBase: preview budgets are shared with the facade" {
-    try std.testing.expectEqual(tui.code_preview_lines, code_preview_lines);
-    try std.testing.expectEqual(tui.code_preview_head, code_preview_head);
-    try std.testing.expectEqual(tui.code_preview_tail, code_preview_tail);
-    try std.testing.expectEqual(tui.diff_preview_lines, diff_preview_lines);
+    try @import("std").testing.expectEqual(tui.code_preview_lines, code_preview_lines);
+    try @import("std").testing.expectEqual(tui.code_preview_head, code_preview_head);
+    try @import("std").testing.expectEqual(tui.code_preview_tail, code_preview_tail);
+    try @import("std").testing.expectEqual(tui.diff_preview_lines, diff_preview_lines);
+}
+
+test "langChipText: bracketed label, blank for an unknown language" {
+    var buf: [32]u8 = undefined;
+    const got = langChipText("zig", false, &buf);
+    try @import("std").testing.expect(got.len > 0);
+    try @import("std").testing.expect(std.mem.indexOf(u8, got, "zig") != null);
+    try @import("std").testing.expectEqualStrings("", langChipText("", false, &buf));
+}
+
+test "isDiagnosticLine: only file:line:col severity lines count" {
+    try @import("std").testing.expect(isDiagnosticLine("src/lib/x.zig:12:5: error: expected type 'void'"));
+    try @import("std").testing.expect(isDiagnosticLine("build.zig:1:19: warning: unused variable"));
+    // Prose that merely mentions a file is not a diagnostic.
+    try @import("std").testing.expect(!isDiagnosticLine("Exit: 0 (exit=0)"));
+    try @import("std").testing.expect(!isDiagnosticLine("Stdout"));
+    try @import("std").testing.expect(!isDiagnosticLine("see src/lib/x.zig:12 for details"));
 }

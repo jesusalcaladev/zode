@@ -33,7 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - named registers a-z and a correct dot-repeat for objects (vim) [`69f746eb`](https://github.com/jesusalcaladev/zode/commit/69f746eb)
 - a turn the exit gate cut still ends with the model's word (loop) [`4e247d11`](https://github.com/jesusalcaladev/zode/commit/4e247d11)
 - the active provider is named next to the model (footer) [`3d887391`](https://github.com/jesusalcaladev/zode/commit/3d887391)
-- quiet semantic roles for diagnostics and metadata chips (theme) [`b23b6ebc`](https://github.com/jesusalcaladev/zode/commit/b23b6ebc)
+- quiet semantic roles for diagnostics and metadata chips (theme) [`41c94add`](https://github.com/jesusalcaladev/zode/commit/41c94add)
+- a bracketed language chip and diagnostic rows in tool output (blocks) [`7f18c606`](https://github.com/jesusalcaladev/zode/commit/7f18c606)
 
 ### Bug Fixes
 
