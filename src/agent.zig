@@ -2873,6 +2873,57 @@ fn applyNaturalTurnEndChecks(
 const LoopGuardAction = loop_guards.LoopGuardAction;
 const ExitGateAction = loop_guards.ExitGateAction;
 
+/// One independent review of this turn's diff: a read-only `verify`
+/// subagent that did not write the change, answering in the severity wire
+/// format. Owned by the caller; null when there is no diff to review or the
+/// reviewer could not run (the gate then fails open, visibly).
+fn runIndependentReview(m: *tui.Model, gpa: std.mem.Allocator) ?[]u8 {
+    const files = turn_stats.files.items;
+    if (files.len == 0) return null;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var argv: std.ArrayList(u8) = .empty;
+    argv.appendSlice(arena, "git diff --") catch return null;
+    for (files) |f| {
+        argv.append(arena, ' ') catch {};
+        argv.appendSlice(arena, f) catch {};
+    }
+    const r = bg_tool.runForeground(arena, io_global, argv.items, 20, 64 * 1024) catch return null;
+    if (r.stdout.len == 0) return null;
+    if (std.mem.startsWith(u8, r.stdout, "fatal:") or std.mem.startsWith(u8, r.stderr, "fatal:")) return null;
+
+    const objective = blk: {
+        const o = m.plan.objectiveOf();
+        if (o.len > 0) break :blk o;
+        const g = m.goal.objective();
+        if (g.len > 0) break :blk g;
+        break :blk "(the user's request)";
+    };
+    const prompt = std.fmt.allocPrint(arena,
+        \\You are an independent reviewer. You did not write this diff; do not defend it.
+        \\Objective: {s}
+        \\
+        \\Review the diff below against that objective. Output ONLY findings, one per line, in exactly this format:
+        \\SEVERITY: high|medium|low: file:line — problem and why it matters
+        \\Use high only for a bug, a broken contract, a weakened test, or code that does not do what the objective asks. If there are no findings, output exactly one line: SEVERITY: low: no findings
+        \\
+        \\Diff:
+        \\{s}
+    , .{ objective, r.stdout }) catch return null;
+
+    const task = subagent_mod.Task{
+        .description = "independent review of this turn's diff",
+        .prompt = prompt,
+        .role = "verify",
+    };
+    var rep = subagent_mod.Report{};
+    const text = runSubagent(m, task, &rep);
+    if (std.mem.startsWith(u8, text, "The subagent could not run")) return null;
+    return gpa.dupe(u8, text) catch null;
+}
+
 fn loopGuardsOps() loop_guards.UiOps {
     const S = struct {
         fn pushGateLimit(m: *tui.Model, limit: u8) void {
@@ -2887,8 +2938,14 @@ fn loopGuardsOps() loop_guards.UiOps {
         .appendHarnessPrompt = appendHarnessPrompt,
         .pushError = pushError,
         .pushErrorOwned = pushErrorOwned,
+        .pushInfo = struct {
+            fn f(m_: *tui.Model, text: []const u8) void {
+                m_.pushInfo(text);
+            }
+        }.f,
         .pushGateLimit = S.pushGateLimit,
         .pushRepeatStop = S.pushRepeatStop,
+        .runIndependentReview = runIndependentReview,
     };
 }
 

@@ -2,6 +2,7 @@ const std = @import("std");
 const tui = @import("app").tui;
 const goal_mod = @import("../lib/goal.zig");
 const repeats_mod = @import("../lib/repeat_guard.zig");
+const review_mod = @import("../lib/review.zig");
 
 pub const LoopGuardAction = enum { proceed, continue_loop, break_loop };
 pub const ExitGateAction = enum { proceed, continue_loop, break_loop };
@@ -11,8 +12,13 @@ pub const UiOps = struct {
     appendHarnessPrompt: *const fn (*tui.Model, []const u8) void,
     pushError: *const fn (*tui.Model, []const u8) void,
     pushErrorOwned: *const fn (*tui.Model, []u8) void,
+    pushInfo: *const fn (*tui.Model, []const u8) void,
     pushGateLimit: *const fn (*tui.Model, u8) void,
     pushRepeatStop: *const fn (*tui.Model, []const u8) void,
+    /// One independent review of this turn's diff, owned by the caller, or
+    /// null when no reviewer could run (no diff, provider down). Null is a
+    /// fail-open with a visible note, never a silent pass.
+    runIndependentReview: *const fn (*tui.Model, std.mem.Allocator) ?[]u8,
 };
 
 /// Stop hook guard: may claim the turn only after exit gate passes.
@@ -70,7 +76,39 @@ pub fn applyExitGateCheck(
     // project's own test suite as evidence. A quick one-file turn does not pay
     // for it unless ZODE_EXIT_TESTS forces it.
     const strict = m.goal.isOpen() or !m.plan.isEmpty();
-    if (m.auto_check.exitGate(&m.bg, m.allocator, ops.io, strict)) |refusal| {
+    var refusal_opt = m.auto_check.exitGate(&m.bg, m.allocator, ops.io, strict);
+    // The independent review, taken at the moment the gate is only waiting on
+    // a review. A high-severity verdict becomes the refusal (the model reads
+    // the findings and fixes the CODE); a clean verdict counts for both
+    // reviews; no verdict at all degrades visibly to the author's own review
+    // instead of caging the turn on a second call that never answered.
+    if (refusal_opt != null and
+        m.auto_check.gate.decide() == .refused_review and
+        m.auto_check.gate.independent_required and
+        m.auto_check.gate.unreviewedIndependent() > 0)
+    {
+        m.allocator.free(refusal_opt.?);
+        refusal_opt = null;
+        if (ops.runIndependentReview(m, m.allocator)) |report| {
+            defer m.allocator.free(report);
+            if (review_mod.hasHighSeverity(report)) {
+                refusal_opt = std.fmt.allocPrint(m.allocator, "independent review found high-severity problems in this turn's diff:\n{s}\nFix the code (never the tests), then let the checks run again.", .{report}) catch null;
+            } else if (review_mod.severityOf(report) == null) {
+                ops.pushInfo(m, "independent review returned no verdict; falling back to your own review");
+                m.auto_check.disableIndependentReview();
+                refusal_opt = m.auto_check.exitGate(&m.bg, m.allocator, ops.io, strict);
+            } else {
+                m.auto_check.gate.noteIndependentReview();
+                m.auto_check.gate.noteReview();
+                refusal_opt = m.auto_check.exitGate(&m.bg, m.allocator, ops.io, strict);
+            }
+        } else {
+            ops.pushInfo(m, "independent review unavailable; falling back to your own review");
+            m.auto_check.disableIndependentReview();
+            refusal_opt = m.auto_check.exitGate(&m.bg, m.allocator, ops.io, strict);
+        }
+    }
+    if (refusal_opt) |refusal| {
         // A `met` that the code contradicts goes back to open.
         if (m.goal.status == goal_mod.Status.met) m.goal.status = goal_mod.Status.none;
         // The wire of every iteration is the session. A refusal shown only in
@@ -123,14 +161,23 @@ fn capGateLimit(_: *tui.Model, _: u8) void {
 }
 fn capRepeatStop(_: *tui.Model, _: []const u8) void {}
 
+var g_review_report: ?[]const u8 = null;
+
+fn capReview(_: *tui.Model, gpa: std.mem.Allocator) ?[]u8 {
+    const report = g_review_report orelse return null;
+    return gpa.dupe(u8, report) catch null;
+}
+
 fn testOps(io: std.Io) UiOps {
     return .{
         .io = io,
         .appendHarnessPrompt = capAppend,
         .pushError = capError,
         .pushErrorOwned = capErrorOwned,
+        .pushInfo = capAppend,
         .pushGateLimit = capGateLimit,
         .pushRepeatStop = capRepeatStop,
+        .runIndependentReview = capReview,
     };
 }
 
@@ -174,4 +221,89 @@ test "exit gate: the exact refusal reaches the session, and a limit break is not
     try std.testing.expect(m.gate_exhausted);
     try std.testing.expectEqual(@as(usize, 4), cap.prompts.items.len);
     try std.testing.expect(std.mem.indexOf(u8, cap.prompts.items[3], "ending this turn") != null);
+}
+
+fn reviewReadyModel(m: *tui.Model) void {
+    // Everything green and covered except the reviews: the gate is exactly
+    // at the refused_review decision.
+    m.goal.text[0] = 'x';
+    m.goal.len = 1;
+    m.auto_check.gate.writes = 1;
+    m.auto_check.gate.checkable = true;
+    m.auto_check.gate.verdict = .passed;
+    m.auto_check.gate.verified_writes = 1;
+    m.auto_check.gate.test_verdict = .passed;
+    m.auto_check.gate.tested_writes = 1;
+    m.auto_check.gate.reviewable = true;
+    m.auto_check.review_known = true;
+}
+
+test "exit gate: a high-severity independent finding blocks the turn with its text" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    g_gpa = arena_state.allocator();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var m = tui.Model.init(g_gpa);
+    defer m.deinit();
+    reviewReadyModel(&m);
+
+    var cap = Capture{};
+    g_capture = &cap;
+    defer g_capture = null;
+    g_review_report = "SEVERITY: high: src/a.zig:3 — deletes the wrong file";
+    defer g_review_report = null;
+
+    var count: u8 = 0;
+    try std.testing.expect(applyExitGateCheck(&m, &count, 3, testOps(threaded.io())) == .continue_loop);
+    try std.testing.expectEqual(@as(u8, 1), count);
+    try std.testing.expect(cap.prompts.items.len >= 1);
+    try std.testing.expect(std.mem.indexOf(u8, cap.prompts.items[0], "high-severity") != null);
+    try std.testing.expect(std.mem.indexOf(u8, cap.prompts.items[0], "deletes the wrong file") != null);
+}
+
+test "exit gate: a clean independent review satisfies both reviews" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    g_gpa = arena_state.allocator();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var m = tui.Model.init(g_gpa);
+    defer m.deinit();
+    reviewReadyModel(&m);
+
+    var cap = Capture{};
+    g_capture = &cap;
+    defer g_capture = null;
+    g_review_report = "SEVERITY: low: no findings";
+    defer g_review_report = null;
+
+    var count: u8 = 0;
+    try std.testing.expect(applyExitGateCheck(&m, &count, 3, testOps(threaded.io())) == .proceed);
+    try std.testing.expectEqual(@as(u32, 1), m.auto_check.gate.reviewed_writes);
+    try std.testing.expectEqual(@as(u32, 1), m.auto_check.gate.independent_reviewed_writes);
+}
+
+test "exit gate: an unavailable reviewer fails open to the author's own review, visibly" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    g_gpa = arena_state.allocator();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var m = tui.Model.init(g_gpa);
+    defer m.deinit();
+    reviewReadyModel(&m);
+
+    var cap = Capture{};
+    g_capture = &cap;
+    defer g_capture = null;
+    g_review_report = null;
+
+    var count: u8 = 0;
+    // Still held, but by the SELF review now — and the fallback was said out loud.
+    try std.testing.expect(applyExitGateCheck(&m, &count, 3, testOps(threaded.io())) == .continue_loop);
+    try std.testing.expect(!m.auto_check.gate.independent_required);
+    var saw_fallback = false;
+    for (cap.prompts.items) |p| if (std.mem.indexOf(u8, p, "falling back to your own review") != null) { saw_fallback = true; };
+    try std.testing.expect(saw_fallback);
 }

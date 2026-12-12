@@ -288,6 +288,10 @@ pub const AutoCheck = struct {
     /// of the two it means, and a test that gets a different answer inside a git
     /// repository than outside it is a trap with a green light.
     review_known: bool = false,
+    /// The independent reviewer was unavailable this turn, so requiring it
+    /// again on the next gate call would undo the fail-open. Latched per
+    /// turn, cleared by `resetTurn`.
+    independent_disabled: bool = false,
     /// The gate already said out loud that the code is not verified this turn.
     ///
     /// Once, because a line repeated five times a turn is a line the user learns to
@@ -365,6 +369,7 @@ pub const AutoCheck = struct {
         // The suite is per turn too: a run from the previous turn covers none of
         // this turn's writes (the gate's counters were just reset), and the plan
         // is re-scanned because a worktree switch can change the markers.
+        self.independent_disabled = false;
         self.tests_checked = false;
         self.test_plan = null;
         self.test_cmd_len = 0;
@@ -746,6 +751,7 @@ pub const AutoCheck = struct {
     /// own review still stands) instead of caging the turn on a second call
     /// that will never answer.
     pub fn disableIndependentReview(self: *AutoCheck) void {
+        self.independent_disabled = true;
         self.gate.independent_required = false;
     }
 
@@ -753,7 +759,7 @@ pub const AutoCheck = struct {
         if (self.gate.independent_required and self.gate.unreviewedIndependent() > self.gate.unreviewed()) {
             return std.fmt.allocPrint(gpa, "Your turn cannot end yet: an independent review has not run over {d} file edit(s). The harness runs it next; if it finds nothing, the turn may end.", .{self.gate.unreviewedIndependent()}) catch null;
         }
-        return self.reviewRefusalText(gpa);
+        return review_mod.missingText(gpa, self.gate.unreviewed()) catch null;
     }
 
     fn testsFailedText(self: *AutoCheck, gpa: std.mem.Allocator) ?[]u8 {
@@ -791,7 +797,7 @@ pub const AutoCheck = struct {
         // Independent review follows the same strictness: a goal/plan turn
         // asks for it, `ZODE_REVIEW_GATE` overrides either way, and a quick
         // one-file turn does not pay for a second model call unless forced.
-        self.gate.independent_required = env_mod.truthyIn(self.env, "ZODE_REVIEW_GATE", strict);
+        self.gate.independent_required = !self.independent_disabled and env_mod.truthyIn(self.env, "ZODE_REVIEW_GATE", strict);
         // The suite is evidence only when the caller asked for it (a goal or a
         // plan says this is real work) or the user forced it with
         // ZODE_EXIT_TESTS. A suite the project has is also a check: it makes a

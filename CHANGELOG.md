@@ -40,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - persist disabled providers and delete custom ones safely (config) [`846bb21b`](https://github.com/jesusalcaladev/zode/commit/846bb21b)
 - manage connections from the TUI, not just paste a key (providers) [`7ef6f618`](https://github.com/jesusalcaladev/zode/commit/7ef6f618)
 - classify a provider failure once, per request (lib) [`b992c852`](https://github.com/jesusalcaladev/zode/commit/b992c852)
-- count an independent review like a check, with staleness (gate) [`331b365a`](https://github.com/jesusalcaladev/zode/commit/331b365a)
+- count an independent review like a check, with staleness (gate) [`d26af244`](https://github.com/jesusalcaladev/zode/commit/d26af244)
+- run the independent review at the exit gate, bounded by it (gate) [`58d389a8`](https://github.com/jesusalcaladev/zode/commit/58d389a8)
 
 ### Bug Fixes
 
