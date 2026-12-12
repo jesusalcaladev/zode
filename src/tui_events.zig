@@ -811,6 +811,9 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             // check-in even when no model iteration is running. The same door
             // (appendHarnessPrompt) is used; both are suppressed while busy.
             agent.drainScheduleNotifications(self);
+            // Hot reload between turns: notice external edits within ~1 s
+            // (throttled inside, idle only) instead of at the next prompt.
+            agent.pollTouchedFilesIdle(self);
             const a = self.activity();
             const asked = self.redraw_requested.swap(false, .seq_cst);
             // `mascotMoved` and not "there is an animation": at rest the face

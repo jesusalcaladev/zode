@@ -3088,6 +3088,38 @@ pub fn cmdProviders(m: *tui.Model) void {
     m.pushInfo("manage: /provider disconnect|delete|disable|enable|test [id] · /providers lists state");
 }
 
+/// `/watch`: hot-reload status. Between turns zode polls the files it has
+/// read (stat, then hash only what moved) about once a second while idle, so
+/// an edit made elsewhere invalidates cached reads and facts immediately.
+pub fn cmdWatch(m: *tui.Model, arg: ?[]const u8) void {
+    const op = std.mem.trim(u8, arg orelse "", " \t");
+    if (std.mem.eql(u8, op, "pause") or std.mem.eql(u8, op, "off") or std.mem.eql(u8, op, "stop")) {
+        agent.setWatchEnabled(false);
+        m.pushInfo("watch: paused (ZODE_WATCH=0 or /watch resume to re-enable)");
+        return;
+    }
+    if (std.mem.eql(u8, op, "resume") or std.mem.eql(u8, op, "on") or std.mem.eql(u8, op, "start")) {
+        agent.setWatchEnabled(true);
+        m.pushInfo("watch: on — external edits invalidate cached reads within ~1s while idle");
+        return;
+    }
+    if (op.len > 0 and !std.mem.eql(u8, op, "status")) {
+        m.pushInfo("usage: /watch [status | pause | resume]");
+        return;
+    }
+    m.pushInfoFmt("watch: {s} · {d} file(s) tracked · last poll {d}ms ago · last change {d} file(s)", .{
+        if (agent.watch_enabled) "on" else "paused",
+        agent.watchTrackedCount(m),
+        blk: {
+            const last = agent.watchLastPollMs();
+            if (last == 0 or !m.io_ready) break :blk @as(i64, 0);
+            const now: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(m.io, .real).nanoseconds, std.time.ns_per_ms));
+            break :blk now -| last;
+        },
+        agent.watchLastChanged(),
+    });
+}
+
 /// `/retry`: resume the last turn from the session after a provider failure.
 pub fn cmdRetry(m: *tui.Model) void {
     agent.resumeLastTurn(m) catch |err| m.pushErrorFmt("could not resume the turn: {t}", .{err});
@@ -3191,6 +3223,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/history", .desc = "search and reuse a past prompt" },
     .{ .key = "/focus", .desc = "quiet transcript: hide tool and diff details" },
     .{ .key = "/model", .desc = "pick a model in a modal", .key_hint = "ctrl+p" },
+    .{ .key = "/watch", .desc = "hot reload: idle file watching status", .key_hint = "status|pause|resume" },
     .{ .key = "/retry", .desc = "resume the last turn after a provider failure" },
     .{ .key = "/provider", .desc = "manage a provider connection", .key_hint = "disconnect|delete|disable|enable|test [id]" },
     .{ .key = "/providers", .desc = "list providers with connection state" },
@@ -5046,4 +5079,18 @@ test "providers: the list names key state in English, never SIN KEY" {
     try std.testing.expect(std.mem.indexOf(u8, text, "SIN KEY") == null);
     try std.testing.expect(std.mem.indexOf(u8, text, "no key") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "manage: /provider") != null);
+}
+
+test "watch: status names the tracked set, pause actually pauses" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    defer agent.setWatchEnabled(true);
+    try agent.submit(&m, "/watch");
+    const text = try pendingText(&m, std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "watch:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "tracked") != null);
+
+    try agent.submit(&m, "/watch pause");
+    try std.testing.expect(!agent.watch_enabled);
 }

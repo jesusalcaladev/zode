@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- hot reload between turns, idle poll with the existing hash rule (watch) [`af46a39f`](https://github.com/jesusalcaladev/zode/commit/af46a39f)
+
 ### Performance
 
-- skip the word-level diff on huge diffs instead of blocking the preview (diff) [`0382309a`](https://github.com/jesusalcaladev/zode/commit/0382309a)
+- skip the word-level diff on huge diffs instead of blocking the preview (diff) [`b433b913`](https://github.com/jesusalcaladev/zode/commit/b433b913)
 
 ## [0.3.0-beta.5] - 2026-12-12
 

@@ -15351,6 +15351,14 @@ fn dashBackground(m: *Model, c: *DashCol) void {
     c.kv("listening", std.mem.print(&b, "{d}", .{m.listening.count()}) catch "");
     var bb: [32]u8 = undefined;
     c.kv("jobs", m.bg.statusLine(&bb));
+    {
+        var wb: [48]u8 = undefined;
+        const wtxt = std.mem.print(&wb, "{s} · {d} tracked", .{
+            if (agent.watch_enabled) "on" else "paused",
+            agent.watchTrackedCount(m),
+        }) catch "";
+        c.kv("watch", wtxt);
+    }
     const act = m.activity();
     if (act.subagent_total > 0) {
         var sb: [32]u8 = undefined;

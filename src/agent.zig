@@ -1420,6 +1420,9 @@ pub fn loadUserConfig() void {
         // still wins when set later via `/style`; this is the startup default
         // for people who cannot change settings (CI, containers, long runs).
         terse_tools = env_mod.truthyIn(environ_global, "ZODE_TERSE_TOOLS", false);
+        // Hot reload between turns: the idle poll that notices external edits
+        // within about a second. `ZODE_WATCH=0` turns it off.
+        watch_enabled = env_mod.truthyIn(environ_global, "ZODE_WATCH", true);
 
         // Restore the output style that `/style` persisted. It used to be
         // written to config.json but never loaded, so a restart silently
@@ -4049,6 +4052,51 @@ fn attachFactsContext(m: *tui.Model, s: *session_mod.Session) void {
     plan_file.attachFactsContext(m, s, planCtx());
 }
 
+/// Between turns the same poll runs from the UI tick (throttled to 1 s, only
+/// while idle): an edit made outside zode invalidates cached reads and
+/// sourced facts within about a second instead of at the next prompt. That
+/// is the hot-reload freshness users feel; the per-turn poll below remains
+/// the authoritative one on the worker thread.
+pub var watch_enabled: bool = true;
+var watch_last_poll_ms: std.atomic.Value(i64) = .init(0);
+var watch_last_changed: usize = 0;
+pub const watch_poll_interval_ms: i64 = 1000;
+
+pub fn watchLastPollMs() i64 {
+    return watch_last_poll_ms.load(.acquire);
+}
+
+pub fn watchLastChanged() usize {
+    return watch_last_changed;
+}
+
+pub fn setWatchEnabled(v: bool) void {
+    watch_enabled = v;
+}
+
+pub fn watchTrackedCount(m: *tui.Model) usize {
+    const Ctx = struct {
+        n: usize = 0,
+        fn take(self: *@This(), entries: []const readcache_mod.Entry) void {
+            for (entries) |e| if (e.in_context) {
+                self.n += 1;
+            };
+        }
+    };
+    var ctx: Ctx = .{};
+    m.reads.withAll(&ctx, Ctx.take);
+    return ctx.n;
+}
+
+pub fn pollTouchedFilesIdle(m: *tui.Model) void {
+    if (!watch_enabled or !m.io_ready or m.isBusy()) return;
+    const now = wallClockMs();
+    const last = watch_last_poll_ms.load(.acquire);
+    if (now -| last < watch_poll_interval_ms) return;
+    watch_last_poll_ms.store(now, .release);
+    pollTouchedFiles(m);
+}
+
 /// One poll at the start of a turn: did a file the model has in context
 /// change on disk since it was read (a `git checkout`, the user editing in
 /// another terminal, a build generating files)? A confirmed change
@@ -4062,6 +4110,7 @@ fn attachFactsContext(m: *tui.Model, s: *session_mod.Session) void {
 /// set is small (the files already read). Once per turn, not per iteration.
 fn pollTouchedFiles(m: *tui.Model) void {
     if (!m.io_ready) return;
+    watch_last_poll_ms.store(wallClockMs(), .release);
 
     const PollCtx = struct {
         prev: [filewatch_mod.max_tracked]filewatch_mod.Snapshot = undefined,
@@ -4108,6 +4157,7 @@ fn pollTouchedFiles(m: *tui.Model) void {
     var notice = std.Io.Writer.Allocating.init(arena);
     const w = &notice.writer;
     var changed_any = false;
+    var confirmed: usize = 0;
     for (candidates[0..n_candidates]) |c| {
         var new_hash: u64 = 0;
         if (!c.disappeared) {
@@ -4120,6 +4170,7 @@ fn pollTouchedFiles(m: *tui.Model) void {
             // Unreadable or too big to hash: invalidate anyway. A re-read
             // costs tokens; acting on gone content costs the task.
         }
+        confirmed += 1;
         m.reads.invalidate(c.pathOf());
         _ = m.invalidateFactSource(c.pathOf(), new_hash);
         if (!changed_any) {
@@ -4134,6 +4185,7 @@ fn pollTouchedFiles(m: *tui.Model) void {
             w.print("\n- {s}: unreadable, old content dropped", .{c.pathOf()}) catch {};
         }
     }
+    watch_last_changed = confirmed;
     if (!changed_any) return;
     // Project-wide verdicts (check pass/fail) are statements about the code
     // BEFORE the change; drop them with the file-sourced ones.
