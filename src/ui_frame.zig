@@ -91,6 +91,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "toolclick", .fill = sceneToolClick, .after = sceneToolClickAfter },
         .{ .name = "toolread", .fill = sceneToolRead, .after = sceneToolClickAfter },
         .{ .name = "compact", .fill = sceneCompact },
+        .{ .name = "ops", .fill = sceneOps },
         .{ .name = "listening", .fill = sceneListening },
         .{ .name = "watch", .fill = sceneListeningView },
         .{ .name = "queue", .fill = sceneQueue },
@@ -328,6 +329,27 @@ fn sceneReasoning(m: *tui.Model) void {
     m.streamStart();
     m.streamDelta("The fallback is honest: a stale sidecar is reported, not trusted.\n");
     m.streamEnd();
+}
+
+/// The operation strip STORY: a provider, subagents running, a background
+/// job alive and a queue behind it — all at once, in the footer row. The
+/// point of the scene is that the user never has to guess which of these
+/// is happening; the row says all of them.
+fn sceneOps(m: *tui.Model) void {
+    m.pushKind(.user, "fix the parser and run the suite");
+    m.pushToolStart("Grep", "src/lib/filerange.zig");
+    m.toolRunEnd();
+    m.pushToolDone("Grep", "3 matches", 42, "3 matches", null);
+    m.pushToolStart("Bash", "zig build test --summary all");
+    m.streamStart();
+    m.busy = true;
+    _ = m.enqueueTurn(.{ .text = m.allocator.dupe(u8, "then update the docs") catch return });
+    m.task_batch_total = 3;
+    m.task_batch_completed = 1;
+    m.task_batch_running = 2;
+    m.bg.slots[0] = .{ .state = .running, .id = 7, .cmd_len = 14, .started_ns = 0 };
+    @memcpy(m.bg.slots[0].cmd_buf[0..14], "zig build test");
+    sleepz.nap(60);
 }
 
 fn sceneRunning(m: *tui.Model) void {

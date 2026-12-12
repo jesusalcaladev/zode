@@ -158,6 +158,9 @@ pub const Job = struct {
     pgid: usize = 0,
     /// Set by `killAll` (ESC) so a job that has not been reaped yet dies too.
     kill_requested: bool = false,
+    /// Monotonic start in nanoseconds (0 = unknown, e.g. a test fixture).
+    /// Elapsed time is presentation; the footer reads it instead of guessing.
+    started_ns: i128 = 0,
 
     pub fn isLive(self: *const Job) bool {
         return self.state != .free;
@@ -413,6 +416,29 @@ pub fn runningCount(self: *Registry) usize {
         if (j.state == .running) n += 1;
     }
     return n;
+}
+
+/// One running job for the footer: id, command and age. A snapshot, read
+/// without the slot mutex (the draw never blocks on a reader thread).
+pub const RunningJob = struct { id: u32, started_ns: i128, cmd_len: usize };
+
+pub fn firstRunningJob(self: *Registry) ?RunningJob {
+    for (&self.slots) |*j| {
+        if (j.state == .running) return .{ .id = j.id, .started_ns = j.started_ns, .cmd_len = j.cmd_len };
+    }
+    return null;
+}
+
+/// ASCII label for the job: first N bytes of its command, else the id.
+/// The draw can then show `bg #7 zig build test · 42s` instead of a count.
+pub fn runningJobLabel(self: *Registry, job: RunningJob, out: []u8) []const u8 {
+    for (&self.slots) |*j| {
+        if (j.id != job.id) continue;
+        const n = @min(job.cmd_len, out.len);
+        @memcpy(out[0..n], j.cmd_buf[0..n]);
+        return out[0..n];
+    }
+    return "";
 }
 
 /// Text for the status bar, or `""` when there is nothing backgrounded.
@@ -888,6 +914,7 @@ pub fn spawn(
 
     j.* = .{};
     j.state = .running;
+    j.started_ns = std.Io.Timestamp.now(io, .real).nanoseconds;
     j.id = reg.next_id;
     // Truncated, not refused: a long command still has to run. The header is a
     // label, and a label that lies about whether the command ran is worse than a
@@ -1266,6 +1293,21 @@ test "the output cap warns ONCE, not on every chunk" {
         pos = at + 1;
     }
     try std.testing.expectEqual(@as(usize, 1), count);
+}
+
+test "firstRunningJob: the oldest running job, with its command" {
+    var reg: Registry = .{};
+    reg.slots[0] = .{ .state = .finished, .id = 5, .exit = 0 };
+    reg.slots[1] = .{ .state = .running, .id = 7, .started_ns = 123 };
+    reg.slots[2] = .{ .state = .running, .id = 8, .started_ns = 456 };
+    const cmd = "zig build test";
+    @memcpy(reg.slots[1].cmd_buf[0..cmd.len], cmd);
+    reg.slots[1].cmd_len = cmd.len;
+    const job = reg.firstRunningJob() orelse return error.NoJob;
+    try std.testing.expectEqual(@as(u32, 7), job.id);
+    try std.testing.expectEqual(@as(i128, 123), job.started_ns);
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("zig build test", reg.runningJobLabel(job, &buf));
 }
 
 test "stateWord and statusLine count what they should" {

@@ -9310,6 +9310,12 @@ pub const Model = struct {
         subagent_total: usize,
         subagent_completed: usize,
         subagent_running: usize,
+        /// Background jobs, as the footer says them: how many run, and the
+        /// first one by id (the one the user would poll).
+        bg_running: usize = 0,
+        bg_first_id: u32 = 0,
+        bg_first_started_ns: i128 = 0,
+        bg_first_cmd_len: usize = 0,
     };
 
     pub fn activity(self: *Model) Activity {
@@ -9333,6 +9339,10 @@ pub const Model = struct {
             .subagent_total = self.task_batch_total,
             .subagent_completed = self.task_batch_completed,
             .subagent_running = self.task_batch_running,
+            .bg_running = self.bg.runningCount(),
+            .bg_first_id = if (self.bg.firstRunningJob()) |j| j.id else 0,
+            .bg_first_started_ns = if (self.bg.firstRunningJob()) |j| j.started_ns else 0,
+            .bg_first_cmd_len = if (self.bg.firstRunningJob()) |j| j.cmd_len else 0,
         };
     }
 
@@ -15670,6 +15680,16 @@ pub fn drawStateFooter(
             act.subagent_completed,
             act.subagent_total,
         }) catch "Subagents";
+        // Running subagents are a tool detail too: append the tool name so the
+        // row never collapses to a bare count while work is in flight.
+        if (act.subagent_running > 0 and act.subagent_completed < act.subagent_total and running_tool) {
+            var both: [64]u8 = undefined;
+            const joined = std.mem.print(&both, " · {s}", .{running_tool_name.?}) catch "";
+            if (joined.len > 0 and legend.len + joined.len <= detail_buf.len) {
+                @memcpy(detail_buf[legend.len..][0..joined.len], joined);
+                legend = detail_buf[0 .. legend.len + joined.len];
+            }
+        }
     } else if (running_tool) {
         legend = "Running";
         const ms = self.toolRunMillis();
@@ -15717,6 +15737,39 @@ pub fn drawStateFooter(
                 detail = q;
             }
         }
+    }
+    // Background work gets its own suffix, appended LAST so it survives the
+    // queue text: `bg #7 zig build test · 42s` answers "is something still
+    // running, and what" without opening the dashboard.
+    if (act.bg_running > 0 and act.bg_first_id > 0) {
+        const job: bgproc.RunningJob = .{ .id = act.bg_first_id, .started_ns = act.bg_first_started_ns, .cmd_len = act.bg_first_cmd_len };
+        var cmd_buf: [160]u8 = undefined;
+        const cmd = self.bg.runningJobLabel(job, &cmd_buf);
+        var age_buf: [24]u8 = undefined;
+        const age: []const u8 = blk: {
+            if (!self.io_ready or job.started_ns == 0) break :blk "";
+            const now = std.Io.Timestamp.now(self.io, .real).nanoseconds;
+            if (now <= job.started_ns) break :blk "";
+            const ms: u64 = @intCast(@divTrunc(now - job.started_ns, std.time.ns_per_ms));
+            break :blk duration.format(&age_buf, ms);
+        };
+        var bb: [192]u8 = undefined;
+        const tail = if (act.bg_running > 1)
+            std.mem.print(&bb, "bg #{d} {s} · {s} (+{d} more)", .{ job.id, cmd, age, act.bg_running - 1 }) catch ""
+        else
+            std.mem.print(&bb, "bg #{d} {s} · {s}", .{ job.id, cmd, age }) catch "";
+        if (tail.len > 0) {
+            var both: [256]u8 = undefined;
+            if (detail.len > 0) {
+                detail = std.mem.print(&both, "{s} · {s}", .{ detail, tail }) catch detail;
+            } else {
+                // Nothing else to say (idle with a job alive): the tail IS the
+                // detail, but it has to ride in its own buffer, not `bb`.
+                detail = std.mem.print(&both, "{s}", .{tail}) catch detail;
+            }
+        }
+    }
+    if (queued > 0) {
         // THE TEXT OF THE NEXT ONE, not only the count.
         //
         // "2 queued" says there is a queue; "2 queued · fix the tests" says

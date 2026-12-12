@@ -6211,7 +6211,10 @@ test "code block chip: nerd icons can be disabled and the label is always shown"
         const s = try drawTest(&m, arena_state.allocator(), 60, 20);
         const text = allText(s);
         try std.testing.expect(std.mem.indexOf(u8, text, "zig") != null);
-        try std.testing.expect(std.mem.indexOf(u8, text, "\u{259A}") != null); // ▚ fallback marker
+        // CHANGED ON PURPOSE: the bracketed chip replaced the half-block
+        // fallback marker. The label is always shown; the marker is gone.
+        try std.testing.expect(std.mem.indexOf(u8, text, "\u{259A}") == null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "[") != null);
     }
 
     // Enabled (auto default): mapped language shows its label; the old fallback
