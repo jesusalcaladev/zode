@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Features
 
 - hot reload between turns, idle poll with the existing hash rule (watch) [`01aaab07`](https://github.com/jesusalcaladev/zode/commit/01aaab07)
-- a simulated boltdocs-plus server, proven through zode's real client (mcp) [`1afc8131`](https://github.com/jesusalcaladev/zode/commit/1afc8131)
+- a simulated boltdocs-plus server, proven through zode's real client (mcp) [`40b9de76`](https://github.com/jesusalcaladev/zode/commit/40b9de76)
+- an injectable local sink, and one integrations board (analytics) [`2e08b5db`](https://github.com/jesusalcaladev/zode/commit/2e08b5db)
 
 ### Performance
 

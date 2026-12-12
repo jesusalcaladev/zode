@@ -347,6 +347,11 @@ minimal `GET /sessions`, `GET /sessions/<id>`, `PUT /sessions/<id>` contract.
 | Variable | Default | Meaning |
 |---|---|---|
 | `ZODE_AUTO_CHECK` | `1` | Typecheck after edits (`check` tool) |
+| `ZODE_WATCH` | `1` | Hot reload between turns: an idle poll notices external edits within ~1s and invalidates cached reads (`/watch` shows and pauses it) |
+| `ZODE_ANALYTICS` | `off` | Internal analytics sink: `memory` (counters for `/bench`) or `jsonl` (local event file, see `ZODE_ANALYTICS_FILE`); unset/off collects nothing |
+| `ZODE_ANALYTICS_FILE` | cache dir `/zode/analytics.jsonl` | Where the `jsonl` sink writes |
+| `ZODE_EXIT_TESTS` | goal/plan turns | Require the project's test suite over the current files before a turn may end (`0` never, `1` always) |
+| `ZODE_REVIEW_GATE` | goal/plan turns | Require an independent review subagent's verdict before a turn may end (`0` never, `1` always) |
 | `ZODE_MEMORY_EXTRACT` | `1` | Best-effort extraction of durable facts after a turn; `0` disables it |
 | `ZODE_LSP_INIT_TIMEOUT_MS` | `30000` | How long to wait for a language server's `initialize` |
 | `ZODE_TERM_QUERY_MS` | vaxis default | Terminal capability query timeout; `0` leaves vaxis's own default |

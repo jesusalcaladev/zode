@@ -9,6 +9,7 @@ const chat = @import("../chat.zig");
 const error_policy = @import("error_policy.zig");
 const providers = @import("../lib/providers.zig");
 const provider_failure = @import("../lib/provider_failure.zig");
+const analytics = @import("../lib/analytics.zig");
 
 const errPhrase = error_policy.errPhrase;
 const retryNoticeText = error_policy.retryNoticeText;
@@ -45,6 +46,10 @@ pub fn pushRetryNotice(m: *tui.Model, err: anyerror, attempt: usize, ops: Ops) v
 pub fn reportErr(m: *tui.Model, err: anyerror, ops: Ops) void {
     const reason = chat.lastErrorBody();
     const gpa = m.allocator;
+    {
+        const f = provider_failure.classify(err, reason, ops.provider_id(), ops.model());
+        analytics.record(.{ .kind = .provider, .name = @tagName(f.category), .value = 1 });
+    }
     switch (err) {
         error.Cancelled => {
             ops.set_status(m, .warn, "Interrupted");

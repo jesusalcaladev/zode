@@ -97,6 +97,7 @@ const repeats_mod = @import("lib/repeat_guard.zig");
 const taskloop = @import("lib/taskloop.zig");
 const build_options = @import("build_options");
 const autochk = @import("autochk.zig");
+const analytics = @import("lib/analytics.zig");
 const lsp_manager = @import("lsp/manager.zig");
 const mcp_manager = @import("mcp/manager.zig");
 const review_mod = @import("lib/review.zig");
@@ -1512,7 +1513,28 @@ pub fn loadUserConfig() void {
         // known. It reads the CACHED catalogue and never the network, so this is
         // safe to do on the startup path.
         if (status_model_target) |m| tui.resolveStatusModel(m);
+
+        // Internal analytics, selected once: a config reload (connecting a
+        // provider) must not reset the counters it has been collecting.
+        initAnalyticsOnce();
     }
+}
+
+var analytics_inited: bool = false;
+
+/// Picks the analytics sink from the environment. Off unless asked:
+/// `ZODE_ANALYTICS=memory` (for /bench) or `=jsonl` (local JSONL file).
+pub fn initAnalyticsOnce() void {
+    if (analytics_inited) return;
+    analytics_inited = true;
+    var path_buf: [512]u8 = undefined;
+    const base = envGet(environ_global, "XDG_CACHE_HOME") orelse blk: {
+        const home = envGet(environ_global, "HOME") orelse break :blk "";
+        break :blk std.mem.print(&path_buf, "{s}/.cache", .{home}) catch "";
+    };
+    var full_buf: [600]u8 = undefined;
+    const full = std.mem.print(&full_buf, "{s}/zode/analytics.jsonl", .{base}) catch "";
+    analytics.install(analytics.selectSink(io_global, environ_global, full));
 }
 
 // ── last-used model: ~/.config/zode/last_model ───────────────
@@ -4186,6 +4208,7 @@ fn pollTouchedFiles(m: *tui.Model) void {
         }
     }
     watch_last_changed = confirmed;
+    if (confirmed > 0) analytics.record(.{ .kind = .watch, .name = "changed", .value = confirmed });
     if (!changed_any) return;
     // Project-wide verdicts (check pass/fail) are statements about the code
     // BEFORE the change; drop them with the file-sourced ones.

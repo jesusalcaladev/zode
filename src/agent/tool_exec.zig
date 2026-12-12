@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const tui = @import("app").tui;
 const chat = @import("../chat.zig");
+const analytics = @import("../lib/analytics.zig");
 const session_mod = @import("../session.zig");
 const tools_mod = @import("../tools/dispatch.zig");
 const permrules = @import("../lib/permrules.zig");
@@ -669,6 +670,7 @@ pub fn execOneCall(
     // (or polls the job with `bash_output`), and the gate records what it proved.
     m.auto_check.noteToolOutcome(state.io, call.name, call.args_json, res, arena);
     const ms = elapsedMs(state.io, call_t0);
+    analytics.record(.{ .kind = .tool, .name = call.name, .value = ms });
     ops.noteTool(ops.ctx);
     if (TurnStats_isReadOnlyTool(call.name)) ops.noteRead(ops.ctx);
     if (std.mem.eql(u8, call.name, "bash") and startedBackground(res)) m.bench.bg_jobs += 1;

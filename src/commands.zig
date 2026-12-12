@@ -9,6 +9,7 @@ const providers = @import("lib/providers.zig");
 const config_mod = @import("config.zig");
 const keybinds = @import("lib/keybinds.zig");
 const plugins_mod = @import("lib/plugins.zig");
+const analytics = @import("lib/analytics.zig");
 const pluginstore = @import("lib/pluginstore.zig");
 const remote_mod = @import("lib/remote.zig");
 const remotesync = @import("lib/remotesync.zig");
@@ -449,6 +450,71 @@ pub fn cmdMcp(m: *tui.Model) void {
         }
         m.pushInfo("  note: tool catalogs are discovered lazily on use (use the `mcp` tool to search/list/call)");
     }
+}
+
+/// `/integrations`: one board for every connection zode can make — providers,
+/// MCP servers, plugins, language servers, sandbox, watch and analytics.
+/// With a section argument it opens that section's own surface instead of
+/// printing (`providers` → connect palette, `plugins` → marketplace picker,
+/// `mcp` → the MCP panel), so there is one door and no dead duplicates.
+pub fn cmdIntegrations(m: *tui.Model, arg: ?[]const u8) void {
+    const op = std.mem.trim(u8, arg orelse "", " \t");
+    if (std.mem.eql(u8, op, "providers") or std.mem.eql(u8, op, "connect")) {
+        agent.openConnectPalette(m);
+        return;
+    }
+    if (std.mem.eql(u8, op, "plugins") or std.mem.eql(u8, op, "plugin")) {
+        openPluginPicker(m);
+        return;
+    }
+    if (std.mem.eql(u8, op, "mcp")) {
+        cmdMcp(m);
+        return;
+    }
+
+    const gpa = m.allocator;
+    const root = agent.project_info.root() orelse agent.project_info.cwd();
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const defs = agent.allProviders(a);
+    var connected: usize = 0;
+    var enabled: usize = 0;
+    for (defs) |*d| {
+        if (agent.providerIsDisabled(d.id)) continue;
+        enabled += 1;
+        if (providers.hasKey(d, m.environ)) connected += 1;
+    }
+    const active_def = agent.activeProviderDef(m.environ);
+
+    const installed = if (m.io_ready) pluginstore.discover(a, m.io, m.environ, root) catch &.{}
+    else &.{};
+    var plugins_enabled: usize = 0;
+    for (installed) |it2| if (it2.manifest.enabled) {
+        plugins_enabled += 1;
+    };
+
+    m.pushInfoOwned(gpa.dupe(u8, "Integrations  ·  providers · MCP · plugins · LSP · sandbox") catch return);
+    m.pushInfoFmt("  providers: {s} active · {d} connected of {d} enabled (/providers, /provider test <id>)", .{
+        active_def.name, connected, enabled,
+    });
+    m.pushInfoFmt("  mcp: {s} · {d} server(s) configured (/mcp for detail)", .{
+        if (mcp_manager.isReady()) "ready" else "not initialized",
+        mcp_manager.configuredServers().len,
+    });
+    m.pushInfoFmt("  plugins: {d} installed · {d} enabled (/plugin)", .{ installed.len, plugins_enabled });
+    m.pushInfoFmt("  lsp: {d} user server(s) configured", .{agent.user_config.lsp_servers.len});
+    if (m.io_ready) {
+        const path = agent.envGet(m.environ, "PATH");
+        const kind = sandbox_mod.detect(m.io, std.Io.Dir.cwd(), path);
+        m.pushInfoFmt("  sandbox: {s}", .{kind.name()});
+    }
+    m.pushInfoFmt("  watch: {s} · {d} file(s) tracked (/watch)", .{
+        if (agent.watch_enabled) "on" else "paused", agent.watchTrackedCount(m),
+    });
+    m.pushInfoFmt("  analytics: {s} (ZODE_ANALYTICS=off|memory|jsonl)", .{analytics.activeName()});
+    m.pushInfo("  open a section: /integrations providers | plugins | mcp");
 }
 
 /// `/sandbox`: sandbox availability for flagged bash commands (35.13 panel, partial).
@@ -3251,6 +3317,7 @@ pub const commands = [_]Cmd{
     .{ .key = "/permissions", .desc = "permission rules, mode, allowlist, and file status (panel; /permissions reload)" },
     .{ .key = "/hooks", .desc = "loaded command hooks and file status (panel; /hooks reload)" },
     .{ .key = "/agents", .desc = "subagent/task status and definitions (panel)" },
+    .{ .key = "/integrations", .desc = "providers, MCP, plugins, LSP and sandbox on one board", .key_hint = "providers|plugins|mcp" },
     .{ .key = "/mcp", .desc = "MCP server configuration and status (panel)" },
     .{ .key = "/sandbox", .desc = "sandbox availability for flagged bash commands (panel)" },
     .{ .key = "/add-dir", .desc = "add/list additional directories for this session: /add-dir [path]", .key_hint = "[path]" },
@@ -3773,6 +3840,17 @@ pub fn cmdBench(m: *tui.Model) void {
         return;
     };
     m.pushInfo(text);
+
+    if (!std.mem.eql(u8, analytics.activeName(), "off")) {
+        m.pushInfoFmt("analytics ({s}): turns {d} · tools {d} · provider failures {d} · reviews {d} · watch {d}", .{
+            analytics.activeName(),
+            analytics.countOf(.turn),
+            analytics.countOf(.tool),
+            analytics.countOf(.provider),
+            analytics.countOf(.review),
+            analytics.countOf(.watch),
+        });
+    }
 
     const cs = agent.cheapRouterStats();
     if (cs.on) {
@@ -5093,4 +5171,17 @@ test "watch: status names the tracked set, pause actually pauses" {
 
     try agent.submit(&m, "/watch pause");
     try std.testing.expect(!agent.watch_enabled);
+}
+
+test "integrations: one board names every section" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    try agent.submit(&m, "/integrations");
+    const text = try pendingText(&m, std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "Integrations") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "providers:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "mcp:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "plugins:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "analytics:") != null);
 }

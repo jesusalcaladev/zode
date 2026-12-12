@@ -63,6 +63,8 @@ pub fn submit(m: *tui.Model, input: []const u8, ctx: Ctx) !void {
         commands_mod.cmdClear(m);
     } else if (std.mem.eql(u8, cmd, "providers")) {
         commands_mod.cmdProviders(m);
+    } else if (std.mem.eql(u8, cmd, "integrations")) {
+        commands_mod.cmdIntegrations(m, arg);
     } else if (std.mem.eql(u8, cmd, "watch")) {
         commands_mod.cmdWatch(m, arg);
     } else if (std.mem.eql(u8, cmd, "retry")) {

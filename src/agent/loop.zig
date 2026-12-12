@@ -2,6 +2,7 @@ const std = @import("std");
 const session_mod = @import("../session.zig");
 const models_mod = @import("../lib/models.zig");
 const hooks_mod = @import("../lib/hooks.zig");
+const analytics = @import("../lib/analytics.zig");
 
 pub const harness_pipeline_marker = "[zode-harness:pipeline]";
 
@@ -80,6 +81,7 @@ pub fn endTurn(
         _ = hooks_mod.notesText(allocator, stop_res) catch null;
     }
     m.bench.noteTurn(turn_iterations, elapsed_ms, ttft_ms, capped);
+    analytics.record(.{ .kind = .turn, .name = if (capped) "capped" else "done", .value = elapsed_ms });
     m.bench.read_hits = read_hits;
     ops.finishAutoCheck(m);
     ops.maybeProposeMemories(m);
