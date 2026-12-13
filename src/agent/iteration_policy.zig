@@ -91,6 +91,17 @@ pub fn turnDeadlineS(ctx: Ctx) u64 {
     return loopEnvUsize(ctx, "ZODE_TURN_DEADLINE_S", 0);
 }
 
+/// Task-class preload, applied ON TOP of the env-derived budget. A `long`
+/// task (open goal, or a plan with several steps) earns more extensions by
+/// progress — unless the user declared `ZODE_LOOP_EXTENSIONS` themselves,
+/// which always wins. `probe` and `change` change nothing here: a probe's
+/// fast path lives in the exit gate's strictness, not in its budget.
+pub fn adjustForKind(ctx: Ctx, b: *taskloop.Budget, kind: taskloop.Kind) void {
+    if (kind != .long) return;
+    if (ctx.env_get(ctx.env, "ZODE_LOOP_EXTENSIONS") != null) return;
+    b.max_extensions = @max(b.max_extensions, 6);
+}
+
 fn applyTurnCeilings(ctx: Ctx, b: *taskloop.Budget) void {
     b.budget_usd = turnBudgetUsd(ctx);
     b.deadline_s = @intCast(turnDeadlineS(ctx));
@@ -193,4 +204,21 @@ test "goalHardLimit: ZODE_GOAL_MAX cannot go below the soft limit" {
     try std.testing.expectEqual(@as(usize, 12), goalHardLimit(stubCtx(&map, &override)));
     try map.put("ZODE_GOAL_MAX", "80");
     try std.testing.expectEqual(@as(usize, 80), goalHardLimit(stubCtx(&map, &override)));
+}
+
+test "adjustForKind: long earns extensions unless the user declared them" {
+    var map = std.process.Environ.Map.init(std.testing.allocator);
+    defer map.deinit();
+    var override: usize = 0;
+    var b = loopBudgetFor(&map, stubCtx(&map, &override));
+    try std.testing.expectEqual(@as(u8, 3), b.max_extensions);
+    adjustForKind(stubCtx(&map, &override), &b, .probe);
+    try std.testing.expectEqual(@as(u8, 3), b.max_extensions);
+    adjustForKind(stubCtx(&map, &override), &b, .long);
+    try std.testing.expectEqual(@as(u8, 6), b.max_extensions);
+    // An explicit user declaration always wins over the class preload.
+    try map.put("ZODE_LOOP_EXTENSIONS", "2");
+    var b2 = loopBudgetFor(&map, stubCtx(&map, &override));
+    adjustForKind(stubCtx(&map, &override), &b2, .long);
+    try std.testing.expectEqual(@as(u8, 2), b2.max_extensions);
 }

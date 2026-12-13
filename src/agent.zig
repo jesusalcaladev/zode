@@ -2590,6 +2590,10 @@ fn startChatImplEx(
     bash_allow_rules: []const []const u8,
     expand_cmdsubst: bool,
 ) !void {
+    // Classify the prompt's intent HERE, on the submitting thread: the loop
+    // budget and the exit gate read it later on the worker, and a plain bool
+    // written before the spawn needs no lock to be read after it.
+    m.turn_wants_change = loop_helpers.userWantsImplementation(input);
     const nmsg = if (session) |s| s.messages.items.len else 0;
     return chat_entry.startChatImplEx(m, input, mode, bash_allow_rules, expand_cmdsubst, nmsg, chatWorker, setThinkingStatus);
 }
@@ -2851,6 +2855,7 @@ fn resetTurnStatsForNormalTurn(m: *tui.Model, io: std.Io) void {
     // Belt for the finish-path clear above: an offset that somehow survived
     // its turn must never leak into an unrelated prompt's counting.
     resume_iter_offset = 0;
+    turn_kind_announced = false;
     tui.setStatusBudget(m, "");
     turn_stats.reset(m.allocator, std.Io.Timestamp.now(io, .real).nanoseconds);
 }
@@ -3093,6 +3098,11 @@ fn loopGuardsOps() loop_guards.UiOps {
             fn f() bool {
                 return turn_stats.files.items.len >= 2 or
                     turn_stats.lines_added + turn_stats.lines_removed >= 80;
+            }
+        }.f,
+        .isProbeTurn = struct {
+            fn f() bool {
+                return current_turn_kind == .probe;
             }
         }.f,
     };
@@ -3566,8 +3576,26 @@ var resume_iter_offset: usize = 0;
 /// read when the summary is composed moments later on the same thread.
 var last_turn_stop_reason: taskloop.StopReason = .done;
 
+/// This turn's task class, set by `loopBudget` and read by the exit gate's
+/// strictness. A probe (a question, a read-only look) does not pay for the
+/// suite+review evidence a change owes; a long task always does.
+var current_turn_kind: taskloop.Kind = .change;
+var turn_kind_announced: bool = false;
+
 pub fn loopBudget(m: *const tui.Model) taskloop.Budget {
     var b = iteration_policy.loopBudget(m, iterationCtx());
+    // Classify from what is already true about this turn: the prompt asked
+    // for a change (stamped at submit), the plan's size, or an open goal.
+    const kind: taskloop.Kind = if (m.goal.isOpen())
+        .long
+    else
+        taskloop.classify(m.turn_wants_change, m.plan.len);
+    current_turn_kind = kind;
+    iteration_policy.adjustForKind(iterationCtx(), &b, kind);
+    if (kind == .long and !turn_kind_announced) {
+        turn_kind_announced = true;
+        @constCast(m).pushInfoFmt("long task · budget {d}→{d} by progress", .{ b.soft, b.hard });
+    }
     if (resume_snapshot) |s| {
         // Consumed exactly once, by the resumed turn's loop init.
         resume_snapshot = null;
@@ -12697,4 +12725,38 @@ test "loopBudget: a resume snapshot restores the ladder and the count, once" {
     try std.testing.expectEqual(@as(usize, 17), resume_iter_offset);
     // Consumed: the next fresh turn budgets from env/defaults again.
     try std.testing.expect(resume_snapshot == null);
+}
+
+test "loopBudget: the task class preloads extensions and marks probes for the gate" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    const saved_kind = current_turn_kind;
+    const saved_announced = turn_kind_announced;
+    const saved_resume = resume_snapshot;
+    defer {
+        current_turn_kind = saved_kind;
+        turn_kind_announced = saved_announced;
+        resume_snapshot = saved_resume;
+    }
+    resume_snapshot = null;
+    // A question with no plan: probe.
+    m.turn_wants_change = false;
+    _ = loopBudget(&m);
+    try std.testing.expectEqual(taskloop.Kind.probe, current_turn_kind);
+    // A change with a three-step plan: long, with the preloaded extensions
+    // (unless the test environment declared its own).
+    var items: [plan_mod.max_items]plan_mod.Item = undefined;
+    for (0..3) |i| {
+        var it = plan_mod.Item{ .status = .pending };
+        it.text[0] = 'a' + @as(u8, @intCast(i));
+        it.len = 1;
+        items[i] = it;
+    }
+    _ = m.applyPlan(&items, 3);
+    m.turn_wants_change = true;
+    const b = loopBudget(&m);
+    try std.testing.expectEqual(taskloop.Kind.long, current_turn_kind);
+    if (envGet(environ_global, "ZODE_LOOP_EXTENSIONS") == null) {
+        try std.testing.expect(b.max_extensions >= 6);
+    }
 }

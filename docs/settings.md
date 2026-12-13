@@ -379,6 +379,9 @@ minimal `GET /sessions`, `GET /sessions/<id>`, `PUT /sessions/<id>` contract.
 | `ZODE_LOOP_MAX` | `max(3*soft,60)` | Hard wall for ordinary turns (soft..400) |
 | `ZODE_LOOP_GRANT` | `soft` | Iterations granted per extension |
 | `ZODE_LOOP_EXTENSIONS` | `3` | Max extensions per turn |
+| `ZODE_TURN_BUDGET_USD` | *(unset)* | Declared per-turn USD ceiling. The footer shows spent/ceiling while it runs; hitting it ends the turn with a closing summary that names the budget. Only priced tokens count: a model with no published price spends 0 here and the ceiling stays inert |
+| `ZODE_TURN_DEADLINE_S` | *(unset)* | Declared per-turn wall-clock limit in seconds. The footer shows the time left; passing it ends the turn like the budget above |
+| `ZODE_GHOST` | *(unset)* | Set `0` to disable the composer's ghost completion (the dim continuation from prompt history; → accepts it) |
 
 `ZODE_CORE_DUMP` — opt in to a real kernel core dump (`$ coredumpctl list`, `coredumpctl debug <pid>`). Off by default because a core carries the whole heap: `auth.json`, tokens, the palette buffer and whatever the environment holds would land under `/var/lib/systemd/coredump`. When it is `1`, zode leaves the process dumpable (`PR_SET_DUMPABLE` stays at its default) and raises `RLIMIT_CORE` to the hard limit (an `ulimit -c 0` from the launching shell would otherwise swallow it silently). Use it while hunting a specific crash and unset it afterwards; `/tmp/zode-crash.log` (pid/pc + frames, or the panic's frames) is the secret-free alternative and is always written.
 

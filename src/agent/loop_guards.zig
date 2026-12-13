@@ -24,6 +24,10 @@ pub const UiOps = struct {
     /// earns the strict gate even without a goal/plan. A one-file fix stays
     /// on the fast path it has today.
     turnLargeChange: *const fn () bool,
+    /// The prompt was classified a probe (read-only question): it does not
+    /// owe suite+review evidence — unless it actually wrote a lot, in which
+    /// case the classification was wrong and the size rule overrides it.
+    isProbeTurn: *const fn () bool,
 };
 
 /// Stop hook guard: may claim the turn only after exit gate passes.
@@ -82,7 +86,9 @@ pub fn applyExitGateCheck(
     // neither: two-plus files or eighty-plus lines is not a quick fix
     // however it was asked for. A quick one-file turn does not pay for it
     // unless ZODE_EXIT_TESTS forces it.
-    const strict = m.goal.isOpen() or !m.plan.isEmpty() or ops.turnLargeChange();
+    const large = ops.turnLargeChange();
+    const strict = (m.goal.isOpen() or !m.plan.isEmpty() or large) and
+        (!ops.isProbeTurn() or large);
     var refusal_opt = m.auto_check.exitGate(&m.bg, m.allocator, ops.io, strict);
     // The independent review, taken at the moment the gate is only waiting on
     // a review. A high-severity verdict becomes the refusal (the model reads
@@ -188,6 +194,11 @@ fn testOps(io: std.Io) UiOps {
         .pushRepeatStop = capRepeatStop,
         .runIndependentReview = capReview,
         .turnLargeChange = struct {
+            fn f() bool {
+                return false;
+            }
+        }.f,
+        .isProbeTurn = struct {
             fn f() bool {
                 return false;
             }

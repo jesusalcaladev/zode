@@ -902,6 +902,10 @@ pub const Model = struct {
     facts: facts_mod.Store = .{},
     /// Worker-only plan-mode state, reset for each user turn.
     plan_touched_this_turn: bool = false,
+    /// Whether this prompt asked for a change, classified once at submit
+    /// (before the worker spawns, so the read is race-free) and consumed by
+    /// the loop budget + exit-gate strictness. False for questions/probes.
+    turn_wants_change: bool = false,
     plan_write_blocked_this_turn: bool = false,
     plan_missing_nudges_this_turn: u8 = 0,
 
