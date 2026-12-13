@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
 ### Features
 
-- consecutive reads & searches collapse into one group line (tui) [`b020d09a`](https://github.com/jesusalcaladev/zode/commit/b020d09a)
+- consecutive reads & searches collapse into one group line (tui) [`9b987a9c`](https://github.com/jesusalcaladev/zode/commit/9b987a9c)
+
+### Chores
+
+- record the 0.5.0 changeset (release) [`f24bd583`](https://github.com/jesusalcaladev/zode/commit/f24bd583)
 
 ## [0.5.0-beta.1] - 2026-12-13
 
