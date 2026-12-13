@@ -2661,7 +2661,25 @@ pub const Model = struct {
         }
         for (self.paras.items, 0..) |*p, i| {
             const text = p.textLive(self.allocator);
-            if (searchTextMatches(text, q)) {
+            var matched = searchTextMatches(text, q);
+            if (!matched) {
+                // Structured haystacks beyond the painted summary: the tool
+                // name, and the FULL result body in the memo. A collapsed
+                // `⎿ Read 3 lines` must still be findable by what it read —
+                // the hit navigates here and Ctrl+R opens the body (the
+                // layout highlight covers the painted text only, honestly).
+                if (p.tool.len > 0 and searchTextMatches(p.tool, q)) {
+                    matched = true;
+                } else {
+                    for (self.tool_memos.items) |memo| {
+                        if (memo.para_idx == i and searchTextMatches(memo.result, q)) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (matched) {
                 self.search_matches.append(self.allocator, i) catch {};
             }
         }

@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Features
 
-- schema-driven argument validation at dispatch (tools) [`fe7b8665`](https://github.com/jesusalcaladev/zode/commit/fe7b8665)
+- schema-driven argument validation at dispatch (tools) [`3f3864fe`](https://github.com/jesusalcaladev/zode/commit/3f3864fe)
+- schema-driven argument validation at dispatch (tools) [`5da0a66f`](https://github.com/jesusalcaladev/zode/commit/5da0a66f)
 
 ## [0.7.0-beta.1] - 2026-12-13
 

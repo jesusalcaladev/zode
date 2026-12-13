@@ -11490,3 +11490,26 @@ test "tool group: two reads stay ungrouped, and a write breaks the run" {
     try std.testing.expect(findRow(s, "reads & searches") == null);
     try std.testing.expect(findRow(s, "Read bbb.zig lines") != null);
 }
+
+test "search: a collapsed tool result is findable by its full body, not only its summary" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.pushToolStart("read", "src/lib/needlework.zig");
+    m.pushToolDone("read", "Read 3 lines", 2, "const needle_in_body = 1;\nlet other = 2;\nlet third = 3;", true);
+    _ = try drawTest(&m, arena_state.allocator(), 100, 30);
+    // The summary on screen does not contain the body word; the memo does.
+    try std.testing.expect(findRow(try drawTest(&m, arena_state.allocator(), 100, 30), "needle_in_body") == null);
+
+    m.openTranscriptSearch();
+    const query = "needle_in_body";
+    @memcpy(m.search_query_buf[0..query.len], query);
+    m.search_query_len = query.len;
+    m.runTranscriptSearch();
+    try std.testing.expectEqual(@as(usize, 1), m.search_matches.items.len);
+    // And it lands on the result paragraph, where Ctrl+R opens the body.
+    const idx = m.search_matches.items[0];
+    try std.testing.expect(idx < m.paras.items.len);
+    try std.testing.expectEqual(md.Kind.tool_res, m.paras.items[idx].kind);
+}
