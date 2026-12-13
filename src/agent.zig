@@ -2685,9 +2685,22 @@ const pushSubagentInfo = subagent_bg.pushSubagentInfo;
 const pushBgTaskInfo = subagent_bg.pushBgTaskInfo;
 const drainBgSubagentCompletions = subagent_bg.drain;
 
+/// Queued user prompts ride along BETWEEN iterations: the loop appends each
+/// eligible one (`takeQueuedAttachment` decides) to the session at the top of
+/// the next iteration, so the model reads it on the very next request instead
+/// of after the whole turn. Slash commands and scoped turns stay queued.
+fn drainQueuedAttachments(m: *tui.Model) void {
+    while (m.takeQueuedAttachment()) |text| {
+        defer m.allocator.free(text);
+        appendHarnessPrompt(m, text);
+        m.pushFeedback("queued prompt delivered mid-turn");
+    }
+}
+
 fn drainBackgroundTaskNotifications(m: *tui.Model) void {
     // Team wake/shutdown is handled here too: it is the same "at the top of an
     // iteration" moment, and reuses the single drain hook in loop_iter/loop_run.
+    drainQueuedAttachments(m);
     drainTeamNotifications(m);
     // Phase 19: due schedules and the periodic parked tick are checked at the
     // same "top of an iteration" moment, delivered through the same door.

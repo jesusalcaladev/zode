@@ -10,10 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Features
 
 - read-only calls start executing the moment their JSON validates (loop) [`596b0f13`](https://github.com/jesusalcaladev/zode/commit/596b0f13)
+- queued prompts ride along between iterations (loop) [`b8087d8f`](https://github.com/jesusalcaladev/zode/commit/b8087d8f)
 
 ### Bug Fixes
 
-- a failed stream attempt leaves nothing behind on retry (loop) [`95541aac`](https://github.com/jesusalcaladev/zode/commit/95541aac)
+- a failed stream attempt leaves nothing behind on retry (loop) [`43417793`](https://github.com/jesusalcaladev/zode/commit/43417793)
+
+### Chores
+
+- record the 0.4.0-beta.2 changeset (release) [`c7667927`](https://github.com/jesusalcaladev/zode/commit/c7667927)
 
 ## [0.4.0-beta.1] - 2026-12-13
 
