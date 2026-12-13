@@ -1070,6 +1070,27 @@ pub fn cmdCost(m: *tui.Model) void {
     m.pushInfoOwned(text);
 }
 
+/// Numeric session total (USD) for the cost-crossing notice: the same
+/// rows `/cost` prices, summed. Unpriced models contribute 0, so the total
+/// is a floor — crossing a threshold on a floor still means the real spend
+/// passed it. Null when the session has no usage yet.
+pub fn sessionCostUsd(m: *tui.Model, a: std.mem.Allocator) ?f64 {
+    const tr = &cost_mod.session;
+    if (tr.len == 0 and tr.spill_requests == 0) return null;
+    var rows: std.ArrayList(cost_mod.Row) = .empty;
+    var i: usize = 0;
+    while (i < tr.len) : (i += 1) {
+        const e = &tr.entries[i];
+        rows.append(a, .{
+            .model = e.text(),
+            .prompt = e.prompt_tokens,
+            .completion = e.completion_tokens,
+            .price = priceForModel(m, a, e.text()),
+        }) catch return null;
+    }
+    return cost_mod.totalOf(rows.items);
+}
+
 /// Compact cost for the footer: a single number plus `*` when part of the
 /// session is unpriced (the total is then a FLOOR, never a bill). Returns null
 /// when there is no usage yet, so the footer omits the segment instead of
@@ -2005,7 +2026,7 @@ pub fn cmdStatusline(m: *tui.Model, arg: ?[]const u8) void {
         } else {
             m.pushInfoFmt("statusline: {s}", .{m.statusline_fmt});
         }
-        m.pushInfo("placeholders: {model} {mode} {context} {tokens} {limit} {queue} {session} {cwd} {view} {effort} \u{00b7} cmd <shell> \u{00b7} off clears");
+        m.pushInfo("placeholders: {model} {mode} {context} {tokens} {limit} {queue} {session} {cwd} {view} {effort} {cost} \u{00b7} cmd <shell> \u{00b7} off clears");
         return;
     }
     if (std.ascii.eqlIgnoreCase(raw, "off") or std.ascii.eqlIgnoreCase(raw, "clear")) {
@@ -2066,23 +2087,14 @@ pub fn cmdContext(m: *tui.Model) void {
     const pct_budget = @as(f64, @floatFromInt(used)) / @as(f64, @floatFromInt(budget)) * 100.0;
     const turns: usize = if (msgs.len > 0) msgs.len - 1 else 0;
 
-    // 20-cell gauge (█ = E2 96 88, ░ = E2 90 8A)
-    var gauge_buf: [60]u8 = undefined;
-    const filled: usize = @intFromFloat(@min(pct_limit, 100.0) / 5.0);
-    var gi: usize = 0;
-    for (0..filled) |_| {
-        @memcpy(gauge_buf[gi .. gi + 3], "█");
-        gi += 3;
-    }
-    for (filled..20) |_| {
-        @memcpy(gauge_buf[gi .. gi + 3], "░");
-        gi += 3;
-    }
+    // 20-cell gauge at eighth-cell resolution (the shared progress bar).
+    var gauge_buf: [64]u8 = undefined;
+    const gauge = renderProgressBar(@intFromFloat(@min(@as(f64, 100.0), @max(@as(f64, 0.0), pct_limit))), &gauge_buf);
 
     const l1 = std.fmt.allocPrint(
         m.allocator,
         "context [{s}] ~{d} / {d} tokens ({d:.1}% of limit)",
-        .{ gauge_buf[0..gi], used, limit, pct_limit },
+        .{ gauge, used, limit, pct_limit },
     ) catch "context";
     m.pushInfoOwned(l1);
     const l2 = std.fmt.allocPrint(

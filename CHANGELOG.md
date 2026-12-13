@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- cost notice, ranked picker, per-tool summaries, fractional bar (parity) [`e620ba2d`](https://github.com/jesusalcaladev/zode/commit/e620ba2d)
+
 ### Bug Fixes
 
-- the closing Done card is earned, not automatic (summary) [`30c45d96`](https://github.com/jesusalcaladev/zode/commit/30c45d96)
+- the closing Done card is earned, not automatic (summary) [`118f3416`](https://github.com/jesusalcaladev/zode/commit/118f3416)
 
 ## [0.9.0] - 2026-12-13
 

@@ -8,6 +8,7 @@ const tools_mod = @import("../tools/dispatch.zig");
 const permrules = @import("../lib/permrules.zig");
 const duration = @import("../lib/duration.zig");
 const turn_types = @import("turn_types.zig");
+const tool_summaries = @import("tool_summaries.zig");
 
 pub const TurnCtx = turn_types.TurnCtx;
 pub const ResultBudget = turn_types.ResultBudget;
@@ -193,7 +194,7 @@ pub fn runParallelBatch(
             const body = text orelse ctx.out.text;
             const summary = ctx.parallel.toolResultSummary(ctx.parallel.ctx, ctx.call.name, body, a);
             ctx.m.pushToolStart(ctx.call.name, ctx.out.args);
-            ctx.m.pushToolDone(ctx.call.name, summary, ctx.out.ms, body, !ctx.out.err);
+            ctx.m.pushToolDone(ctx.call.name, summary, ctx.out.ms, body, !ctx.out.err and !tool_summaries.resultIsFailure(ctx.call.name, body));
         }
     };
     for (ctxs, 0..) |*c, k| {
@@ -222,7 +223,7 @@ pub fn runParallelBatch(
         if (!r.painted) {
             const summary = ops.toolResultSummary(ops.ctx, call.name, r.text, arena);
             m.pushToolStart(call.name, r.args);
-            m.pushToolDone(call.name, summary, r.ms, r.text, !r.err);
+            m.pushToolDone(call.name, summary, r.ms, r.text, !r.err and !tool_summaries.resultIsFailure(call.name, r.text));
         }
         ops.capStoreAppendToolResult(ops.ctx, call.id, call.name, r.text, arena, budget);
         if (!r.err) m.allocator.free(r.text);
@@ -767,7 +768,7 @@ pub fn execOneCall(
         }
     }
     const summary: []const u8 = if (diff_shown) "applied" else ops.toolResultSummary(ops.ctx, call.name, res, arena);
-    ops.pushToolDone(ops.ctx, m, call.name, summary, ms, res, true);
+    ops.pushToolDone(ops.ctx, m, call.name, summary, ms, res, !tool_summaries.resultIsFailure(call.name, res));
     // 50.2: PostToolUseFailure is a separate event from PostToolUse so an
     // observer can react to failures without parsing the result text itself.
     // The classification is presentation-level (the tool's own summary),

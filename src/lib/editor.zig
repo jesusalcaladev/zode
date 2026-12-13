@@ -62,6 +62,9 @@ pub const Editor = struct {
     hist_query: std.ArrayList(u8) = .empty,
     hist_search_saved: std.ArrayList(u8) = .empty,
     hist_search_idx: isize = -1,
+    /// The query matches no history entry: the preview is stale, and the
+    /// rule label says so instead of silently keeping the last match.
+    hist_search_failed: bool = false,
     /// In-draft search (Ctrl+F while writing): the query; Enter moves to the
     /// next match, Shift+Enter to the previous one, Esc closes.
     draft_search: bool = false,
@@ -327,6 +330,7 @@ pub const Editor = struct {
         self.hist_query.clearRetainingCapacity();
         self.hist_search_saved.clearRetainingCapacity();
         self.hist_search_idx = -1;
+        self.hist_search_failed = false;
         self.draft_search = false;
         self.draft_query.clearRetainingCapacity();
     }
@@ -827,6 +831,12 @@ pub const Editor = struct {
         return self.hist_query.items;
     }
 
+    /// True while the query matches nothing (the preview is the previous
+    /// match, kept so backspacing back to a match has somewhere to land).
+    pub fn searchFailed(self: *const Editor) bool {
+        return self.hist_search and self.hist_search_failed;
+    }
+
     /// Enters the search, saving the current draft. False when there is no
     /// history to search.
     pub fn searchStart(self: *Editor) bool {
@@ -836,21 +846,27 @@ pub const Editor = struct {
         self.hist_search_saved.clearRetainingCapacity();
         self.hist_search_saved.appendSlice(self.gpa, self.buf.items) catch {};
         self.hist_search_idx = -1;
+        self.hist_search_failed = false;
         self.searchFindFrom(-1);
         return true;
     }
 
     /// Newest entry (at or before `from`) whose text contains the query.
     fn searchFindFrom(self: *Editor, from: isize) void {
-        if (self.history.items.len == 0) return;
+        if (self.history.items.len == 0) {
+            self.hist_search_failed = self.hist_query.items.len > 0;
+            return;
+        }
         var i: isize = if (from < 0) @as(isize, @intCast(self.history.items.len)) - 1 else from;
         while (i >= 0) : (i -= 1) {
             if (containsIgnoreCase(self.history.items[@intCast(i)], self.hist_query.items)) {
                 self.hist_search_idx = i;
+                self.hist_search_failed = false;
                 self.setText(self.history.items[@intCast(i)]);
                 return;
             }
         }
+        self.hist_search_failed = self.hist_query.items.len > 0;
     }
 
     /// Appends to the query and restarts from the newest match.
@@ -883,6 +899,7 @@ pub const Editor = struct {
         self.hist_query.clearRetainingCapacity();
         self.hist_search_saved.clearRetainingCapacity();
         self.hist_search_idx = -1;
+        self.hist_search_failed = false;
         self.hist_idx = -1;
     }
 
@@ -895,6 +912,7 @@ pub const Editor = struct {
         self.hist_query.clearRetainingCapacity();
         self.hist_search_saved.clearRetainingCapacity();
         self.hist_search_idx = -1;
+        self.hist_search_failed = false;
         self.hist_idx = -1;
     }
 
@@ -1863,6 +1881,26 @@ test "history search: filters, cycles older, and Esc restores the draft" {
     e.searchAccept();
     try std.testing.expectEqualStrings("write docs", e.text());
     try std.testing.expect(!e.searchActive());
+}
+
+test "history search: an unmatched query is failed, and matching again clears it" {
+    var e = Editor.init(std.testing.allocator);
+    defer e.deinit();
+    try e.insert("fix the parser");
+    e.commit();
+    try std.testing.expect(e.searchStart());
+    try std.testing.expect(!e.searchFailed());
+    e.searchPush("zzz");
+    try std.testing.expect(e.searchFailed());
+    // The preview keeps the last match while failed: backspacing back to a
+    // matching query recovers it.
+    try std.testing.expectEqualStrings("fix the parser", e.text());
+    e.searchBackspace();
+    e.searchBackspace();
+    e.searchBackspace();
+    try std.testing.expect(!e.searchFailed());
+    e.searchCancel();
+    try std.testing.expect(!e.searchFailed());
 }
 
 test "history search: backspace pops a whole grapheme of the query" {

@@ -86,6 +86,16 @@ pub fn turnBudgetUsd(ctx: Ctx) f64 {
     return if (std.math.isFinite(v) and v > 0) v else 0;
 }
 
+/// Session-cost notice threshold (`ZODE_COST_NOTICE_USD`): once the session
+/// total crosses it, one notice names the spend and points at `/cost`.
+/// Unset means the reference default ($5); `0`, a malformed or negative
+/// value disables it — an undeclared notice must never fire by accident.
+pub fn costNoticeUsd(ctx: Ctx) f64 {
+    const raw = ctx.env_get(ctx.env, "ZODE_COST_NOTICE_USD") orelse return 5;
+    const v = std.fmt.parseFloat(f64, raw) catch return 0;
+    return if (std.math.isFinite(v) and v > 0) v else 0;
+}
+
 /// Declared per-turn wall-clock ceiling (`ZODE_TURN_DEADLINE_S`), 0 = none.
 pub fn turnDeadlineS(ctx: Ctx) u64 {
     return loopEnvUsize(ctx, "ZODE_TURN_DEADLINE_S", 0);
@@ -165,6 +175,19 @@ test "iterationLimit: override wins, env lifts the floor, both are clamped" {
     try std.testing.expectEqual(@as(usize, 40), iterationLimit(stubCtx(&map, &override)));
     override = 1;
     try std.testing.expectEqual(@as(usize, 30), iterationLimit(stubCtx(&map, &override)));
+}
+
+test "costNoticeUsd: unset is the $5 default, declared values gate it" {
+    var map = std.process.Environ.Map.init(std.testing.allocator);
+    defer map.deinit();
+    var override: usize = 0;
+    try std.testing.expectEqual(@as(f64, 5), costNoticeUsd(stubCtx(&map, &override)));
+    try map.put("ZODE_COST_NOTICE_USD", "12.5");
+    try std.testing.expectEqual(@as(f64, 12.5), costNoticeUsd(stubCtx(&map, &override)));
+    try map.put("ZODE_COST_NOTICE_USD", "0");
+    try std.testing.expectEqual(@as(f64, 0), costNoticeUsd(stubCtx(&map, &override)));
+    try map.put("ZODE_COST_NOTICE_USD", "soon");
+    try std.testing.expectEqual(@as(f64, 0), costNoticeUsd(stubCtx(&map, &override)));
 }
 
 test "loopV2: off, 0 and false disable the task-scoped loop" {

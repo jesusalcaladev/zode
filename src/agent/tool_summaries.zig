@@ -30,9 +30,23 @@ pub fn toolArgSummary(name: []const u8, args_json: []const u8, arena: std.mem.Al
     if (std.mem.eql(u8, name, "mcp")) {
         if (mcp_tool.qualifiedOf(parsed.object, arena)) |qualified| return qualified;
         // A search names its query instead: there is no tool yet.
-        const query = parsed.object.get("query") orelse return "";
-        if (query != .string) return "";
-        return query.string;
+        if (parsed.object.get("query")) |query| {
+            if (query == .string) return query.string;
+        }
+        // Non-call operations (resources, read_resource, get_prompt) name
+        // what they act on, or the header is a bare `mcp()`.
+        const op_v = parsed.object.get("operation") orelse return "";
+        if (op_v != .string) return "";
+        const subject: ?[]const u8 = blk: {
+            for ([_][]const u8{ "uri", "server", "name" }) |field| {
+                if (parsed.object.get(field)) |v| {
+                    if (v == .string and v.string.len > 0) break :blk v.string;
+                }
+            }
+            break :blk null;
+        };
+        if (subject) |s| return std.fmt.allocPrint(arena, "{s} {s}", .{ op_v.string, s }) catch op_v.string;
+        return op_v.string;
     }
     const wanted: []const u8 = if (std.mem.eql(u8, name, "read") or
         std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit") or
@@ -62,13 +76,93 @@ pub fn toolArgSummary(name: []const u8, args_json: []const u8, arena: std.mem.Al
         break :blk "";
     } else "";
     // Without the expected field, the first string there is will do.
-    const fallback: []const u8 = if (raw.len > 0) raw else blk: {
+    var fallback: []const u8 = if (raw.len > 0) raw else blk: {
         var it = parsed.object.iterator();
         while (it.next()) |kv| {
             if (kv.value_ptr.* == .string) break :blk kv.value_ptr.*.string;
         }
         break :blk "";
     };
+    // Per-tool suffixes the identifying argument alone cannot carry: the
+    // range a read covered, the directory a search ran in, the cell an
+    // edit touched. Without them the header says "read(a.zig)" for a
+    // 40-line window and a whole-file read alike.
+    if (std.mem.eql(u8, name, "read") and raw.len > 0) {
+        if (parsed.object.get("pdf_page_start")) |ps| {
+            if (ps == .integer and ps.integer > 0) {
+                const end: i64 = if (parsed.object.get("pdf_page_end")) |pe| (if (pe == .integer and pe.integer >= ps.integer) pe.integer else ps.integer) else ps.integer;
+                fallback = std.fmt.allocPrint(arena, "{s} \u{b7} pages {d}-{d}", .{ raw, ps.integer, end }) catch fallback;
+            }
+        } else if (parsed.object.get("offset")) |off| {
+            if (off == .integer and off.integer > 1) {
+                if (parsed.object.get("limit")) |lim| {
+                    if (lim == .integer and lim.integer > 0) {
+                        fallback = std.fmt.allocPrint(arena, "{s} \u{b7} lines {d}-{d}", .{ raw, off.integer, off.integer + lim.integer - 1 }) catch fallback;
+                    } else {
+                        fallback = std.fmt.allocPrint(arena, "{s} \u{b7} from line {d}", .{ raw, off.integer }) catch fallback;
+                    }
+                } else {
+                    fallback = std.fmt.allocPrint(arena, "{s} \u{b7} from line {d}", .{ raw, off.integer }) catch fallback;
+                }
+            }
+        }
+    } else if ((std.mem.eql(u8, name, "glob") or std.mem.eql(u8, name, "grep")) and raw.len > 0) {
+        if (parsed.object.get("path")) |pv| {
+            if (pv == .string and pv.string.len > 0 and !std.mem.eql(u8, pv.string, ".")) {
+                fallback = std.fmt.allocPrint(arena, "{s} \u{b7} in {s}", .{ raw, pv.string }) catch fallback;
+            }
+        }
+    } else if (std.mem.eql(u8, name, "notebook_edit") and raw.len > 0) {
+        if (parsed.object.get("cell_number")) |cv| {
+            if (cv == .integer) {
+                fallback = std.fmt.allocPrint(arena, "{s} @cell {d}", .{ raw, cv.integer }) catch fallback;
+            }
+        }
+    } else if (std.mem.eql(u8, name, "sleep")) {
+        if (parsed.object.get("seconds")) |sv| {
+            if (sv == .integer) {
+                fallback = std.fmt.allocPrint(arena, "{d}s", .{sv.integer}) catch fallback;
+            } else if (sv == .float) {
+                fallback = std.fmt.allocPrint(arena, "{d}s", .{sv.float}) catch fallback;
+            }
+        }
+    } else if (std.mem.eql(u8, name, "lsp")) {
+        const op_v = parsed.object.get("operation") orelse null;
+        if (op_v) |ov| {
+            if (ov == .string) {
+                const file_v = parsed.object.get("file");
+                const line_v = parsed.object.get("line");
+                const sym_v = parsed.object.get("symbol");
+                if (file_v) |fv| {
+                    if (fv == .string and fv.string.len > 0) {
+                        if (line_v) |lv| {
+                            if (lv == .integer) {
+                                fallback = std.fmt.allocPrint(arena, "{s} {s}:{d}", .{ ov.string, fv.string, lv.integer }) catch fallback;
+                            } else {
+                                fallback = std.fmt.allocPrint(arena, "{s} {s}", .{ ov.string, fv.string }) catch fallback;
+                            }
+                        } else {
+                            fallback = std.fmt.allocPrint(arena, "{s} {s}", .{ ov.string, fv.string }) catch fallback;
+                        }
+                    }
+                } else if (sym_v) |sv| {
+                    if (sv == .string and sv.string.len > 0) {
+                        fallback = std.fmt.allocPrint(arena, "{s} {s}", .{ ov.string, sv.string }) catch fallback;
+                    }
+                }
+                if (fallback.len == 0 or std.mem.eql(u8, fallback, ov.string)) {
+                    // No subject field matched: the operation alone still
+                    // beats whatever string the fallback found first.
+                    if (parsed.object.get("query")) |qv| {
+                        if (qv == .string and qv.string.len > 0) {
+                            fallback = std.fmt.allocPrint(arena, "{s} {s}", .{ ov.string, qv.string }) catch ov.string;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // CLIPPED, and this is the fix for the timeline filling with garbage. A
     // `bash` argument is whatever the model wrote, and a real one is a
     // three-pipeline command of several hundred columns. Returned as is, it
@@ -320,6 +414,33 @@ pub fn toolResultSummary(name: []const u8, res: []const u8, arena: std.mem.Alloc
     return first;
 }
 
+/// Whether a finished result reads as a failure for TIMELINE STYLING: the
+/// tool ran, but the work failed. For `bash` that is the exit code the tool
+/// itself prints on its first line (`exit=1`): a red command that painted
+/// green taught the reader that red and green mean the same thing. A
+/// stopped-at-cap exit (`exit=(stopped ...)`) carries no code and is a
+/// failure too. Other tools keep their `err` flag as the only verdict.
+pub fn resultIsFailure(name: []const u8, res: []const u8) bool {
+    if (!std.mem.eql(u8, name, "bash")) return false;
+    const nl = std.mem.indexOfScalar(u8, res, '\n') orelse res.len;
+    const first_line = res[0..nl];
+    const at = std.mem.indexOf(u8, first_line, "exit=") orelse return false;
+    var rest = first_line[at + "exit=".len ..];
+    var negative = false;
+    if (rest.len > 0 and rest[0] == '-') {
+        negative = true;
+        rest = rest[1..];
+    }
+    var digits: usize = 0;
+    while (digits < rest.len and rest[digits] >= '0' and rest[digits] <= '9') digits += 1;
+    if (digits == 0) return true;
+    if (negative) return true;
+    for (rest[0..digits]) |c| {
+        if (c != '0') return true;
+    }
+    return false;
+}
+
 test "a tool argument is clipped so one row cannot fill the timeline" {
     // The timeline-filling garbage. A `bash` argument is whatever the model
     // wrote, and a real one is a three-pipeline command of several hundred
@@ -446,6 +567,33 @@ test "toolArgSummary and toolResultSummary know the web tools" {
     try std.testing.expectEqualStrings("exit 0 · stdout 2 lines · stderr 1 line", bash);
     const capped = toolResultSummary("bash", "exit=(stopped at the tool's output cap)\n--- stdout ---\npartial\n… (output cut at the tool's cap and the command was stopped)\n", arena);
     try std.testing.expectEqualStrings("exit (stopped at the tool's output cap) · stdout 1 line · output capped", capped);
+}
+
+test "toolArgSummary carries range, search path, cell and duration suffixes" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try std.testing.expectEqualStrings("a.zig \u{b7} lines 40-120", toolArgSummary("read", "{\"path\":\"a.zig\",\"offset\":40,\"limit\":81}", arena));
+    try std.testing.expectEqualStrings("a.zig \u{b7} from line 9", toolArgSummary("read", "{\"path\":\"a.zig\",\"offset\":9}", arena));
+    try std.testing.expectEqualStrings("a.zig", toolArgSummary("read", "{\"path\":\"a.zig\",\"offset\":1,\"limit\":50}", arena));
+    try std.testing.expectEqualStrings("doc.pdf \u{b7} pages 2-4", toolArgSummary("read", "{\"path\":\"doc.pdf\",\"pdf_page_start\":2,\"pdf_page_end\":4}", arena));
+    try std.testing.expectEqualStrings("foo \u{b7} in src/", toolArgSummary("grep", "{\"pattern\":\"foo\",\"path\":\"src/\"}", arena));
+    try std.testing.expectEqualStrings("foo", toolArgSummary("grep", "{\"pattern\":\"foo\",\"path\":\".\"}", arena));
+    try std.testing.expectEqualStrings("nb.ipynb @cell 3", toolArgSummary("notebook_edit", "{\"notebook_path\":\"nb.ipynb\",\"cell_number\":3}", arena));
+    try std.testing.expectEqualStrings("5s", toolArgSummary("sleep", "{\"seconds\":5}", arena));
+    try std.testing.expectEqualStrings("findReferences a.zig:12", toolArgSummary("lsp", "{\"operation\":\"findReferences\",\"file\":\"a.zig\",\"line\":12}", arena));
+    try std.testing.expectEqualStrings("resources fs", toolArgSummary("mcp", "{\"operation\":\"resources\",\"server\":\"fs\"}", arena));
+    try std.testing.expectEqualStrings("read_resource file:///a", toolArgSummary("mcp", "{\"operation\":\"read_resource\",\"server\":\"fs\",\"uri\":\"file:///a\"}", arena));
+}
+
+test "resultIsFailure: a non-zero bash exit is a failure, exit 0 is not" {
+    try std.testing.expect(!resultIsFailure("bash", "exit=0\nout"));
+    try std.testing.expect(resultIsFailure("bash", "exit=1\nout"));
+    try std.testing.expect(resultIsFailure("bash", "exit=127"));
+    try std.testing.expect(resultIsFailure("bash", "exit=(stopped at the tool's output cap)\npartial"));
+    try std.testing.expect(!resultIsFailure("bash", "no code here"));
+    try std.testing.expect(!resultIsFailure("read", "exit=1 is just file text"));
 }
 
 test "toolTimelineLabel: a bash label carries its safety verdict when it writes" {

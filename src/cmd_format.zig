@@ -27,16 +27,25 @@ pub fn formatTokenCount(buf: []u8, value: i64) []const u8 {
     return cost_mod.groupDigits(buf, value);
 }
 
-/// Draws a horizontal progress bar: 20 cells wide, █ = filled, ░ = empty.
+/// Draws a horizontal progress bar: 20 cells wide at eighth-cell
+/// resolution (█ full, a fractional block for the remainder), ░ = empty.
 /// `pct` is 0..100. Returns the rendered bytes (no trailing newline).
 pub fn renderProgressBar(pct: u8, out: []u8) []const u8 {
-    const filled: usize = @min(@as(usize, 20), @as(usize, @intFromFloat(@as(f64, @floatFromInt(pct)) / 5.0)));
+    const eighths: usize = @min(@as(usize, 160), @as(usize, @intFromFloat(@as(f64, @floatFromInt(pct)) * 1.6)));
+    const full: usize = eighths / 8;
+    const rem: usize = eighths % 8;
+    const partials = [_][]const u8{ "", "▏", "▎", "▍", "▌", "▋", "▊", "▉" };
     var gi: usize = 0;
     var i: usize = 0;
-    while (i < filled) : (i += 1) {
+    while (i < full) : (i += 1) {
         if (gi + 3 > out.len) break;
         @memcpy(out[gi .. gi + 3], "█");
         gi += 3;
+    }
+    if (rem > 0 and i < 20 and gi + 3 <= out.len) {
+        @memcpy(out[gi .. gi + 3], partials[rem]);
+        gi += 3;
+        i += 1;
     }
     while (i < 20) : (i += 1) {
         if (gi + 3 > out.len) break;
@@ -151,6 +160,12 @@ test "renderProgressBar and usageBar: bounded gauges" {
     try std.testing.expect(std.mem.indexOf(u8, full, "░") == null);
     try std.testing.expectEqualStrings("░░░░░", usageBar(0));
     try std.testing.expectEqualStrings("▓▓▓▓▓", usageBar(100));
+    // Eighth-cell resolution: 33% is 6 full cells plus a half block, where
+    // the old 5%-stepped bar painted 6 cells flat.
+    var out2: [80]u8 = undefined;
+    const third = renderProgressBar(33, &out2);
+    try std.testing.expect(std.mem.indexOf(u8, third, "▌") != null);
+    try std.testing.expect(std.mem.indexOf(u8, third, "█") == 0);
 }
 
 test "cmdGroup: the palette's five groups" {

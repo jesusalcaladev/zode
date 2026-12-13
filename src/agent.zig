@@ -2692,8 +2692,11 @@ const drainBgSubagentCompletions = subagent_bg.drain;
 fn drainQueuedAttachments(m: *tui.Model) void {
     while (m.takeQueuedAttachment()) |text| {
         defer m.allocator.free(text);
+        // Painted as the user row it is on the wire: live and resumed
+        // transcripts agree, instead of the prompt existing only in the
+        // session file and in a toast that scrolls away.
+        m.pushKind(.user, text);
         appendHarnessPrompt(m, text);
-        m.pushFeedback("queued prompt delivered mid-turn");
     }
 }
 
@@ -2783,6 +2786,12 @@ fn drainTeamNotifications(m: *tui.Model) void {
             }
             const note = std.fmt.allocPrint(a, "[team \"{s}\" shut down: {d} teammate(s) acknowledged]", .{ m.team.name, n }) catch "";
             if (note.len > 0) appendHarnessPrompt(m, note);
+            // Painted like any other finished thing: the sweep previously
+            // closed the books in silence, and a team vanishing without a
+            // transcript row read as a bug.
+            if (m.team.members.items.len > 0) {
+                m.pushInfoFmt("team \"{s}\" shut down \u{b7} {d} teammate(s) acknowledged", .{ m.team.name, m.team.members.items.len });
+            }
         }
         m.team.reset();
         return;
@@ -3781,6 +3790,33 @@ fn turnSummaryCtx(m: *tui.Model) turn_summary.Ctx {
 }
 fn pushTurnSummary(m: *tui.Model) void {
     turn_summary.pushTurnSummary(m, turnSummaryCtx(m));
+    maybeCostNotice(m);
+}
+
+/// Fires once per session when the priced session total crosses
+/// `ZODE_COST_NOTICE_USD` (default $5): a toast naming the spend and the
+/// commands that break it down. Turn-end only, priced models only (an
+/// unpriced session totals 0 and never trips it), and never a pause: the
+/// turn that crossed the line has already finished.
+var cost_notice_shown: bool = false;
+
+fn maybeCostNotice(m: *tui.Model) void {
+    if (cost_notice_shown) return;
+    const threshold = iteration_policy.costNoticeUsd(iterationCtx());
+    if (threshold <= 0) return;
+    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
+    defer arena_state.deinit();
+    const total = commands_mod.sessionCostUsd(m, arena_state.allocator()) orelse return;
+    if (total < threshold) return;
+    cost_notice_shown = true;
+    var tbuf: [24]u8 = undefined;
+    var ubuf: [24]u8 = undefined;
+    var nbuf: [192]u8 = undefined;
+    const note = std.mem.print(&nbuf, "Session cost reached {s} (notice at {s}) \u{b7} /cost breaks it down, /usage shows tokens", .{
+        cost_mod.formatUsd(&tbuf, total),
+        cost_mod.formatUsd(&ubuf, threshold),
+    }) catch return;
+    m.pushNotification(note);
 }
 pub fn cacheHitPct() u8 {
     return turn_summary.cacheHitPct(cache_stats.session);

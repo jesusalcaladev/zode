@@ -150,7 +150,8 @@ pub fn scheduleCall(m: *tui.Model, s: *session_mod.Session, call: Call, _arena: 
         const text = std.fmt.allocPrint(arena, "schedule '{s}' added: {s} → {s}{s}.", .{
             id, cron_v.string, prompt_v.string, if (once) " (once)" else "",
         }) catch "schedule added";
-        return schedReply(m, s, call, arena, budget, text, "added", ops);
+        const summary = std.fmt.allocPrint(arena, "added {s} \u{b7} {s}", .{ id, cron_v.string }) catch "added";
+        return schedReply(m, s, call, arena, budget, text, summary, ops);
     }
 
     if (std.mem.eql(u8, op_v.string, "list")) {
@@ -162,7 +163,8 @@ pub fn scheduleCall(m: *tui.Model, s: *session_mod.Session, call: Call, _arena: 
                 sc.id(), sc.expr(), sc.prompt(), if (sc.once) " (once)" else "",
             }) catch {};
         }
-        return schedReply(m, s, call, arena, budget, out.items, "list", ops);
+        const summary = std.fmt.allocPrint(arena, "{d} schedule{s}", .{ m.schedule_store.len, if (m.schedule_store.len == 1) "" else "s" }) catch "list";
+        return schedReply(m, s, call, arena, budget, out.items, summary, ops);
     }
 
     if (std.mem.eql(u8, op_v.string, "remove")) {
@@ -172,7 +174,8 @@ pub fn scheduleCall(m: *tui.Model, s: *session_mod.Session, call: Call, _arena: 
         }
         schedSave(m, arena, ops);
         const text = std.fmt.allocPrint(arena, "schedule '{s}' removed.", .{id_v.string}) catch "removed";
-        return schedReply(m, s, call, arena, budget, text, "removed", ops);
+        const summary = std.fmt.allocPrint(arena, "removed {s}", .{id_v.string}) catch "removed";
+        return schedReply(m, s, call, arena, budget, text, summary, ops);
     }
 
     return schedReply(m, s, call, arena, budget, "unknown operation — use add, list or remove.", "bad operation", ops);

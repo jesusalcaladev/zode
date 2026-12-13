@@ -117,7 +117,8 @@ pub fn worktreeCall(m: *tui.Model, s: *session_mod.Session, call: Call, _arena: 
             "entered worktree '{s}' at {s} (branch {s}). Project instructions, skills, agent definitions, permissions, plan and session were switched to this tree. Return with operation=exit.",
             .{ name_v.string, path, branch },
         ) catch "entered worktree";
-        return wtReply(m, s, call, arena, budget, text, "entered", ops);
+        const summary = std.fmt.allocPrint(arena, "entered '{s}' \u{b7} {s}", .{ name_v.string, branch }) catch "entered";
+        return wtReply(m, s, call, arena, budget, text, summary, ops);
     }
 
     if (std.mem.eql(u8, op_v.string, "exit")) {
@@ -168,7 +169,8 @@ pub fn worktreeCall(m: *tui.Model, s: *session_mod.Session, call: Call, _arena: 
         const text = std.fmt.allocPrint(arena, "exited worktree '{s}' ({s}); back at {s}. {s}", .{
             name_copy, kept, return_cwd, note,
         }) catch "exited worktree";
-        return wtReply(m, s, call, arena, budget, text, "exited", ops);
+        const summary = std.fmt.allocPrint(arena, "exited '{s}' ({s})", .{ name_copy, kept }) catch "exited";
+        return wtReply(m, s, call, arena, budget, text, summary, ops);
     }
 
     return wtReply(m, s, call, arena, budget, "unknown operation — use enter, exit or status.", "bad operation", ops);

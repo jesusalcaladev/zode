@@ -94,7 +94,7 @@ pub fn configCall(m: *tui.Model, s: *session_mod.Session, call: Call, _arena: st
         const value = commands_mod.settingsValue(m, cs);
         defer m.allocator.free(value);
         const msg = std.fmt.allocPrint(arena, "{s}: {s}", .{ key.name(), value }) catch key.name();
-        m.pushToolDone("config", "get", 0, msg, true);
+        m.pushToolDone("config", msg, 0, msg, true);
         ops.cap_store(m, s, call.id, "config", msg, arena, budget);
         return 1;
     }
@@ -147,7 +147,7 @@ pub fn configCall(m: *tui.Model, s: *session_mod.Session, call: Call, _arena: st
     commands_mod.applySettingValue(m, ops.to_setting(key), value_v.string);
     commands_mod.persistSettings(m);
     const msg = std.fmt.allocPrint(arena, "{s} set to '{s}' (saved to config.json)", .{ key.name(), value_v.string }) catch "setting changed";
-    m.pushToolDone("config", "set", 0, msg, true);
+    m.pushToolDone("config", msg, 0, msg, true);
     ops.cap_store(m, s, call.id, "config", msg, arena, budget);
     return 1;
 }
