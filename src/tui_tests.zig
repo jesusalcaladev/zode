@@ -11401,3 +11401,48 @@ test "clock: user wait time is accumulated and excluded from the busy clock" {
     m.noteUserWait(now, now - 1000);
     try std.testing.expectEqual(@as(u64, 7000), m.userWaitMillis());
 }
+
+test "queue: only a plain prompt may ride mid-turn as an attachment" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "also run the tests") });
+    const taken = m.takeQueuedAttachment() orelse return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(taken);
+    try std.testing.expectEqualStrings("also run the tests", taken);
+    try std.testing.expectEqual(@as(usize, 0), m.queuedCount());
+
+    // Slash commands never ride along: they must run as commands after.
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "/commit") });
+    try std.testing.expect(m.takeQueuedAttachment() == null);
+    try std.testing.expectEqual(@as(usize, 1), m.queuedCount());
+    if (m.takeQueued()) |q| std.testing.allocator.free(q.text);
+
+    // A pipeline turn carries its own mode and rules: never an attachment.
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "fix it"), .mode = .pipeline });
+    try std.testing.expect(m.takeQueuedAttachment() == null);
+    if (m.takeQueued()) |q| std.testing.allocator.free(q.text);
+
+    // The queue editor owns the queue while open.
+    _ = m.enqueueTurn(.{ .text = try std.testing.allocator.dupe(u8, "later") });
+    m.queue_view_active = true;
+    try std.testing.expect(m.takeQueuedAttachment() == null);
+    m.queue_view_active = false;
+    const late = m.takeQueuedAttachment() orelse return error.TestUnexpectedResult;
+    std.testing.allocator.free(late);
+}
+
+test "stream: discardStream drops the failed attempt's text, keeps only the retry" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.streamStart();
+    m.streamDelta("half an answer that ");
+    m.discardStream();
+    m.streamDelta("the whole answer");
+    m.streamEnd();
+    _ = try drawTest(&m, arena_state.allocator(), 100, 20);
+    const s = try drawTest(&m, arena_state.allocator(), 100, 20);
+    try std.testing.expect(findRow(s, "the whole answer") != null);
+    try std.testing.expect(findRow(s, "half an answer") == null);
+}

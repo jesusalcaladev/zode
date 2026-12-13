@@ -78,11 +78,10 @@ pub const TurnCtx = struct {
         return null;
     }
 
-    pub fn deinit(self: *TurnCtx) void {
-        const gpa = self.m.allocator;
-        // Join anything never taken (cancelled turns): a thread writing
-        // into a PreResult whose TurnCtx is being freed is the crash this
-        // loop exists to prevent.
+    /// Joins and frees every pre-execution. Shared by `deinit` (cancelled
+    /// turns) and `discardAttempt` (a failed stream attempt whose calls
+    /// must never be reused by the retry).
+    fn joinAndFreePre(self: *TurnCtx, gpa: std.mem.Allocator) void {
         for (self.pre.items) |pre| {
             if (pre.thread) |th| {
                 if (!pre.joined) th.join();
@@ -91,6 +90,38 @@ pub const TurnCtx = struct {
             gpa.free(pre.id);
             gpa.destroy(pre);
         }
+        self.pre.clearRetainingCapacity();
+    }
+
+    /// Drops everything the failed stream attempt produced — text,
+    /// reasoning, tool calls and their pre-executions — so the retry
+    /// starts from an empty slate instead of appending to a half-answer
+    /// (which put the failed fragment AND its retry on the wire). The
+    /// on-screen half is the Model's job (`discardStream`); both halves
+    /// must go, or the wire and the screen tell different stories.
+    pub fn discardAttempt(self: *TurnCtx) void {
+        const gpa = self.m.allocator;
+        self.joinAndFreePre(gpa);
+        for (self.calls.items) |c| {
+            gpa.free(c.id);
+            gpa.free(c.name);
+            gpa.free(c.args_json);
+        }
+        self.calls.clearRetainingCapacity();
+        self.text.clearRetainingCapacity();
+        self.reasoning.clearRetainingCapacity();
+        self.reasoning_first_ns = 0;
+        self.chars = 0;
+        self.finish_len = 0;
+        self.m.reason_live_chars.store(0, .seq_cst);
+    }
+
+    pub fn deinit(self: *TurnCtx) void {
+        const gpa = self.m.allocator;
+        // Join anything never taken (cancelled turns): a thread writing
+        // into a PreResult whose TurnCtx is being freed is the crash this
+        // loop exists to prevent.
+        self.joinAndFreePre(gpa);
         self.pre.deinit(gpa);
         for (self.calls.items) |c| {
             gpa.free(c.id);
@@ -153,4 +184,28 @@ test "takePre: joins the worker, transfers the text once, and misses cleanly" {
     // Second take: already joined, text already moved -> empty but present.
     const again = t.takePre("call-1") orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(usize, 0), again.text.len);
+}
+
+test "discardAttempt: drops text, calls and pre-executions of the failed attempt" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    var t = TurnCtx{ .m = &m };
+    defer t.deinit();
+    const gpa = std.testing.allocator;
+    try t.text.appendSlice(gpa, "half an answer");
+    try t.calls.append(gpa, .{
+        .id = try gpa.dupe(u8, "c1"),
+        .name = try gpa.dupe(u8, "read"),
+        .args_json = try gpa.dupe(u8, "{}"),
+    });
+    const pre = try gpa.create(TurnCtx.PreResult);
+    pre.* = .{ .id = try gpa.dupe(u8, "c1"), .text = try gpa.dupe(u8, "stale") };
+    try t.pre.append(gpa, pre);
+
+    t.discardAttempt();
+    try std.testing.expectEqual(@as(usize, 0), t.text.items.len);
+    try std.testing.expectEqual(@as(usize, 0), t.calls.items.len);
+    try std.testing.expectEqual(@as(usize, 0), t.pre.items.len);
+    // Nothing to take from a discarded attempt, even for the same id.
+    try std.testing.expect(t.takePre("c1") == null);
 }

@@ -112,7 +112,15 @@ pub fn executeTurnRequest(
             req.extra_headers,
         ) catch |err| {
             switch (ops.handle_stream_error(gpa, m, err, attempt, active_pick, &pick, &used_cheap, &rotations)) {
-                .retry_request => continue,
+                .retry_request => {
+                    // Tombstone the failed attempt on BOTH stores: what it
+                    // streamed into the screen buffer and what it accumulated
+                    // for the wire. Without this the retry appends its answer
+                    // to the failed fragment's text and tool calls.
+                    tstate.discardAttempt();
+                    m.discardStream();
+                    continue;
+                },
                 .cancelled => return false,
                 .fail => |e| return e,
             }

@@ -6791,6 +6791,27 @@ pub const Model = struct {
         return first;
     }
 
+    /// Takes the front queued prompt ONLY if it may ride along mid-turn as
+    /// an attachment: a plain normal-mode prompt with no scoped rules and
+    /// no command substitution. Slash commands, `!` lines, pipeline/review
+    /// turns and anything queued behind the open queue editor stay queued
+    /// to run as their own turn later — mid-turn delivery must never turn a
+    /// `/commit` into a sentence the model merely reads. Caller owns text.
+    pub fn takeQueuedAttachment(self: *Model) ?[]u8 {
+        self.lock();
+        defer self.unlock();
+        if (self.queue_view_active) return null;
+        if (self.queue.items.len == 0) return null;
+        const front = self.queue.items[0];
+        if (front.mode != .normal) return null;
+        if (front.expand_cmdsubst or front.bash_allow_rules.len > 0) return null;
+        const txt = std.mem.trim(u8, front.text, " \t\r\n");
+        if (txt.len == 0 or txt[0] == '/' or txt[0] == '!') return null;
+        const taken = self.queue.orderedRemove(0);
+        self.dirty = true;
+        return taken.text;
+    }
+
     /// Takes the next queued turn ONLY when it is time to run one: the
     /// queue is not empty and no turn is in flight. The caller starts it.
     ///
@@ -7622,6 +7643,22 @@ pub const Model = struct {
         } else |err| {
             if (err == error.OutOfMemory) self.stream_truncated = true;
         }
+        self.dirty = true;
+        self.redraw_requested.store(true, .seq_cst);
+    }
+
+    /// Throws away the in-flight streamed text without fixing it into the
+    /// history. This is the retry path: the attempt failed, its half-answer
+    /// must leave neither the screen nor (via the caller's buffer discard)
+    /// the wire. The turn stays busy/streaming — a retry is coming — but
+    /// TTFT re-arms, because the retry's first token is a new attempt's.
+    pub fn discardStream(self: *Model) void {
+        self.lock();
+        defer self.unlock();
+        self.stream_buf.clearRetainingCapacity();
+        self.stream_truncated = false;
+        self.ttft_pending = true;
+        self.ttft_ms = 0;
         self.dirty = true;
         self.redraw_requested.store(true, .seq_cst);
     }
