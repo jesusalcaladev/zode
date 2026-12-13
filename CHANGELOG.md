@@ -7,15 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0-beta.1] - 2026-12-13
+
 ### Features
 
 - the composer wears its rounded border (tui) [`f47e0417`](https://github.com/jesusalcaladev/zode/commit/f47e0417)
 - the task class preloads the budget and the gate (loop) [`54db186e`](https://github.com/jesusalcaladev/zode/commit/54db186e)
-- turn time excludes the user's decision time (clock) [`37b2ecac`](https://github.com/jesusalcaladev/zode/commit/37b2ecac)
+- turn time excludes the user's decision time (clock) [`883b5e38`](https://github.com/jesusalcaladev/zode/commit/883b5e38)
 
 ### Bug Fixes
 
 - declared-ceiling stops close with a word and keep their name (loop) [`dc44057f`](https://github.com/jesusalcaladev/zode/commit/dc44057f)
+
+### Chores
+
+- record the 0.3.3-beta.1 changeset (release) [`f8fa8a4c`](https://github.com/jesusalcaladev/zode/commit/f8fa8a4c)
 
 ## [0.3.2] - 2026-12-13
 
