@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-13
+
+### Chores
+
+- record the 0.9.0 changeset (release) [`d1aca723`](https://github.com/jesusalcaladev/zode/commit/d1aca723)
+
 ### Documentation
 
-- AGENTS.md gains the turn ceiling envs and ZODE_GHOST [`1f0c5a23`](https://github.com/jesusalcaladev/zode/commit/1f0c5a23)
+- AGENTS.md gains the turn ceiling envs and ZODE_GHOST [`b2e0d533`](https://github.com/jesusalcaladev/zode/commit/b2e0d533)
 
 ## [0.9.0-beta.1] - 2026-12-13
 
