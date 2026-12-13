@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Features
 
-- declared turn budget, honest progress, framed plan and menu (loop+tui) [`408cbf45`](https://github.com/jesusalcaladev/zode/commit/408cbf45)
+- declared turn budget, honest progress, framed plan and menu (loop+tui) [`5fc439ee`](https://github.com/jesusalcaladev/zode/commit/5fc439ee)
+- live parallel completions, capability preflight, retry keeps its budget (loop) [`c42fe743`](https://github.com/jesusalcaladev/zode/commit/c42fe743)
 
 ## [0.3.2-beta.2] - 2026-12-13
 

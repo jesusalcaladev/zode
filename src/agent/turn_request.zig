@@ -22,6 +22,9 @@ pub const Ops = struct {
     update_model_ctx: *const fn (submodel_mod.Target) void,
     set_status: *const fn (*tui.Model, tui.StatusKind, []const u8) void,
     router_warn: *const fn (*tui.Model, []const u8) void,
+    /// Capability preflight (cached catalog vs the pick). False ends the
+    /// turn before anything is sent; the implementation says why on screen.
+    preflight: *const fn (*tui.Model, *Target) bool,
 };
 
 pub const TurnRequest = struct {
@@ -81,6 +84,10 @@ pub fn ensureTurnModelReady(m: *tui.Model, http: *http_client.Http, pick: *Targe
         ops.set_status(m, .warn, "No model");
         return false;
     }
+    if (!ops.preflight(m, pick)) {
+        m.streamEnd();
+        return false;
+    }
     ops.router_warn(m, pick.model);
     return true;
 }
@@ -108,6 +115,9 @@ fn noPick(_: *tui.Model) Target {
 fn noCtx(_: Target) void {}
 fn noStatus(_: *tui.Model, _: tui.StatusKind, _: []const u8) void {}
 fn noWarn(_: *tui.Model, _: []const u8) void {}
+fn noPreflight(_: *tui.Model, _: *Target) bool {
+    return true;
+}
 
 test "ensureTurnModelReady: a pick that already has a model is ready" {
     var m = tui.Model.init(std.testing.allocator);
@@ -126,5 +136,6 @@ test "ensureTurnModelReady: a pick that already has a model is ready" {
         .update_model_ctx = noCtx,
         .set_status = noStatus,
         .router_warn = noWarn,
+        .preflight = noPreflight,
     }));
 }

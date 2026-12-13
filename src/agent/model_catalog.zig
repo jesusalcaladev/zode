@@ -57,6 +57,22 @@ pub fn chooseCatalogModel(def: *const providers.ProviderDef, list: []const model
     return .{ .model = list[0], .why = "the first model in its catalog (it publishes no free ones)" };
 }
 
+/// What a cached catalog says about one model id's tool support.
+///
+/// `unknown` covers BOTH "the catalog has no row for this id" and "no catalog
+/// was read": publishing nothing is not publishing incapability, and the
+/// preflight must only block on an explicit `supports_tools = false`.
+pub const Capability = enum { capable, incapable, unknown };
+
+pub fn capabilityOf(list: []const models_mod.Model, model_id: []const u8) Capability {
+    for (list) |info| {
+        if (std.mem.eql(u8, info.id, model_id)) {
+            return if (info.supports_tools) .capable else .incapable;
+        }
+    }
+    return .unknown;
+}
+
 /// Is this model free?
 ///
 /// [roster] It used to look only at the `-free` suffix, which is opencode's
@@ -184,4 +200,15 @@ test "chooseCatalogModel: a free model without tools is skipped for a tool-capab
     };
     const choice = chooseCatalogModel(def, &list) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings("zzz/with-tools:free", choice.model.id);
+}
+
+test "capabilityOf: only an explicit no-tools row blocks" {
+    const list = [_]models_mod.Model{
+        .{ .id = "chat/only", .owned_by = "x", .supports_tools = false },
+        .{ .id = "with/tools", .owned_by = "x", .supports_tools = true },
+    };
+    try std.testing.expectEqual(Capability.incapable, capabilityOf(&list, "chat/only"));
+    try std.testing.expectEqual(Capability.capable, capabilityOf(&list, "with/tools"));
+    try std.testing.expectEqual(Capability.unknown, capabilityOf(&list, "not-published"));
+    try std.testing.expectEqual(Capability.unknown, capabilityOf(&[_]models_mod.Model{}, "chat/only"));
 }

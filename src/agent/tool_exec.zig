@@ -73,9 +73,10 @@ pub fn runParallelBatch(
 
     // ONE group header while the wave runs: putting all the per-call headers
     // up front and all the results afterwards makes a 3-tool batch unreadable
-    // (you cannot tell which result came from which call). The header/result
-    // pairs are emitted in call order below; the footer clock answers "is it
-    // still working?" while the threads run.
+    // (you cannot tell which result came from which call). Each worker now
+    // paints its own header/result pair as it finishes, so the wave ARRIVES
+    // in completion order; the session still appends in call order below
+    // (the wire's order is the model's, the painting's is time's).
     var batch_buf: [128]u8 = undefined;
     // A wave can hold reads, greps and edits at once. Calling all of them
     // "searches" was a lie the strip told about work it was not doing.
@@ -93,6 +94,10 @@ pub fn runParallelBatch(
         text: []const u8,
         ms: u64,
         err: bool,
+        /// The worker already painted this call's header/result pair (live,
+        /// in completion order). The join loop then only appends to the
+        /// session — painting again would duplicate the pair.
+        painted: bool = false,
     };
     var results = arena.alloc(Job, n) catch {
         var ok: usize = 0;
@@ -102,7 +107,7 @@ pub fn runParallelBatch(
         }
         return .{ .ok = ok, .denied = denied };
     };
-    @memset(results, .{ .name = "", .args = "", .id = "", .text = "", .ms = 0, .err = false });
+    @memset(results, .{ .name = "", .args = "", .id = "", .text = "", .ms = 0, .err = false, .painted = false });
     for (t.calls.items[from..to], 0..) |call, k| {
         results[k].args = ops.toolArgSummary(ops.ctx, call.name, call.args_json, arena);
     }
@@ -113,6 +118,7 @@ pub fn runParallelBatch(
         m: *tui.Model,
         io: std.Io,
         perm_rules: permrules.Set,
+        parallel: ParallelOps,
     };
     const threads = arena.alloc(?std.Thread, n) catch {
         var ok: usize = 0;
@@ -127,7 +133,7 @@ pub fn runParallelBatch(
     m.beginToolBatch(n);
     defer m.endToolBatch();
     for (t.calls.items[from..to], 0..) |call, k| {
-        ctxs[k] = .{ .call = call, .out = &results[k], .m = m, .io = io, .perm_rules = perm_rules };
+        ctxs[k] = .{ .call = call, .out = &results[k], .m = m, .io = io, .perm_rules = perm_rules, .parallel = ops };
     }
     const Runner = struct {
         fn run(ctx: *Ctx) void {
@@ -143,10 +149,35 @@ pub fn runParallelBatch(
                 ctx.out.err = true;
                 ctx.out.text = @constCast(@errorName(err));
                 ctx.out.ms = elapsedMs(ctx.io, call_t0);
+                paint(ctx, a, null);
                 return;
             };
             ctx.out.text = ctx.m.allocator.dupe(u8, text) catch "";
             ctx.out.ms = elapsedMs(ctx.io, call_t0);
+            paint(ctx, a, text);
+        }
+
+        /// Paints this call's pair NOW, in completion order, instead of
+        /// waiting for the join: a wave of three reads visibly ARRIVES one
+        /// by one. `pushToolStart`/`pushToolDone` enqueue under the Model
+        /// lock (the same queue subagents paint from), so this is safe from
+        /// a worker; the shared `tool_run`/`last_tool` slots can swap the
+        /// language chip between two file tools finishing at the same
+        /// instant — cosmetic only, every string is owned by the callee.
+        /// Session appends stay on the joining thread, in call order.
+        fn paint(ctx: *Ctx, a: std.mem.Allocator, text: ?[]const u8) void {
+            ctx.out.painted = true;
+            // Mirror of the join loop's branches below, so painting here vs
+            // there is indistinguishable in the transcript.
+            if (ctx.out.err and text == null and ctx.out.text.len == 0) {
+                ctx.m.pushToolStart(ctx.call.name, ctx.out.args);
+                ctx.m.pushToolDone(ctx.call.name, "failed", ctx.out.ms, "the parallel call failed", false);
+                return;
+            }
+            const body = text orelse ctx.out.text;
+            const summary = ctx.parallel.toolResultSummary(ctx.parallel.ctx, ctx.call.name, body, a);
+            ctx.m.pushToolStart(ctx.call.name, ctx.out.args);
+            ctx.m.pushToolDone(ctx.call.name, summary, ctx.out.ms, body, !ctx.out.err);
         }
     };
     for (ctxs, 0..) |*c, k| {
@@ -161,16 +192,21 @@ pub fn runParallelBatch(
     for (results, 0..) |r, k| {
         const call = t.calls.items[from + k];
         if (r.text.len == 0 and r.err) {
-            m.pushToolStart(call.name, r.args);
-            m.pushToolDone(call.name, "failed", r.ms, "the parallel call failed", false);
+            // Already painted in completion order by the worker when it ran.
+            if (!r.painted) {
+                m.pushToolStart(call.name, r.args);
+                m.pushToolDone(call.name, "failed", r.ms, "the parallel call failed", false);
+            }
             s.appendToolResult(call.id, call.name, "the parallel call failed") catch {};
             continue;
         }
         ok += 1;
         ops.noteTool(ops.ctx);
-        const summary = ops.toolResultSummary(ops.ctx, call.name, r.text, arena);
-        m.pushToolStart(call.name, r.args);
-        m.pushToolDone(call.name, summary, r.ms, r.text, !r.err);
+        if (!r.painted) {
+            const summary = ops.toolResultSummary(ops.ctx, call.name, r.text, arena);
+            m.pushToolStart(call.name, r.args);
+            m.pushToolDone(call.name, summary, r.ms, r.text, !r.err);
+        }
         ops.capStoreAppendToolResult(ops.ctx, call.id, call.name, r.text, arena, budget);
         if (!r.err) m.allocator.free(r.text);
     }

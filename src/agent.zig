@@ -2081,6 +2081,7 @@ fn turnRequestOps() turn_request.Ops {
         .update_model_ctx = updateModelContextFromPick,
         .set_status = setStatusWithZo,
         .router_warn = routerWarnOnce,
+        .preflight = preflightTarget,
     };
 }
 fn prepareTurnRequest(m: *tui.Model, pick: Target, msgs_wire: []chat.ChatMessage, denied: []const []const u8, schema_arena: std.mem.Allocator, body_buf: []u8, url_buf: []u8, extra_hdrs_buf: *[2]http_client.Http.ExtraHeader) !TurnRequest {
@@ -2088,6 +2089,28 @@ fn prepareTurnRequest(m: *tui.Model, pick: Target, msgs_wire: []chat.ChatMessage
 }
 fn ensureTurnModelReady(m: *tui.Model, http: *http_client.Http, pick: *Target) bool {
     return turn_request.ensureTurnModelReady(m, http, pick, turnRequestOps());
+}
+
+/// Capability preflight: a model the cached catalog EXPLICITLY declares
+/// tool-less can never drive this loop, so the turn ends here — before a
+/// request is sent — with the fix named (`/model`). Unknown (no catalog, no
+/// row) passes: silence is not incapability. One file read per pick, the
+/// same cache the failover reads.
+fn preflightTarget(m: *tui.Model, pick: *Target) bool {
+    if (!m.io_ready or pick.model.len == 0) return true;
+    // Free-auto picks are already tool-capable-only (the pool filters), and
+    // re-reading the catalog for them every iteration would be pure waste.
+    if (pick.from_roster != null) return true;
+    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
+    defer arena_state.deinit();
+    const entry = modelcache.read(io_global, m.environ, arena_state.allocator(), pick.def.id, pick.def.models_url) orelse return true;
+    if (model_catalog.capabilityOf(entry.models, pick.model) != .incapable) return true;
+    m.pushErrorFmt(
+        "model {s} on {s} declares no tool support in its cached catalog, so this agent cannot run it. Nothing was sent. Pick a tool-capable model with /model, or set ZODE_MODEL to one.",
+        .{ pick.model, pick.def.id },
+    );
+    setStatusWithZo(m, .warn, "model has no tools");
+    return false;
 }
 
 fn bodyBuf(gpa: std.mem.Allocator) ![]u8 {
@@ -2825,6 +2848,9 @@ fn chatWorker(job: *ChatJob) void {
 }
 
 fn resetTurnStatsForNormalTurn(m: *tui.Model, io: std.Io) void {
+    // Belt for the finish-path clear above: an offset that somehow survived
+    // its turn must never leak into an unrelated prompt's counting.
+    resume_iter_offset = 0;
     turn_stats.reset(m.allocator, std.Io.Timestamp.now(io, .real).nanoseconds);
 }
 
@@ -2881,6 +2907,9 @@ pub fn resumeLastTurn(m: *tui.Model) !void {
         m.pushError("nothing to resume: no user message in this session yet");
         return;
     };
+    // Resume the budget ladder too: iterations spent and extensions earned
+    // before the failure are inherited, not refunded.
+    resume_snapshot = last_loop_snapshot;
     try startTurn(m, text, ChatJob.Mode.resumed, &.{}, false);
 }
 
@@ -3032,7 +3061,20 @@ fn applyLoopV2BudgetCheckpoint(
     last_mark: *?LoopMark,
     reason: *taskloop.StopReason,
 ) bool {
-    return loop_end_checks.applyLoopV2BudgetCheckpoint(m, iterations, policy, last_mark, reason, loopEndChecksOps());
+    const stopped = loop_end_checks.applyLoopV2BudgetCheckpoint(m, iterations, policy, last_mark, reason, loopEndChecksOps());
+    // Snapshot AFTER the decision: extensions granted and marks recorded are
+    // part of the state a resume must inherit, not restart from.
+    if (policy.*) |p| {
+        last_loop_snapshot = .{
+            .iterations = iterations,
+            .soft = p.budget.soft,
+            .hard = p.budget.hard,
+            .grant = p.budget.grant,
+            .extensions = p.budget.extensions,
+            .max_extensions = p.budget.max_extensions,
+        };
+    }
+    return stopped;
 }
 
 fn applyStopHookGuard(m: *tui.Model) bool {
@@ -3085,7 +3127,10 @@ fn beginLoopIteration(
     last_mark: *?LoopMark,
     reason: *taskloop.StopReason,
 ) LoopIterStart {
-    return loop_iter.begin(m, iterations, policy, last_mark, reason, .{
+    // A resumed turn counts from where the failed one stopped: the budget
+    // ladder (soft/extensions) was restored in loopBudget, and the count
+    // must agree with it or the checkpoint math restarts at zero.
+    return loop_iter.begin(m, iterations + resume_iter_offset, policy, last_mark, reason, .{
         .drainBackgroundTaskNotifications = drainBackgroundTaskNotifications,
         .pushStopped = pushStoppedForLoopError,
         .applyLoopV2BudgetCheckpoint = applyLoopV2BudgetCheckpoint,
@@ -3130,6 +3175,8 @@ fn finishAgentLoopOutcome(
     capped: *bool,
     reason: *taskloop.StopReason,
 ) TurnOutcome {
+    // The offset belonged to THIS turn; a fresh prompt starts its own count.
+    resume_iter_offset = 0;
     return loop_outcome.finishAgentLoopOutcome(m, user_text, iterations, limit, capped, reason, .{
         .runCeilingSummaryTurn = runCeilingSummaryTurn,
     });
@@ -3433,8 +3480,35 @@ pub fn loopV2() bool {
 pub fn loopHardLimit(m: *const tui.Model) usize {
     return iteration_policy.loopHardLimit(m, iterationCtx());
 }
+/// The loop's budget state at the last checkpoint, kept so `/retry` resumes
+/// the SAME ladder instead of gifting a fresh one (or losing the extensions
+/// progress already earned). Plain values: a Policy is data, a copy is a
+/// snapshot, and the next loop init adopts it wholesale in `loopBudget`.
+const LoopSnapshot = struct {
+    iterations: usize,
+    soft: usize,
+    hard: usize,
+    grant: usize,
+    extensions: u8,
+    max_extensions: u8,
+};
+var last_loop_snapshot: ?LoopSnapshot = null;
+var resume_snapshot: ?LoopSnapshot = null;
+var resume_iter_offset: usize = 0;
+
 pub fn loopBudget(m: *const tui.Model) taskloop.Budget {
-    return iteration_policy.loopBudget(m, iterationCtx());
+    var b = iteration_policy.loopBudget(m, iterationCtx());
+    if (resume_snapshot) |s| {
+        // Consumed exactly once, by the resumed turn's loop init.
+        resume_snapshot = null;
+        resume_iter_offset = s.iterations;
+        b.soft = s.soft;
+        b.hard = s.hard;
+        b.grant = s.grant;
+        b.extensions = s.extensions;
+        b.max_extensions = s.max_extensions;
+    }
+    return b;
 }
 pub fn loopBudgetFor(env: ?*const std.process.Environ.Map) taskloop.Budget {
     return iteration_policy.loopBudgetFor(env, iterationCtx());
@@ -12519,4 +12593,33 @@ test "config: switching permission mode uses a toast, not a transcript paragraph
     cyclePermMode(&m);
     try std.testing.expectEqual(@as(usize, 0), m.pending.items.len);
     try std.testing.expect(m.notification_len > 0);
+}
+
+test "loopBudget: a resume snapshot restores the ladder and the count, once" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    const saved_offset = resume_iter_offset;
+    const saved_resume = resume_snapshot;
+    const saved_last = last_loop_snapshot;
+    defer {
+        resume_iter_offset = saved_offset;
+        resume_snapshot = saved_resume;
+        last_loop_snapshot = saved_last;
+    }
+    resume_snapshot = .{
+        .iterations = 17,
+        .soft = 24,
+        .hard = 60,
+        .grant = 12,
+        .extensions = 1,
+        .max_extensions = 3,
+    };
+    resume_iter_offset = 0;
+    const b = loopBudget(&m);
+    try std.testing.expectEqual(@as(usize, 24), b.soft);
+    try std.testing.expectEqual(@as(usize, 60), b.hard);
+    try std.testing.expectEqual(@as(u8, 1), b.extensions);
+    try std.testing.expectEqual(@as(usize, 17), resume_iter_offset);
+    // Consumed: the next fresh turn budgets from env/defaults again.
+    try std.testing.expect(resume_snapshot == null);
 }
