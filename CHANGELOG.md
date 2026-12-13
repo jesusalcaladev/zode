@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0-beta.1] - 2026-12-13
+
 ### Features
 
 - width-stamped overscan for the windowed transcript (tui) [`1bf0eed0`](https://github.com/jesusalcaladev/zode/commit/1bf0eed0)
-- bash timeline labels carry their computed safety verdict (tui) [`d96556fa`](https://github.com/jesusalcaladev/zode/commit/d96556fa)
+- bash timeline labels carry their computed safety verdict (tui) [`f3b8ff61`](https://github.com/jesusalcaladev/zode/commit/f3b8ff61)
+
+### Chores
+
+- record the 0.8.0-beta.2 changeset (release) [`06c3603e`](https://github.com/jesusalcaladev/zode/commit/06c3603e)
 
 ## [0.8.0-beta.1] - 2026-12-13
 
