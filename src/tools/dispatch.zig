@@ -266,7 +266,7 @@ pub fn executeWith(
 /// answer with `error.NoTeam` and a sentence, never a silent no-op.
 pub fn executeTeam(
     io: std.Io,
-    name: []const u8,
+    name_in: []const u8,
     args_json: []const u8,
     arena: std.mem.Allocator,
     bg: ?*bgproc.Registry,
@@ -278,6 +278,9 @@ pub fn executeTeam(
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{});
     if (parsed != .object) return error.BadArgs;
     const obj = parsed.object;
+    // One canonicalization point for every caller (stream, subagents,
+    // batch steps): an aliased name executes its tool, never "not found".
+    const name = registry.canonicalName(name_in);
 
     if (std.mem.eql(u8, name, "read")) {
         return read_tool.toolRead(io, obj, arena, cache);
@@ -2254,4 +2257,11 @@ test "an ordinary file is still written" {
     try std.testing.expect(std.mem.indexOf(u8, out, "refused") == null);
     try std.testing.expect(std.mem.indexOf(u8, out, "wrote") != null);
     std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
+}
+
+test "dispatch: an aliased tool name executes its canonical tool" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const out = try execute(std.testing.io, "list", "{\"path\":\"src\"}", arena_state.allocator(), null, null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "FILE  main.zig") != null);
 }

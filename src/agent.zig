@@ -3851,9 +3851,12 @@ const tps_sample_ns: i128 = 250 * 1_000_000;
 fn onToolCall(ud: ?*anyopaque, id: []const u8, name: []const u8, args_json: []const u8) void {
     const t: *TurnCtx = @ptrCast(@alignCast(ud.?));
     const gpa = t.m.allocator;
+    // Canonicalize once, at the door: everything downstream (permissions,
+    // grouping, timelines, the wire's tool_calls) uses the registry name.
+    const canonical = tools_registry.canonicalName(name);
     t.calls.append(gpa, .{
         .id = gpa.dupe(u8, id) catch return,
-        .name = gpa.dupe(u8, name) catch return,
+        .name = gpa.dupe(u8, canonical) catch return,
         .args_json = gpa.dupe(u8, args_json) catch return,
     }) catch {};
     // The call's JSON just validated: a concurrency-safe read can start NOW,
@@ -3908,6 +3911,10 @@ fn maybePreExecute(t: *TurnCtx, call: TurnCtx.Call) void {
     const gpa = m.allocator;
     const def = tools_registry.find(call.name) orelse return;
     if (!def.read_only) return;
+    // Intent, not just the flag: only read/search/web categories start
+    // mid-stream. A read-only meta tool (think, todo) gains nothing by
+    // racing the stream and keeps the ordinary path.
+    if (!tools_registry.isSearchOrRead(call.name)) return;
     if (hooks_set.hooks.len > 0) return;
     var astate = std.heap.ArenaAllocator.init(gpa);
     defer astate.deinit();

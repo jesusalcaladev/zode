@@ -101,9 +101,7 @@ const github_tool = @import("github.zig");
 /// is the backstop for that, and it is applied where the results of one
 /// message are appended.
 pub fn resultCap(name: []const u8) usize {
-    for (defs) |d| {
-        if (std.mem.eql(u8, d.name, name)) return d.max_result_chars;
-    }
+    if (find(name)) |d| return d.max_result_chars;
     // A tool that is not in the table cannot be called, so this is only
     // reachable from a typo: the default cap is the safe answer.
     return resultcap.default_max_result_chars;
@@ -115,6 +113,13 @@ pub fn resultCap(name: []const u8) usize {
 // batch alongside other read-only tools. `destructive` means it writes files
 // or runs commands. `max_result_chars` is the per-tool result cap (0 =
 // unbounded; `read` is the one that is).
+/// What KIND of work a tool does, for the decisions that key off intent
+/// rather than flags: which calls may start executing mid-stream, which
+/// consecutive pairs collapse into one transcript group, and how a search
+/// over the catalogue reasons. One row, one category — a tool that both
+/// reads and writes is categorized by what it can do at its worst.
+pub const Category = enum { read, search, web, write, shell, task, comms, meta };
+
 pub const ToolDef = struct {
     name: []const u8,
     desc: []const u8,
@@ -123,11 +128,19 @@ pub const ToolDef = struct {
     parallel_safe: bool,
     destructive: bool,
     max_result_chars: usize,
+    /// Alternate names models emit from other harnesses' training
+    /// ("list" for list_files, "read_file" for read). Resolved at every
+    /// entry point via `find`/`canonicalName`, so the rest of the pipeline
+    /// only ever sees the canonical name.
+    aliases: []const []const u8 = &.{},
+    category: Category = .meta,
 };
 
 pub const defs: []const ToolDef = &[_]ToolDef{
     .{
         .name = "read",
+        .aliases = &.{ "read_file" },
+        .category = .read,
         .desc = "Read a file with line offsets and smart truncation",
         .schema = read_prompt.json,
         .read_only = true,
@@ -137,6 +150,8 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "write",
+        .aliases = &.{ "write_file", "create_file" },
+        .category = .write,
         .desc = "Create or overwrite a file",
         .schema = write_prompt.json,
         .read_only = false,
@@ -146,6 +161,8 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "edit",
+        .aliases = &.{ "edit_file" },
+        .category = .write,
         .desc = "Exact str_replace editing, single or multi-hunk",
         .schema = edit_prompt.json,
         .read_only = false,
@@ -155,6 +172,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "notebook_edit",
+        .category = .write,
         .desc = "Edit a Jupyter cell by index, keeping outputs and metadata",
         .schema = notebook_edit_prompt.json,
         .read_only = false,
@@ -164,6 +182,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "bash",
+        .category = .shell,
         .desc = "Run a shell command with timeout",
         .schema = bash_prompt.json,
         .read_only = false,
@@ -173,6 +192,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "glob",
+        .category = .search,
         .desc = "Find files matching a glob pattern",
         .schema = glob_prompt.json,
         .read_only = true,
@@ -182,6 +202,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "grep",
+        .category = .search,
         .desc = "Search file contents with regex",
         .schema = grep_prompt.json,
         .read_only = true,
@@ -191,6 +212,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "refs",
+        .category = .search,
         .desc = "Where a symbol is defined and used",
         .schema = refs_prompt.json,
         .read_only = true,
@@ -200,6 +222,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "rename",
+        .category = .write,
         .desc = "Rename a symbol everywhere, in one call",
         .schema = rename_prompt.json,
         .read_only = false,
@@ -209,6 +232,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "check",
+        .category = .shell,
         .desc = "Typecheck this project, in the background",
         .schema = check_prompt.json,
         .read_only = false,
@@ -218,6 +242,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "git_status",
+        .category = .shell,
         .desc = "Working tree state, machine format",
         .schema = git_status_prompt.json,
         .read_only = true,
@@ -227,6 +252,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "git_diff",
+        .category = .shell,
         .desc = "Unified diff of the working tree",
         .schema = git_diff_prompt.json,
         .read_only = true,
@@ -236,6 +262,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "git_log",
+        .category = .shell,
         .desc = "Last commits, one line each",
         .schema = git_log_prompt.json,
         .read_only = true,
@@ -245,6 +272,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "git_branch",
+        .category = .shell,
         .desc = "list | create | switch: work with branches",
         .schema = git_branch_prompt.json,
         .read_only = false,
@@ -254,6 +282,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "git_add",
+        .category = .shell,
         .desc = "Stage changes for the next commit",
         .schema = git_add_prompt.json,
         .read_only = false,
@@ -263,6 +292,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "git_commit",
+        .category = .shell,
         .desc = "Commit what is staged, with a message",
         .schema = git_commit_prompt.json,
         .read_only = false,
@@ -272,6 +302,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "git_stash",
+        .category = .shell,
         .desc = "push | pop | list: put changes aside and bring them back",
         .schema = git_stash_prompt.json,
         .read_only = false,
@@ -285,6 +316,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
         // via `callPermissionTools`/`callWrites`. Marked read_only so inspection
         // remains available in read-only/plan tool schemas, like git_status.
         .name = "github",
+        .category = .web,
         .desc = "Structured GitHub operations: repo/PR/issue/checks via API",
         .schema = github_prompt.json,
         .read_only = true,
@@ -294,6 +326,8 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "list_files",
+        .aliases = &.{ "list" },
+        .category = .read,
         .desc = "List a directory (cheap structure overview)",
         .schema = list_files_prompt.json,
         .read_only = true,
@@ -303,6 +337,8 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "web_fetch",
+        .aliases = &.{ "webfetch" },
+        .category = .web,
         .desc = "Fetch a URL and return it as readable text (HTML stripped)",
         .schema = web_fetch_prompt.json,
         .read_only = true,
@@ -312,6 +348,8 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "web_search",
+        .aliases = &.{ "websearch" },
+        .category = .web,
         .desc = "Search the web: titles, URLs and snippets",
         .schema = web_search_prompt.json,
         .read_only = true,
@@ -330,6 +368,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "todo",
+        .category = .task,
         .desc = "Write the visible task list the user watches (full list, not a diff)",
         .schema = todo_prompt.json,
         .read_only = true,
@@ -339,6 +378,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "task_create",
+        .category = .task,
         .desc = "Create a task: an id, a status, an owner and dependencies",
         .schema = task_create_prompt.json,
         .read_only = true,
@@ -348,6 +388,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "task_get",
+        .category = .task,
         .desc = "The full record of one task, with both directions of its dependencies",
         .schema = task_get_prompt.json,
         .read_only = true,
@@ -357,6 +398,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "task_list",
+        .category = .task,
         .desc = "Every task in one line: status, owner and what it is waiting on",
         .schema = task_list_prompt.json,
         .read_only = true,
@@ -366,6 +408,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "task_update",
+        .category = .task,
         .desc = "Change a task: start it, finish it, or wire a dependency",
         .schema = task_update_prompt.json,
         .read_only = true,
@@ -384,6 +427,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "team_create",
+        .category = .task,
         .desc = "Start a persistent team and its shared task list (Team equals TaskList)",
         .schema = team_create_prompt.json,
         .read_only = true,
@@ -393,6 +437,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "team_delete",
+        .category = .task,
         .desc = "Shut down the current team: acknowledge and clear the roster",
         .schema = team_delete_prompt.json,
         .read_only = true,
@@ -402,6 +447,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "send_message",
+        .category = .comms,
         .desc = "Message a teammate by name, or all with to=* (the only agent-to-agent channel)",
         .schema = send_message_prompt.json,
         .read_only = true,
@@ -411,6 +457,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "team_status",
+        .category = .task,
         .desc = "Report the team: roster, shutdown acknowledgements and queued messages",
         .schema = team_status_prompt.json,
         .read_only = true,
@@ -420,6 +467,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "ask",
+        .category = .comms,
         .desc = "Ask the user one question when the answer changes what you do",
         .schema = ask_prompt.json,
         .read_only = true,
@@ -429,6 +477,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "lsp",
+        .category = .search,
         .desc = "Ask a language server where a symbol is defined, where it is used, its type, the symbols in a file, its call hierarchy or the problems it found",
         .schema = lsp_prompt.json,
         // It asks for NO permission, and this row is where that is decided.
@@ -475,6 +524,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "task",
+        .category = .task,
         .desc = "Send a read-only search to a subagent with its own context, get back a short report",
         .schema = task_prompt.json,
         .read_only = false,
@@ -502,6 +552,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "goal",
+        .category = .task,
         .desc = "Declare the /goal objective met or blocked, with the evidence (ends the turn)",
         .schema = goal_prompt.json,
         .read_only = true,
@@ -529,6 +580,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "worktree",
+        .category = .task,
         .desc = "Enter/exit an isolated git worktree (only when the user asks)",
         .schema = worktree_prompt.json,
         .read_only = false,
@@ -538,6 +590,7 @@ pub const defs: []const ToolDef = &[_]ToolDef{
     },
     .{
         .name = "schedule",
+        .category = .comms,
         .desc = "Recurring prompts for this project (5-field cron), stored next to the session",
         .schema = schedule_prompt.json,
         .read_only = false,
@@ -629,12 +682,33 @@ pub const defs: []const ToolDef = &[_]ToolDef{
 
 // ── lookups ───────────────────────────────────────────────────────────────
 
-/// Finds a tool row by name, or null when it is not registered.
+/// Finds a tool row by canonical name OR alias, or null when unregistered.
 pub fn find(name: []const u8) ?ToolDef {
     for (defs) |d| {
         if (std.mem.eql(u8, d.name, name)) return d;
+        for (d.aliases) |a| {
+            if (std.mem.eql(u8, a, name)) return d;
+        }
     }
     return null;
+}
+
+/// The canonical name for whatever the model sent (itself when unknown):
+/// the name every downstream comparison, permission check and timeline
+/// label uses, so an alias never forks the tool's identity.
+pub fn canonicalName(name: []const u8) []const u8 {
+    const d = find(name) orelse return name;
+    return d.name;
+}
+
+/// Read-and-search intent, by category: the pairs that collapse into one
+/// transcript group and may start executing mid-stream.
+pub fn isSearchOrRead(name: []const u8) bool {
+    const d = find(name) orelse return false;
+    return switch (d.category) {
+        .read, .search, .web => true,
+        else => false,
+    };
 }
 
 /// Does this tool need to ask the user before running it?
@@ -1837,6 +1911,34 @@ test "shortened full descriptions: no rule was dropped to save tokens" {
                 std.debug.print("shortened description lost the rule: {s}\n", .{word});
                 return error.RuleMissing;
             }
+        }
+    }
+}
+
+test "aliases: find resolves alternate names, canonicalName normalizes them" {
+    try std.testing.expectEqualStrings("list_files", (find("list") orelse return error.TestUnexpectedResult).name);
+    try std.testing.expectEqualStrings("read", (find("read_file") orelse return error.TestUnexpectedResult).name);
+    try std.testing.expectEqualStrings("web_fetch", canonicalName("webfetch"));
+    try std.testing.expectEqualStrings("bash", canonicalName("bash"));
+    try std.testing.expectEqualStrings("nope", canonicalName("nope"));
+    // Permissions follow the canonical row, never the alias spelling.
+    try std.testing.expect(!needsPermission("list"));
+    try std.testing.expect(needsPermission("write_file"));
+}
+
+test "category: read/search intent comes from the row, not a name list" {
+    try std.testing.expect(isSearchOrRead("read"));
+    try std.testing.expect(isSearchOrRead("grep"));
+    try std.testing.expect(isSearchOrRead("web_search"));
+    try std.testing.expect(!isSearchOrRead("write"));
+    try std.testing.expect(!isSearchOrRead("bash"));
+    try std.testing.expect(!isSearchOrRead("think"));
+    try std.testing.expect(!isSearchOrRead("unknown_tool"));
+    // Every row declares a category; meta is the honest default, and the
+    // write-capable rows must never claim a read category.
+    for (defs) |d| {
+        if (d.destructive) {
+            try std.testing.expect(d.category != .read and d.category != .search);
         }
     }
 }

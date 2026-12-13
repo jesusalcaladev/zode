@@ -52,6 +52,7 @@ const readcache = @import("lib/readcache.zig");
 const subagent_mod = @import("lib/subagent.zig");
 const session_mod = @import("session.zig");
 const permrules = @import("lib/permrules.zig");
+const tools_registry = @import("tools/registry.zig");
 const filesview = @import("lib/filesview.zig");
 const bench_mod = @import("lib/bench.zig");
 const cache_stats = @import("cache_stats.zig");
@@ -9355,11 +9356,14 @@ pub const Model = struct {
     /// searches, the pairs a long investigation sprays across the transcript.
     /// Structured names only — never matched against rendered text.
     fn isReadGroupTool(name: []const u8) bool {
-        const names = [_][]const u8{ "read", "grep", "glob", "list_files", "web_fetch", "web_search" };
-        for (names) |n| {
-            if (std.ascii.eqlIgnoreCase(name, n)) return true;
-        }
-        return false;
+        // The registry's category, plus the display-capitalized spellings
+        // some callers still push ("Read", "Grep"): canonicalize through
+        // find's case-sensitive match first, then the lowered comparison.
+        if (tools_registry.isSearchOrRead(name)) return true;
+        var lower_buf: [32]u8 = undefined;
+        if (name.len > lower_buf.len) return false;
+        const lower = std.ascii.lowerString(&lower_buf, name);
+        return tools_registry.isSearchOrRead(lower);
     }
 
     /// Forms (or extends) read/search groups over runs of ≥3 consecutive
