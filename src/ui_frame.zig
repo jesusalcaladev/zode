@@ -109,6 +109,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "integrations", .fill = sceneIntegrations },
         .{ .name = "summary", .fill = sceneSummary },
         .{ .name = "composer", .fill = sceneComposer },
+        .{ .name = "hello", .fill = sceneHello },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
         .{ .name = "stream", .fill = sceneStream },
@@ -475,6 +476,16 @@ fn sceneComposer(m: *tui.Model) void {
 
 /// A finished task: the user's rail, two tool pairs, the model's answer,
 /// and the closing card every harness owes at the end of a task.
+/// The greeting from the bug report: a one-word user message, the model's
+/// durable answer via send_user_message (assistant paragraph only, no ack
+/// line), and the user's next one-word message — each in its own role rail.
+fn sceneHello(m: *tui.Model) void {
+    m.pushHeader(.idle);
+    m.pushKind(.user, "hola");
+    m.pushKind(.assistant, "¡Hola! Soy zode, tu agente de programación en la terminal.\n\nPuedo corregir errores, añadir funcionalidades, refactorizar código, explicar un proyecto o ejecutar tests — y mientras trabajo te explico el porqué de cada decisión.\n\n¿En qué proyecto quieres que trabajemos?");
+    m.pushKind(.user, "done!");
+}
+
 fn sceneSummary(m: *tui.Model) void {
     m.pushHeader(.idle);
     m.pushKind(.user, "fix the parser and run the tests");

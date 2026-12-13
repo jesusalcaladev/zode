@@ -2051,6 +2051,8 @@ fn handleTurnStreamError(
         .cheap_router = &cheap_router,
         .quotaVerdict = quotaVerdict,
         .switchTo = free_auto.switchTo,
+        .failoverTarget = failoverTarget,
+        .pushFailoverNotice = pushFailoverNotice,
         .targetForCandidate = targetForCandidate,
         .updateModelContextFromPick = updateModelContextFromPick,
         .pushSwitchNotice = pushSwitchNotice,
@@ -3948,6 +3950,49 @@ fn targetForCandidate(m: *tui.Model, cand: roster_mod.Candidate) ?Target {
         .key = providers.keyFor(def, m.environ),
         .from_roster = cand,
     };
+}
+
+var failover_model_buf: [160]u8 = undefined;
+var failover_model_len: usize = 0;
+
+/// Another connected provider for a quota-dead pair: first enabled provider
+/// (not the current one) with a key and a cached tool-capable model, chosen
+/// by the same catalog rule as a fresh turn. The model id is copied into a
+/// fixed buffer because the cache arena dies with this call.
+fn failoverTarget(m: *tui.Model, current_id: []const u8) ?Target {
+    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const defs = allProviders(a);
+    for (defs) |d| {
+        if (std.mem.eql(u8, d.id, current_id)) continue;
+        if (providerIsDisabled(d.id)) continue;
+        const key = providers.keyFor(&d, m.environ) orelse continue;
+        const entry = modelcache.read(io_global, m.environ, a, d.id, d.models_url) orelse continue;
+        const choice = chooseCatalogModel(&d, entry.models) orelse continue;
+        if (!choice.model.supports_tools) continue;
+        const stable_def = config_mod.find(user_config, d.id) orelse providers.byId(d.id) orelse continue;
+        const n = @min(choice.model.id.len, failover_model_buf.len);
+        @memcpy(failover_model_buf[0..n], choice.model.id[0..n]);
+        failover_model_len = n;
+        return .{
+            .def = stable_def,
+            .model = failover_model_buf[0..failover_model_len],
+            .kind = chat.kindForProvider(stable_def.id),
+            .base_url = stable_def.base_url,
+            .key = key,
+        };
+    }
+    return null;
+}
+
+fn pushFailoverNotice(m: *tui.Model, prev: Target, next: Target) void {
+    m.pushInfoFmt("quota gone on {s}/{s} → {s}/{s} (provider failover, session kept)", .{
+        prev.def.id, prev.model, next.def.id, next.model,
+    });
+    const short = std.fmt.allocPrint(m.allocator, "switched provider to {s}", .{next.def.id}) catch "switching provider";
+    defer m.allocator.free(short);
+    setStatusWithZo(m, .thinking, short);
 }
 
 /// [roster] The history line that explains the model switch.

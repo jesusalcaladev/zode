@@ -82,7 +82,10 @@ pub fn sendUserMessageCall(m: *tui.Model, s: *session_mod.Session, call: Call, _
     }
 
     const ack = std.fmt.allocPrint(arena, "message delivered to the user ({s})", .{msg.status.name()}) catch "message delivered";
-    m.pushToolDone("send_user_message", "delivered", 0, ack, true);
+    // No screen line for the ack: the assistant paragraph above IS the
+    // delivery. A `⎿ delivered · 0ms` under it read as machine output glued
+    // to the model's words (and to the user's next prompt). The ack still
+    // goes to the session, where the wire needs a result for this call.
     ops.cap_store(m, s, call.id, "send_user_message", ack, arena, budget);
     return 1;
 }

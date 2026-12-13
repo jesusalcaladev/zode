@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- a delivered answer stays one block, and quota fails over (loop) [`2dc5f905`](https://github.com/jesusalcaladev/zode/commit/2dc5f905)
+
 ## [0.3.0] - 2026-12-12
 
 No changes yet.
