@@ -6,6 +6,7 @@
 /// timeline may read the model's own `description` (`toolTimelineLabel`).
 const std = @import("std");
 const mcp_tool = @import("../tools/mcp.zig");
+const cmdsafety = @import("../lib/cmdsafety.zig");
 const textcap = @import("../lib/textcap.zig");
 const toolstore = @import("../lib/toolstore.zig");
 
@@ -101,11 +102,34 @@ pub fn toolArgSummary(name: []const u8, args_json: []const u8, arena: std.mem.Al
 /// own prose would be no permission at all — `description: "git status"` over
 /// `command: "rm -rf /"` must never ride the `git status` allowlist. The
 /// timeline reads intent; the machine reads the command.
+/// The dynamic safety tag for a bash call, from the same classifier the
+/// permission dialog reads: empty for read-only/unknown commands (the
+/// common case stays clean), a short verdict word otherwise. This is the
+/// per-call description the static schema cannot carry — the command's
+/// consequence, computed from the command itself at label time.
+fn bashSafetyTag(args_json: []const u8, arena: std.mem.Allocator) []const u8 {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch return "";
+    if (parsed != .object) return "";
+    const cv = parsed.object.get("command") orelse return "";
+    if (cv != .string) return "";
+    return switch (cmdsafety.classify(cv.string, arena).verdict) {
+        .writes => "writes files",
+        .deletes => "deletes",
+        .executes => "runs a program",
+        .forbidden => "interactive — refused",
+        else => "",
+    };
+}
+
 pub fn toolTimelineLabel(name: []const u8, args_json: []const u8, arg: []const u8, arena: std.mem.Allocator) []const u8 {
     if (!std.mem.eql(u8, name, "bash")) return arg;
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch return arg;
     if (parsed != .object) return arg;
-    const dv = parsed.object.get("description") orelse return arg;
+    const tag = bashSafetyTag(args_json, arena);
+    const dv = parsed.object.get("description") orelse {
+        if (tag.len == 0) return arg;
+        return std.fmt.allocPrint(arena, "{s} · {s}", .{ arg, tag }) catch arg;
+    };
     if (dv != .string) return arg;
     const line_end = std.mem.indexOfScalar(u8, dv.string, '\n') orelse dv.string.len;
     var clean_buf: [textcap.scratchFor(arg_max_cols)]u8 = undefined;
@@ -118,10 +142,19 @@ pub fn toolTimelineLabel(name: []const u8, args_json: []const u8, arg: []const u
         clen += 1;
     }
     const clean = std.mem.trim(u8, clean_buf[0..clen], " \t\r");
-    if (clean.len == 0) return arg;
+    if (clean.len == 0) {
+        if (tag.len > 0) return std.fmt.allocPrint(arena, "{s} · {s}", .{ arg, tag }) catch arg;
+        return arg;
+    }
+    // The tag shares the row's column budget: clip the description shorter
+    // so description + tag still fits one timeline row.
+    const desc_budget: usize = if (tag.len > 0) arg_max_cols -| (tag.len + 3) else arg_max_cols;
     var clip_buf: [textcap.scratchFor(arg_max_cols)]u8 = undefined;
-    const clipped = textcap.clipInto(clean, arg_max_cols, &clip_buf);
+    const clipped = textcap.clipInto(clean, desc_budget, &clip_buf);
     if (clipped.len == 0) return arg;
+    if (tag.len > 0) {
+        return std.fmt.allocPrint(arena, "{s} · {s}", .{ clipped, tag }) catch clipped;
+    }
     return arena.dupe(u8, clipped) catch arg;
 }
 
@@ -367,19 +400,22 @@ test "toolTimelineLabel: the timeline reads the description, the permission read
     // Only the FIRST line: the timeline row is one row, and an interior
     // newline painted raw has already been a bug in this repo (the ask panel).
     const multiline = "{\"command\":\"make\",\"description\":\"build the release\\nand then some\"}";
-    try std.testing.expectEqualStrings("build the release", toolTimelineLabel("bash", multiline, "make", arena));
+    // `make` writes build outputs, so the dynamic safety tag rides along (the
+    // description still leads; the tag is computed, not model-written).
+    try std.testing.expectEqualStrings("build the release · writes files", toolTimelineLabel("bash", multiline, "make", arena));
 
     // An empty (or whitespace-only) description is no description: it falls
     // back to the command instead of painting an empty argument.
     const blank = "{\"command\":\"make\",\"description\":\"   \"}";
-    try std.testing.expectEqualStrings("make", toolTimelineLabel("bash", blank, "make", arena));
+    try std.testing.expectEqualStrings("make · writes files", toolTimelineLabel("bash", blank, "make", arena));
 
     // A description longer than the row is clipped with the ellipsis, in
     // columns, and stays valid UTF-8 — the same rules as any argument.
     const long_desc = "{\"command\":\"make\",\"description\":\"this description is far longer than any timeline row should ever be and keeps going and going\"}";
     const long_label = toolTimelineLabel("bash", long_desc, "make", arena);
     try std.testing.expect(textcap.fits(long_label, arg_max_cols));
-    try std.testing.expect(std.mem.endsWith(u8, long_label, textcap.ellipsis));
+    // Clipped within the shared budget, tag last.
+    try std.testing.expect(std.mem.endsWith(u8, long_label, "writes files"));
     try std.testing.expect(std.unicode.utf8ValidateSlice(long_label));
 
     // A tool other than bash ignores a stray description: `read` shows its
@@ -410,4 +446,18 @@ test "toolArgSummary and toolResultSummary know the web tools" {
     try std.testing.expectEqualStrings("exit 0 · stdout 2 lines · stderr 1 line", bash);
     const capped = toolResultSummary("bash", "exit=(stopped at the tool's output cap)\n--- stdout ---\npartial\n… (output cut at the tool's cap and the command was stopped)\n", arena);
     try std.testing.expectEqualStrings("exit (stopped at the tool's output cap) · stdout 1 line · output capped", capped);
+}
+
+test "toolTimelineLabel: a bash label carries its safety verdict when it writes" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // Read-only command: no tag, the label stays the description.
+    try std.testing.expectEqualStrings("list files", toolTimelineLabel("bash", "{\"command\":\"ls -la\",\"description\":\"list files\"}", "ls -la", a));
+    // A redirect writes: the verdict rides along.
+    const w = toolTimelineLabel("bash", "{\"command\":\"echo hi > out.txt\",\"description\":\"save greeting\"}", "echo hi", a);
+    try std.testing.expect(std.mem.indexOf(u8, w, "writes files") != null);
+    // Without a description the command itself carries the tag.
+    const bare = toolTimelineLabel("bash", "{\"command\":\"rm -rf build\"}", "rm -rf build", a);
+    try std.testing.expect(std.mem.indexOf(u8, bare, "deletes") != null);
 }

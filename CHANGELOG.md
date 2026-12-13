@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Features
 
-- width-stamped overscan for the windowed transcript (tui) [`908bbc3e`](https://github.com/jesusalcaladev/zode/commit/908bbc3e)
+- width-stamped overscan for the windowed transcript (tui) [`1bf0eed0`](https://github.com/jesusalcaladev/zode/commit/1bf0eed0)
+- bash timeline labels carry their computed safety verdict (tui) [`d96556fa`](https://github.com/jesusalcaladev/zode/commit/d96556fa)
 
 ## [0.8.0-beta.1] - 2026-12-13
 
