@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Features
 
-- cost notice, ranked picker, per-tool summaries, fractional bar (parity) [`e620ba2d`](https://github.com/jesusalcaladev/zode/commit/e620ba2d)
+- cost notice, ranked picker, per-tool summaries, fractional bar (parity) [`4899e2f5`](https://github.com/jesusalcaladev/zode/commit/4899e2f5)
+- search highlight, stash restore, exit arm, sticky guard (tui) [`2da72cd4`](https://github.com/jesusalcaladev/zode/commit/2da72cd4)
 
 ### Bug Fixes
 

@@ -54,6 +54,9 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             // user presses another key it is stale.
             self.input_too_long = false;
             self.input_err = "";
+            // Any key but Ctrl+C itself cancels an armed exit: the hint was
+            // for the NEXT press, and only that press may spend it.
+            if (!key.matches('c', .{ .ctrl = true })) self.exit_armed = false;
             // The in-TUI file editor owns EVERY key while open, Ctrl+C
             // included: in an editor that key means copy (or cancel a search),
             // never "close this modal". It is checked before the global
@@ -105,6 +108,13 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     // The edited queued turn is dropped with the draft; its
                     // context must not leak onto the next message.
                     self.queue_edit_ctx = null;
+                    ctx.redraw = true;
+                } else if (!self.exit_armed) {
+                    // Nothing to clear and nothing armed: say so, and make
+                    // the exit a deliberate second press instead of a stray
+                    // keystroke ending the session.
+                    self.exit_armed = true;
+                    self.pushNotification("Press Ctrl+C again to exit");
                     ctx.redraw = true;
                 } else {
                     ctx.quit = true;
@@ -359,6 +369,18 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                 agent.attachClipboardImage(self);
                 ctx.redraw = true;
                 return;
+            }
+            // Ctrl+X Ctrl+E: the readline spelling of the external editor.
+            // A bare Ctrl+X with no selection armed it in editorKey; any
+            // other follow-up key disarms and falls through.
+            if (self.ctrl_x_armed) {
+                self.ctrl_x_armed = false;
+                if (key.matches('e', .{ .ctrl = true })) {
+                    agent.openExternalEditor(self);
+                    tui.syncAutocomplete(self);
+                    ctx.redraw = true;
+                    return;
+                }
             }
             // Ctrl+G: edit the current prompt in $VISUAL/$EDITOR.
             if (key.matches('g', .{ .ctrl = true })) {

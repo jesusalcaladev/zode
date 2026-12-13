@@ -7761,7 +7761,10 @@ test "ctrl+d scrolls back down and does NOT quit" {
     try std.testing.expect(!ctx.quit);
     try std.testing.expect(m.anchorLine() >= up);
 
-    // And ctrl+c is the exit, which is what `/help` says.
+    // And ctrl+c is the exit, which is what `/help` says — armed first, so a
+    // stray press cannot end the session with nothing to clear.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'c', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(!ctx.quit);
     try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'c', .mods = .{ .ctrl = true } } });
     try std.testing.expect(ctx.quit);
 }
@@ -8501,6 +8504,66 @@ test "the footer counts the assistant turns the reader has not seen" {
     try std.testing.expectEqual(@as(usize, 0), m.unseenTurns());
 }
 
+test "unseen: tool-only arrivals while away floor the counter at one" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    agent.setAnswering("");
+    agent.cur_model = "";
+
+    var i: usize = 0;
+    while (i < 8) : (i += 1) {
+        m.pushInfoFmt("short line {d}", .{i});
+        m.pushKind(.assistant, "an answer a little longer than the one before it");
+    }
+    _ = try drawTest(&m, arena, 60, 20);
+    m.scrollBy(6);
+    try std.testing.expect(!m.follow_bottom);
+    try std.testing.expectEqual(@as(usize, 0), m.unseenTurns());
+
+    // Only tool lines arrive: no assistant turn to count, but work happened
+    // below the fold and the pill must not claim nothing is new.
+    m.pushKind(.tool_res, "read 10 lines");
+    _ = try drawTest(&m, arena, 60, 20);
+    try std.testing.expectEqual(@as(usize, 1), m.unseenTurns());
+}
+
+test "reasoning: a long block keeps its full text behind the folded header" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    agent.setAnswering("");
+    agent.cur_model = "";
+
+    var big: [2000]u8 = undefined;
+    @memset(&big, 'x');
+    @memcpy(big[1990..], "TAILMARKER");
+    m.pushReasoningTimed(&big, 1200);
+    var found = false;
+    for (m.pending.items) |p| {
+        if (p.reasoning and std.mem.indexOf(u8, p.text, "TAILMARKER") != null and std.mem.indexOf(u8, p.text, "2000 chars") != null) found = true;
+    }
+    try std.testing.expect(found);
+}
+
+test "stash: a plain submit restores the parked draft, a slash command does not" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    agent.setAnswering("");
+    agent.cur_model = "";
+
+    try m.ed.insert("parked draft");
+    _ = m.stashDraft();
+    // The composer was emptied by the submit; a slash command leaves the
+    // stash parked.
+    try std.testing.expect(!m.restoreStashAfterSubmit("/help"));
+    try std.testing.expect(m.stashed_text != null);
+    // A plain message brings it back into the empty box.
+    try std.testing.expect(m.restoreStashAfterSubmit("send this one"));
+    try std.testing.expectEqualStrings("parked draft", m.ed.text());
+}
+
 test "status: the footer shows the EFFECTIVE effort, and only when there is a knob" {
     // The preference is not the level that goes on the wire: the model's own
     // ladder degrades it (an `xhigh` on a model that tops out at `high`
@@ -8906,6 +8969,23 @@ test "autocomplete: matches are materialized once per query, not per frame" {
 
 // ── TUI improvement plan, phase 0 batch 1: input correctness ──────────────
 
+test "ctrl+c: exiting takes two presses on an empty box, and another key disarms" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var ctx = testCtx();
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'c', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(!ctx.quit);
+    try std.testing.expect(m.exit_armed);
+    // Any other key spends the hint: the next Ctrl+C arms again instead of
+    // quitting on a stale intention.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'x' } });
+    try std.testing.expect(!m.exit_armed);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'c', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(!ctx.quit);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'c', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(ctx.quit);
+}
+
 test "ctrl+c: a staged image with an empty box clears the draft, it does not quit" {
     // `hasInput()` only looked at the text, so a staged image plus an empty
     // composer read as "nothing to lose" and the FIRST Ctrl+C exited the app.
@@ -8927,7 +9007,10 @@ test "ctrl+c: a staged image with an empty box clears the draft, it does not qui
     try std.testing.expect(!ctx.quit);
     try std.testing.expect(m.draft_images.isEmpty());
 
-    // With nothing left, the second press behaves like the documented exit.
+    // With nothing left, the next press arms the exit (with the hint) and
+    // the one after behaves like the documented exit.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'c', .mods = .{ .ctrl = true } } });
+    try std.testing.expect(!ctx.quit);
     try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = 'c', .mods = .{ .ctrl = true } } });
     try std.testing.expect(ctx.quit);
 }
@@ -9551,6 +9634,59 @@ test "input: Ctrl+/ runs an inline reverse search and Esc restores the draft" {
 
     // Esc cancels: the draft comes back, not the match.
     try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.escape } });
+    try std.testing.expect(!m.ed.searchActive());
+    try std.testing.expectEqualStrings("draft to keep", m.ed.text());
+}
+
+test "input: reverse search highlights the match, names a failed query, and backspace past empty cancels" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(arena);
+    defer m.deinit();
+
+    try m.ed.insert("first remembered prompt");
+    m.ed.commit();
+    try m.ed.insert("second remembered prompt");
+    m.ed.commit();
+
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+    try m.ed.insert("draft to keep");
+
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = '/', .mods = .{ .ctrl = true } } });
+    for ("first") |c| {
+        const one = [_]u8{c};
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = c, .text = &one } });
+    }
+    try std.testing.expectEqualStrings("first remembered prompt", m.ed.text());
+
+    // The previewed match is highlighted with the find style, not painted
+    // as plain buffer text.
+    const s = try drawTest(&m, arena, 100, 20);
+    var highlighted = false;
+    for (0..s.size.width) |col| {
+        for (0..s.size.height) |row| {
+            if (std.meta.eql(s.readCell(@intCast(col), @intCast(row)).style.fg, theme.search_match_current.fg)) highlighted = true;
+        }
+    }
+    try std.testing.expect(highlighted);
+
+    // A query that matches nothing says so on the rule label.
+    for ("zzz") |c| {
+        const one = [_]u8{c};
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = c, .text = &one } });
+    }
+    try std.testing.expect(m.ed.searchFailed());
+    const s2 = try drawTest(&m, arena, 100, 20);
+    try std.testing.expect(findRow(s2, "no matching prompt") != null);
+
+    // Backspacing the query away ("firstzzz", 8 chars) and once more
+    // cancels the search: the draft comes back.
+    for (0..9) |_| {
+        try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.backspace } });
+    }
     try std.testing.expect(!m.ed.searchActive());
     try std.testing.expectEqualStrings("draft to keep", m.ed.text());
 }

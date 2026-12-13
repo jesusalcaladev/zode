@@ -762,6 +762,13 @@ pub const Model = struct {
     vim_normal: bool = false,
     /// Pending vim operator/key (e.g. 'd', 'g') in normal mode.
     vim_pending: u8 = 0,
+    /// First half of the Ctrl+X Ctrl+E chord (open the external editor):
+    /// armed by a Ctrl+X with no selection to cut, disarmed by any other key.
+    ctrl_x_armed: bool = false,
+    /// First Ctrl+C on an empty box armed the exit (with a hint toast); the
+    /// second press quits. Any other key disarms. An instant quit on a stray
+    /// Ctrl+C with nothing to clear cost more sessions than it saved.
+    exit_armed: bool = false,
     /// Pending text-object MODIFIER after an operator: `diw` = pending 'd'
     /// plus this 'i'. Zero when no object is being read.
     vim_pending2: u8 = 0,
@@ -2199,6 +2206,16 @@ pub const Model = struct {
         resetAutocomplete(self);
         self.pushNotification("Draft restored");
         return true;
+    }
+
+    /// After a submit emptied the composer: a plain (non-slash) message
+    /// brings the parked draft back on its own. Slash commands are not
+    /// messages, so they leave the stash parked for the next real prompt.
+    /// Split out of `submitInput` so the rule is testable without a submit.
+    pub fn restoreStashAfterSubmit(self: *Model, sent: []const u8) bool {
+        if (sent.len > 0 and sent[0] == '/') return false;
+        if (!self.ed.isEmpty() or !self.draft_images.isEmpty()) return false;
+        return self.restoreDraft();
     }
 
     // ── lifecycle ────────────────────────────────────
@@ -4273,14 +4290,33 @@ pub const Model = struct {
             for (0..self.picker_items.items.len) |ix| {
                 self.picker_filtered.append(self.allocator, ix) catch break;
             }
+        } else if (q.len == 0) {
+            for (self.picker_items.items, 0..) |_, ix| {
+                self.picker_filtered.append(self.allocator, ix) catch {};
+            }
         } else {
-            // Original behavior: filter picker_items by label match.
+            // Score-ranked, like the palette: the best match leads, ties
+            // keep caller order (stable insertion sort, the same one
+            // `fuzzy.rank` uses for the @file popup).
+            var scored: std.ArrayList(fuzzy.Scored) = .empty;
+            defer scored.deinit(self.allocator);
             var buf: [128]u32 = undefined;
             for (self.picker_items.items, 0..) |it, ix| {
-                if (q.len == 0 or fuzzy.highlightPositions(it.label, q, &buf) != null) {
-                    self.picker_filtered.append(self.allocator, ix) catch {};
+                if (fuzzy.highlightPositions(it.label, q, &buf)) |n| {
+                    scored.append(self.allocator, .{ .index = ix, .score = fuzzy.score(it.label, q, n, buf[0..n]) }) catch {};
                 }
             }
+            const items = scored.items;
+            var i: usize = 1;
+            while (i < items.len) : (i += 1) {
+                const key = items[i];
+                var j = i;
+                while (j > 0 and items[j - 1].score < key.score) : (j -= 1) {
+                    items[j] = items[j - 1];
+                }
+                items[j] = key;
+            }
+            for (items) |s| self.picker_filtered.append(self.allocator, s.index) catch {};
         }
 
         if (self.picker_sel >= self.picker_filtered.items.len) {
@@ -6600,23 +6636,21 @@ pub const Model = struct {
     /// header rather than inventing a duration.
     pub fn pushReasoningTimed(self: *Model, text: []const u8, ms: u64) void {
         if (text.len == 0) return;
-        const shown: usize = @min(text.len, 800);
-        var buf: [960]u8 = undefined;
+        // The full reasoning text travels behind the folded header (alt+t
+        // expands it): cutting it at push time made the expansion a lie for
+        // every long block.
         var dur_buf: [24]u8 = undefined;
-        const block = if (ms > 0)
-            std.mem.print(&buf, "✻ Thinking · {s} · {d} chars\n{s}{s}", .{
+        const copy = if (ms > 0)
+            std.fmt.allocPrint(self.allocator, "\u{273b} Thinking \u{b7} {s} \u{b7} {d} chars\n{s}", .{
                 duration.format(&dur_buf, ms),
                 text.len,
-                text[0..shown],
-                if (text.len > shown) "…" else "",
+                text,
             }) catch return
         else
-            std.mem.print(&buf, "✻ Thinking · {d} chars\n{s}{s}", .{
+            std.fmt.allocPrint(self.allocator, "\u{273b} Thinking \u{b7} {d} chars\n{s}", .{
                 text.len,
-                text[0..shown],
-                if (text.len > shown) "…" else "",
+                text,
             }) catch return;
-        const copy = self.allocator.dupe(u8, block) catch return;
         self.lock();
         defer self.unlock();
         self.pending.append(self.allocator, .{
@@ -10184,6 +10218,10 @@ pub const Model = struct {
         for (self.paras.items[base..]) |p| {
             if (p.kind == .assistant) n += 1;
         }
+        // Floored at 1 once anything arrived past the baseline: a tool-only
+        // stretch still happened, and "nothing new" while tools are running
+        // below the fold reads as a stall.
+        if (n == 0 and self.paras.items.len > base) return 1;
         return n;
     }
 
@@ -10956,6 +10994,10 @@ fn submitInput(self: *Model, ctx: *vxfw.EventContext) !void {
     clearPasteBlocks(self);
     self.savePromptHistory();
     resetAutocomplete(self);
+    // A parked draft comes back on its own after a plain submit: the box it
+    // was parked from is empty again, and a stash nobody is reminded of is a
+    // draft that looks lost.
+    _ = self.restoreStashAfterSubmit(trimmed);
     // `/copy` (and any other command) may have queued a clipboard write.
     self.flushCopyPending(ctx);
     ctx.redraw = true;
@@ -11063,7 +11105,13 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
             return true;
         }
         if (k.matches(vaxis.Key.backspace, .{})) {
-            self.ed.searchBackspace();
+            // Backspace past an empty query leaves the search (the draft
+            // comes back), the way erasing a fish search does.
+            if (self.ed.searchQuery().len == 0) {
+                self.ed.searchCancel();
+            } else {
+                self.ed.searchBackspace();
+            }
             ctx.redraw = true;
             return true;
         }
@@ -11278,6 +11326,10 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
             self.setCopyPending(self.ed.text()[r.start..r.end]);
             self.ed.deleteRange(r.start, r.end) catch {};
             syncAutocomplete(self);
+        } else {
+            // No selection to cut: arm the readline chord. Ctrl+E next
+            // opens the external editor (checked in the global handler).
+            self.ctrl_x_armed = true;
         }
         ctx.redraw = true;
         return true;
@@ -13282,6 +13334,8 @@ pub fn drawInput(
     // of the indicator.
     const find_q: ?[]const u8 = if (self.ed.draftSearchActive() and self.ed.draftSearchQuery().len > 0)
         self.ed.draftSearchQuery()
+    else if (self.ed.searchActive() and self.ed.searchQuery().len > 0)
+        self.ed.searchQuery()
     else
         null;
     // A selection wins over the pill and find paints: it is the range the next
@@ -13393,7 +13447,10 @@ pub fn drawInput(
     // of the prompt are scrolled away.
     if (self.ed.searchActive() and hint_row != top and width > 24) {
         var sb: [192]u8 = undefined;
-        const lab = std.mem.print(&sb, "(reverse-i-search) '{s}'", .{self.ed.searchQuery()}) catch "";
+        const lab = std.mem.print(&sb, "{s} '{s}'", .{
+            if (self.ed.searchFailed()) "(no matching prompt)" else "(reverse-i-search)",
+            self.ed.searchQuery(),
+        }) catch "";
         if (lab.len > 0 and lab.len + 2 < width) {
             _ = p.putClipped(width - 2 - @as(u16, @intCast(lab.len)), hint_row, lab, @as(u16, @intCast(lab.len)), theme.key_hint);
         }
@@ -17198,7 +17255,7 @@ pub const InfoSeg = struct { text: []const u8, style: vaxis.Style };
 /// Expands the user's statusline template. Returns null when none is set.
 ///
 /// Placeholders: `{model}` `{mode}` `{context}` `{tokens}` `{limit}` `{queue}`
-/// `{session}` `{cwd}` `{view}` `{effort}`. `{{` and `}}` are literal braces,
+/// `{session}` `{cwd}` `{view}` `{effort}` `{cost}`. `{{` and `}}` are literal braces,
 /// and an UNKNOWN placeholder stays literal: a typo must be visible, not
 /// silently empty.
 pub fn renderStatusline(m: *Model, arena: std.mem.Allocator) ?[]const u8 {
@@ -17278,6 +17335,7 @@ fn statuslineValue(m: *Model, arena: std.mem.Allocator, key: []const u8) ?[]cons
     if (std.mem.eql(u8, key, "cwd")) return agent.project_info.cwd();
     if (std.mem.eql(u8, key, "view")) return m.view_mode.name();
     if (std.mem.eql(u8, key, "effort")) return agent.effectiveEffort().label();
+    if (std.mem.eql(u8, key, "cost")) return commands.costCompactText(m, arena) orelse "";
     return null;
 }
 

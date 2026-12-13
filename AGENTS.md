@@ -96,6 +96,7 @@ zig test src/chat.zig            # SSE parser tests
 - `ZODE_CONTEXT_LIMIT` (unset: the model's own window, else 128k; budget = `ZODE_COMPACT_PCT`, 80% by default) — full settings reference in `docs/settings.md`
 - `ZODE_FREE_AUTO=1` / `ZODE_TASK_PARALLEL` (default 3) / `ZODE_MAX_ITER` (default 12)
 - `ZODE_TURN_BUDGET_USD` (unset) / `ZODE_TURN_DEADLINE_S` (unset): declared per-turn ceilings. Footer shows spent/ceiling and time left; crossing either ends the turn with a named closing summary. Unpriced models spend 0 toward the USD ceiling (inert, never invented). Below 90% of the USD ceiling the loop nudges onward instead of stopping; cheap spinning stops as diminishing returns.
+- `ZODE_COST_NOTICE_USD` (default 5, `0` disables): once per session, a toast when the priced session total first reaches it — see `docs/settings.md`. Statusline template placeholder `{cost}`: the same priced session total.
 - `ZODE_GHOST=0`: disable the composer's ghost completion (history-prefix continuation; → accepts).
 - `ZODE_COMPACT=off|elide|full` (default when unset: `elide`, Tier 1 only), `ZODE_COMPACT_PCT=10..95`
 - `ZODE_YES=1` (autoconfirm destructive commands)

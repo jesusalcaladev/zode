@@ -384,8 +384,13 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     // editor's own convention (a sticky line covers the content under it).
     // Reserving a row for them would move the text under the reader's eyes
     // every time they appeared, and the transcript is what they are reading.
-    tui.drawStickyHeader(&p, self, width, ctx.arena);
-    tui.drawNewMessagesPill(&p, self, width, history_h);
+    // Under a permission modal they would paint over the backdrop the modal
+    // just dimmed (and fight its keys' meaning): the dialog owns the screen
+    // until it is answered.
+    if (!self.permActive()) {
+        tui.drawStickyHeader(&p, self, width, ctx.arena);
+        tui.drawNewMessagesPill(&p, self, width, history_h);
+    }
     try self.snapshotSelectableHistory(surface, history_h);
     tui.drawPromptTimeline(&p, self);
     self.paintTextSelection(surface);
