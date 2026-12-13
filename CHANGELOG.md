@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- the work strip follows the work, not the tick (tui) [`db84eea9`](https://github.com/jesusalcaladev/zode/commit/db84eea9)
+
 ## [0.3.1] - 2026-12-13
 
 ### Bug Fixes

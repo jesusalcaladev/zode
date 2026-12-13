@@ -914,6 +914,13 @@ pub const Model = struct {
     task_batch_completed: usize = 0,
     task_batch_running: usize = 0,
 
+    /// Live progress for one parallel TOOL batch, same shape. Without it the
+    /// footer could only name the last tool that started, and a wave of
+    /// three reads looked like one slow call.
+    tool_batch_total: usize = 0,
+    tool_batch_completed: usize = 0,
+    tool_batch_running: usize = 0,
+
     /// The file snapshots per turn, for `/undo`. It is the only thing that
     /// survives from one turn to the next (the worker's arena does not), which
     /// is why the stack carries its own allocator.
@@ -6926,6 +6933,45 @@ pub const Model = struct {
         self.requestRedraw();
     }
 
+    pub fn beginToolBatch(self: *Model, total: usize) void {
+        self.lock();
+        self.tool_batch_total = total;
+        self.tool_batch_completed = 0;
+        self.tool_batch_running = 0;
+        self.dirty = true;
+        self.unlock();
+        self.requestRedraw();
+    }
+
+    pub fn toolBatchStarted(self: *Model) void {
+        self.lock();
+        if (self.tool_batch_total > 0) self.tool_batch_running += 1;
+        self.dirty = true;
+        self.unlock();
+        self.requestRedraw();
+    }
+
+    pub fn toolBatchFinished(self: *Model) void {
+        self.lock();
+        if (self.tool_batch_total > 0) {
+            self.tool_batch_running -|= 1;
+            self.tool_batch_completed = @min(self.tool_batch_completed + 1, self.tool_batch_total);
+        }
+        self.dirty = true;
+        self.unlock();
+        self.requestRedraw();
+    }
+
+    pub fn endToolBatch(self: *Model) void {
+        self.lock();
+        self.tool_batch_total = 0;
+        self.tool_batch_completed = 0;
+        self.tool_batch_running = 0;
+        self.dirty = true;
+        self.unlock();
+        self.requestRedraw();
+    }
+
     pub fn endTaskBatch(self: *Model) void {
         self.lock();
         self.task_batch_total = 0;
@@ -9323,6 +9369,9 @@ pub const Model = struct {
         subagent_total: usize,
         subagent_completed: usize,
         subagent_running: usize,
+        tool_total: usize = 0,
+        tool_completed: usize = 0,
+        tool_running: usize = 0,
         /// Background jobs, as the footer says them: how many run, and the
         /// first one by id (the one the user would poll).
         bg_running: usize = 0,
@@ -9352,6 +9401,9 @@ pub const Model = struct {
             .subagent_total = self.task_batch_total,
             .subagent_completed = self.task_batch_completed,
             .subagent_running = self.task_batch_running,
+            .tool_total = self.tool_batch_total,
+            .tool_completed = self.tool_batch_completed,
+            .tool_running = self.tool_batch_running,
             .bg_running = self.bg.runningCount(),
             .bg_first_id = if (self.bg.firstRunningJob()) |j| j.id else 0,
             .bg_first_started_ns = if (self.bg.firstRunningJob()) |j| j.started_ns else 0,
@@ -9406,7 +9458,7 @@ pub const Model = struct {
     ///
     ///  * the CEILING wakes the loop even when nothing is moving, because a
     ///    worker's `requestRedraw` cannot wake it by itself (a tick is the only
-    ///    thing that does) — 120 ms at rest, 40 ms while the app is working;
+    ///    thing that does) — 120 ms at rest, 25 ms while the app is working;
     ///  * the FLOOR is the mascot's own beat: the next paint is scheduled for
     ///    when the current frame ENDS, so a 100 ms blink is not sampled by a
     ///    120 ms metronome and shown for a random 120 ms;
@@ -9418,9 +9470,9 @@ pub const Model = struct {
     /// disabled; the loop keeps worker-wakeup cadence only.
     fn tickInterval(self: *Model) u32 {
         const a = self.activity();
-        var cap: u32 = if (a.busy or a.dirty) 40 else 120;
+        var cap: u32 = if (a.busy or a.dirty) 25 else 120;
         if (self.no_animation or self.reduced_motion) return cap;
-        if (mascot.moves(self.mascot_animator.kind)) cap = 33;
+        if (mascot.moves(self.mascot_animator.kind)) cap = 25;
         const left = mascot.frames.remainingMs(
             self.mascot_animator.kind,
             self.mascot_animator.elapsed(self.nowMs()),
@@ -15732,10 +15784,15 @@ pub fn drawStateFooter(
         legend = "Running";
         const ms = self.toolRunMillis();
         var d_buf: [24]u8 = undefined;
-        detail = std.mem.print(&detail_buf, "{s} · {s}", .{
-            running_tool_name.?,
-            duration.format(&d_buf, ms),
-        }) catch "";
+        detail = if (act.tool_running > 1)
+            std.mem.print(&detail_buf, "{d}/{d} · {s} · {s}", .{
+                act.tool_running, act.tool_total, running_tool_name.?, duration.format(&d_buf, ms),
+            }) catch ""
+        else
+            std.mem.print(&detail_buf, "{s} · {s}", .{
+                running_tool_name.?,
+                duration.format(&d_buf, ms),
+            }) catch "";
     } else if (act.streaming) {
         legend = "Streaming";
         const ms = self.busyMillis();

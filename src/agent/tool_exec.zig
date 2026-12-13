@@ -124,6 +124,8 @@ pub fn runParallelBatch(
     };
     @memset(threads, null);
     var ctxs = arena.alloc(Ctx, n) catch return .{ .ok = 0, .denied = 0 };
+    m.beginToolBatch(n);
+    defer m.endToolBatch();
     for (t.calls.items[from..to], 0..) |call, k| {
         ctxs[k] = .{ .call = call, .out = &results[k], .m = m, .io = io, .perm_rules = perm_rules };
     }
@@ -131,6 +133,8 @@ pub fn runParallelBatch(
         fn run(ctx: *Ctx) void {
             ctx.m.beginWorker();
             defer ctx.m.endWorker();
+            ctx.m.toolBatchStarted();
+            defer ctx.m.toolBatchFinished();
             const call_t0 = std.Io.Timestamp.now(ctx.io, .real).nanoseconds;
             var astate = std.heap.ArenaAllocator.init(ctx.m.allocator);
             defer astate.deinit();

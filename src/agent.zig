@@ -2653,10 +2653,17 @@ fn drainBackgroundTaskNotifications(m: *tui.Model) void {
     drainScheduleNotifications(m);
     var arena_state = std.heap.ArenaAllocator.init(m.allocator);
     defer arena_state.deinit();
+    drainCompletions(m, arena_state.allocator());
+}
+
+/// The completion half of the drain, shared with the idle path: background
+/// jobs and background subagents only. Team wakeups stay on the worker
+/// thread (they run subagents synchronously and must never block the UI).
+fn drainCompletions(m: *tui.Model, arena: std.mem.Allocator) void {
     loop_runtime.drainBackgroundTaskNotifications(
         tui.Model,
         m,
-        arena_state.allocator(),
+        arena,
         appendHarnessPrompt,
         pushBgTaskInfo,
     );
@@ -2672,11 +2679,21 @@ fn drainBackgroundTaskNotifications(m: *tui.Model) void {
     loop_runtime.drainSubagentNotifications(
         tui.Model,
         m,
-        arena_state.allocator(),
+        arena,
         bg_done,
         appendHarnessPrompt,
         pushSubagentInfo,
     );
+}
+
+/// Idle drain from the UI tick: a background job that finishes between
+/// turns surfaces within ~120 ms instead of at the next prompt. Idle only:
+/// while a turn runs, the worker drains at the top of each iteration.
+pub fn drainCompletionsIdle(m: *tui.Model) void {
+    if (m.isBusy()) return;
+    var arena_state = std.heap.ArenaAllocator.init(m.allocator);
+    defer arena_state.deinit();
+    drainCompletions(m, arena_state.allocator());
 }
 
 /// Phase 20: wake teammates that have pending messages, one bounded turn each,

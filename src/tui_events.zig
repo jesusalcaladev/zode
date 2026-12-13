@@ -811,6 +811,9 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             // check-in even when no model iteration is running. The same door
             // (appendHarnessPrompt) is used; both are suppressed while busy.
             agent.drainScheduleNotifications(self);
+            // Background completions surface between turns too, not only at
+            // the top of the next model iteration.
+            agent.drainCompletionsIdle(self);
             // Hot reload between turns: notice external edits within ~1 s
             // (throttled inside, idle only) instead of at the next prompt.
             agent.pollTouchedFilesIdle(self);
