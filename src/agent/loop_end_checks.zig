@@ -17,6 +17,10 @@ pub const Ops = struct {
     loopEvidence: *const fn (*const tui.Model) taskloop.Evidence,
     loopMark: *const fn (*const tui.Model) loop_evidence.LoopMark,
     progressText: *const fn (taskloop.Evidence) []const u8,
+    /// USD spent this turn so far (0 when unpriced: the ceiling stays inert).
+    turnCostUsd: *const fn (*const tui.Model) f64,
+    /// Whether the turn passed its declared wall-clock deadline.
+    turnDeadlineExceeded: *const fn (*const tui.Model) bool,
 };
 
 pub fn applyGoalContractAndEnd(
@@ -119,8 +123,12 @@ pub fn applyLoopV2BudgetCheckpoint(
 ) bool {
     if (!(ops.loopV2() and iterations > 0)) return false;
     const mark = ops.loopMark(m);
-    const changed = !std.meta.eql(mark, last_mark.* orelse mark);
+    const changed = if (last_mark.*) |prev| loop_evidence.progressed(prev, mark) else false;
     if (policy.*) |*p| {
+        // The ceilings the turn declared, measured fresh at every checkpoint:
+        // spend from priced usage, deadline from the turn's own clock.
+        p.cost_usd = ops.turnCostUsd(m);
+        p.deadline_exceeded = ops.turnDeadlineExceeded(m);
         p.note(iterations, changed);
         last_mark.* = mark;
         switch (p.decide(iterations)) {

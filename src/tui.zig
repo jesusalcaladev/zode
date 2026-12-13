@@ -4803,9 +4803,10 @@ pub const Model = struct {
         const n = matchCount(self);
         if (n == 0) return false;
         const row: u16 = @intCast(m.row);
-        if (row < self.ac_top) return false;
+        // Row ac_top is the frame's top border; items start one row below.
+        if (row <= self.ac_top) return false;
         const item_rows: u16 = @intCast(@min(n, self.ac.max_visible));
-        const off: u16 = row - self.ac_top;
+        const off: u16 = row - self.ac_top - 1;
         if (off >= item_rows) return false;
         const index: usize = self.ac.first + @as(usize, off);
         if (index >= n) return false;
@@ -10015,7 +10016,7 @@ pub const Model = struct {
         }
         if (self.ac.active and matchCount(self) > 0) {
             const item_rows: u16 = @intCast(@min(matchCount(self), self.ac.max_visible));
-            if (row >= self.ac_top and row - self.ac_top < item_rows) return .pointer;
+            if (row > self.ac_top and row - self.ac_top - 1 < item_rows) return .pointer;
         }
         return if (self.inputPosAt(m, false) != null) .text else .default;
     }
@@ -13220,14 +13221,23 @@ pub fn drawAutocomplete(
     rows: u16,
     total: usize,
 ) void {
-    if (width < 10 or rows < 2) return;
+    if (width < 10 or rows < 3) return;
     self.ac_top = top;
-    p.fillRange(0, width, top, " ", .{});
+    // The popup is a framed box: a top border row, side rails on the item
+    // rows, and the footer row as the bottom border. One extra row buys a
+    // menu the eye can find as ONE object instead of loose lines above the
+    // rule. (The composer itself stays borderless by design; this frame is
+    // around a transient menu, never around the input.)
+    p.fillRange(0, width, top, "─", theme.rule);
+    _ = p.putStable(0, top, "┌", 1, theme.rule);
+    _ = p.putStable(width - 1, top, "┐", 1, theme.rule);
     // The bottom row is the FOOTER, not a bare rule: it carries the count. The
     // rule is kept underneath the text of that same row so the popup still has a
     // visible edge without spending a whole row on it.
     const foot_row = top + rows - 1;
     p.fillRange(0, width, foot_row, "─", theme.rule);
+    _ = p.putStable(0, foot_row, "└", 1, theme.rule);
+    _ = p.putStable(width - 1, foot_row, "┘", 1, theme.rule);
 
     const first = self.ac.first;
     // The LAST row is not another item: it is the footer, and it says how many
@@ -13238,7 +13248,7 @@ pub fn drawAutocomplete(
     // the user's side that is not a truncated list, it is a directory that
     // apparently has six entries — exactly the "it does not show me the list
     // of files" report. A picker that lies about its size is worse than none.
-    const item_rows = rows - 1;
+    const item_rows = rows - 2; // minus the top border and the footer
     const hidden = if (total > item_rows) total - item_rows else 0;
     // The band of a selected row: the same faint brand fill the file editor
     // uses for its selection. It is a BACKGROUND here (not only a brighter
@@ -13247,7 +13257,7 @@ pub fn drawAutocomplete(
     const sel_bg = theme.brand_faint.fg;
     for (0..item_rows) |i| {
         const label = matchLabel(self, first + i) orelse break;
-        const y = top + @as(u16, @intCast(i));
+        const y = top + 1 + @as(u16, @intCast(i));
         const is_sel = first + i == self.ac.sel;
         // The marker has its own column: `▸ label`, and every row's label
         // starts at the same place.
@@ -13265,6 +13275,10 @@ pub fn drawAutocomplete(
             st_desc.bg = sel_bg;
             _ = p.putText(0, y, "▸", st_marker);
         }
+        // Side rails of the frame (the selected row keeps its marker at the
+        // left rail; its band runs between the rails).
+        if (!is_sel) _ = p.putStable(0, y, "│", 1, theme.rule);
+        _ = p.putStable(width - 1, y, "│", 1, if (is_sel) st_marker else theme.rule);
         // `@` paths are already prefixed in the label? No: the label is the raw
         // path, the `@` is drawn dim so the mention form is visible. The path is
         // painted run by run so that the characters the query matched are bold:
@@ -13319,8 +13333,8 @@ pub fn drawAutocomplete(
     // Columns, not bytes: `↑↓` and `·` are multibyte and the count was placed
     // too far left (and could be painted over the edge).
     const foot_cols: u16 = @intCast(columnsOf(p, foot));
-    if (foot_cols + 2 < width) {
-        _ = p.putText(width - 1 - foot_cols, foot_row, foot, theme.dim);
+    if (foot_cols + 3 < width) {
+        _ = p.putText(width - 2 - foot_cols, foot_row, foot, theme.dim);
     }
 }
 
@@ -14238,7 +14252,7 @@ fn drawPermissionModalCompact(
 /// When there is a queue the queued prompts are shown too, so you know what is
 /// coming next instead of having to remember it.
 /// A compact plan summary; the complete checklist is kept in the history.
-pub fn drawPlanBlock(p: *Painter, top: u16, width: u16, pl: plan_mod.Plan) void {
+pub fn drawPlanBlock(p: *Painter, top: u16, width: u16, pl: plan_mod.Plan, rows: u16) void {
     p.fillRow(top, " ", .{});
     // Frame the plan as a distinct block above the input, so it is easy to
     // spot that there is a todo list and to see which step is active.
@@ -14281,6 +14295,44 @@ pub fn drawPlanBlock(p: *Painter, top: u16, width: u16, pl: plan_mod.Plan) void 
         col = p.putText(col, top, " \u{00b7} ", style);
     }
     _ = p.putClipped(col, top, item.textOf(), width -| col, style);
+
+    // Row two (only when the layout reserved it): the whole shape of the
+    // plan as glyphs, then the NEXT pending step by name. Done steps are
+    // glyphs only — their text is history, and repeating it here is what
+    // the one-row summary exists to avoid.
+    if (rows >= 2 and top + 1 < p.height) {
+        const y = top + 1;
+        p.fillRow(y, " ", .{});
+        _ = p.putStable(0, y, "└─", 2, theme.rule);
+        var gcol: u16 = 2;
+        for (pl.items[0..pl.len], 0..) |it, idx| {
+            const glyph: []const u8 = switch (it.status) {
+                .done => "✓",
+                .in_progress => "▸",
+                .pending => "○",
+            };
+            const gst: vaxis.Style = switch (it.status) {
+                .done => theme.ok,
+                .in_progress => theme.brand_bold,
+                .pending => theme.dim,
+            };
+            _ = idx;
+            if (gcol + 2 > width) break;
+            gcol = p.putText(gcol, y, glyph, gst);
+            if (gcol + 1 < width) gcol = p.putText(gcol, y, " ", gst);
+        }
+        // The next pending step, named: "what comes after this" is the
+        // second question a plan summary answers.
+        var ni: usize = 0;
+        while (ni < pl.len) : (ni += 1) {
+            if (pl.items[ni].status == .pending) {
+                var nb: [64]u8 = undefined;
+                const label = std.mem.print(&nb, " next: {s}", .{pl.items[ni].textOf()}) catch break;
+                _ = p.putClipped(gcol, y, label, width -| gcol, theme.dim);
+                break;
+            }
+        }
+    }
 }
 
 /// Eight cells of plan progress: filled = done. The exact count stays in the

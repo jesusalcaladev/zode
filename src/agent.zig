@@ -2130,7 +2130,21 @@ pub fn shutdownBuffers() void {
 /// wrong bill.
 fn recordSessionUsage(m: *tui.Model, usage: chat.Usage, kind: chat.ProviderKind, model: []const u8) void {
     cache_stats.session.recordFor(usage, kind);
-    cost_mod.session.record(model, cache_stats.totalInputTokens(usage, kind), usage.completion);
+    const prompt_tokens = cache_stats.totalInputTokens(usage, kind);
+    cost_mod.session.record(model, prompt_tokens, usage.completion);
+    // The turn's own spend, for the loop's USD ceiling: priced ONCE per
+    // request with the same lookup `/cost` uses. No published price means
+    // no spend is recorded (never an invented one), so the ceiling stays
+    // inert on unpriced models exactly as stopgate promises.
+    {
+        var price_arena = std.heap.ArenaAllocator.init(m.allocator);
+        defer price_arena.deinit();
+        if (commands_mod.priceForModelPub(m, price_arena.allocator(), model)) |p| {
+            turn_stats.cost_usd += @as(f64, @floatFromInt(@max(prompt_tokens, 0))) * p.prompt +
+                @as(f64, @floatFromInt(@max(usage.completion, 0))) * p.completion;
+            turn_stats.cost_known = true;
+        }
+    }
     // Publish the footer's cost ONCE here, not on every frame: /cost does the
     // same catalogue lookup, and doing it in `drawStateFooter` would turn a
     // 60 fps repaint into a disk read per frame.
@@ -2899,7 +2913,25 @@ fn loopEndChecksOps() loop_end_checks.Ops {
         .loopEvidence = loopEvidence,
         .loopMark = loopMark,
         .progressText = progressText,
+        .turnCostUsd = turnCostUsd,
+        .turnDeadlineExceeded = turnDeadlineExceeded,
     };
+}
+
+/// USD spent this turn (0 when the model publishes no price).
+fn turnCostUsd(_: *const tui.Model) f64 {
+    return turn_stats.cost_usd;
+}
+
+/// Whether the turn passed its declared `ZODE_TURN_DEADLINE_S` wall. The
+/// budget ITSELF is declared into `taskloop.Budget` by iteration_policy from
+/// the same env var; this only measures.
+fn turnDeadlineExceeded(_: *const tui.Model) bool {
+    const raw = envGet(environ_global, "ZODE_TURN_DEADLINE_S") orelse return false;
+    const secs = std.fmt.parseInt(u64, raw, 10) catch return false;
+    if (secs == 0 or turn_stats.t0_ns == 0) return false;
+    const now = std.Io.Timestamp.now(io_global, .real).nanoseconds;
+    return now - turn_stats.t0_ns > @as(i128, @intCast(secs)) * std.time.ns_per_s;
 }
 
 fn applyGoalContractAndEnd(m: *tui.Model, reason: *taskloop.StopReason) LoopFlowAction {

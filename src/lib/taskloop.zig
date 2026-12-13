@@ -10,6 +10,11 @@ pub const StopReason = enum {
     stalled,
     ceiling,
     failed,
+    /// The turn's declared USD budget ran out (never invented: an unknown
+    /// price spends nothing here, so this only fires on priced tokens).
+    budget,
+    /// The turn's declared wall-clock deadline passed.
+    deadline,
 };
 
 pub const Verdict = enum { none, met, blocked };
@@ -32,6 +37,13 @@ pub const Budget = struct {
     grant: usize,
     extensions: u8 = 0,
     max_extensions: u8 = 4,
+    /// Declared USD ceiling for one turn (0 = none). Fed to stopgate beside
+    /// the turn ceiling; the caller supplies the spent amount it compares.
+    budget_usd: f64 = 0,
+    /// Declared wall-clock ceiling for one turn in seconds (0 = none). The
+    /// caller measures elapsed time (this module stays clock-free) and sets
+    /// `Policy.deadline_exceeded`.
+    deadline_s: u64 = 0,
 
     pub fn init(soft: usize, hard: usize) Budget {
         const clamped_soft = @max(soft, 4);
@@ -97,6 +109,12 @@ pub const Policy = struct {
     budget: Budget,
     progress: Progress = .{},
     marks_at_target: usize = 0,
+    /// USD spent so far this turn, as measured by the caller from priced
+    /// usage. 0 with an unknown price, which is why an unpriced model can
+    /// never trip the USD ceiling.
+    cost_usd: f64 = 0,
+    /// Set by the caller when the turn's wall-clock deadline has passed.
+    deadline_exceeded: bool = false,
 
     pub fn init(soft: usize, hard: usize) Policy {
         return .{ .budget = Budget.init(soft, hard) };
@@ -107,13 +125,23 @@ pub const Policy = struct {
     }
 
     pub fn decide(self: *Policy, iteration: usize) Decision {
-        // The ceiling is the ordered stop rule in stopgate. `Budget.allows`
+        // The ceiling is the ordered stop rule in stopgate, fed EVERY ceiling
+        // the turn declared — turns, USD and deadline — in stopgate's
+        // priority order (deadline, then budget, then turns). `Budget.allows`
         // is kept for callers that only ask "is there room for another
         // iteration"; the decision itself lives in stopgate.
-        if (stopgate.isStop(stopgate.firstStop(.{
+        switch (stopgate.firstStop(.{
             .turn = iteration,
             .max_turns = self.budget.hard,
-        }))) return .{ .stop = .ceiling };
+            .cost_usd = self.cost_usd,
+            .budget_usd = self.budget.budget_usd,
+            .deadline_exceeded = self.deadline_exceeded and self.budget.deadline_s > 0,
+        })) {
+            .none => {},
+            .deadline => return .{ .stop = .deadline },
+            .budget => return .{ .stop = .budget },
+            else => return .{ .stop = .ceiling },
+        }
         if (!self.budget.atTarget(iteration)) return .work;
         if (self.progress.changes > self.marks_at_target and self.budget.extend(iteration)) {
             self.marks_at_target = self.progress.changes;
@@ -213,4 +241,35 @@ test "task kind is a hint, never a permission" {
     try t.expectEqual(Kind.probe, classify(false, 0));
     try t.expectEqual(Kind.change, classify(true, 0));
     try t.expectEqual(Kind.long, classify(true, 3));
+}
+test "usd budget stops the loop by name, and only on priced spend" {
+    var p = Policy.init(12, 60);
+    p.budget.budget_usd = 1.00;
+    p.cost_usd = 0.50;
+    try t.expectEqual(Decision.work, p.decide(3));
+    p.cost_usd = 1.00;
+    switch (p.decide(3)) {
+        .stop => |why| try t.expectEqual(StopReason.budget, why),
+        else => return error.TestExpectedEqual,
+    }
+    // No declared budget: any spend is allowed (unknown price spends 0 here).
+    var open = Policy.init(12, 60);
+    open.cost_usd = 999;
+    try t.expectEqual(Decision.work, open.decide(3));
+}
+
+test "deadline stops before budget, and needs a declared deadline" {
+    var p = Policy.init(12, 60);
+    p.budget.budget_usd = 1.00;
+    p.budget.deadline_s = 120;
+    p.cost_usd = 5;
+    p.deadline_exceeded = true;
+    switch (p.decide(3)) {
+        .stop => |why| try t.expectEqual(StopReason.deadline, why),
+        else => return error.TestExpectedEqual,
+    }
+    // A stray flag with no declared deadline invents no stop.
+    var no_deadline = Policy.init(12, 60);
+    no_deadline.deadline_exceeded = true;
+    try t.expectEqual(Decision.work, no_deadline.decide(3));
 }

@@ -83,8 +83,16 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
 
     // Keep a compact live summary near the input; the complete checklist is
     // emitted into the scrollable history when the model updates the plan.
+    // Two rows when there is room to say more than the current step: a glyph
+    // strip and the next step. Narrow or short terminals keep the one row —
+    // the plan must never be the furniture that eats the conversation.
     const pl_now = self.planCopy();
-    const plan_rows: u16 = if (pl_now.isEmpty()) 0 else 1;
+    const plan_rows: u16 = if (pl_now.isEmpty())
+        0
+    else if (width >= 72 and height >= 14 and pl_now.len >= 2 and !pl_now.allDone())
+        2
+    else
+        1;
 
     // Manifest of the prompt: what it carries (files with ranges, images,
     // pasted blocks, snippets, a command) as chips. Empty for plain text, so
@@ -94,8 +102,9 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
 
     // Autocompletion popup: only if there are matches.
     const ac_matches: usize = if (self.ac.active) tui.matchCount(self) else 0;
+    // Items + footer + the framed popup's top border row.
     const ac_rows: u16 = if (ac_matches > 0)
-        @as(u16, @intCast(@min(ac_matches, self.ac.max_visible) + 1))
+        @as(u16, @intCast(@min(ac_matches, self.ac.max_visible) + 2))
     else
         0;
 
@@ -426,7 +435,7 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
 
     // ── the plan, when there is one ──
     if (plan_rows > 0) {
-        tui.drawPlanBlock(&p, workspace_top + manifest_rows, width, pl_now);
+        tui.drawPlanBlock(&p, workspace_top + manifest_rows, width, pl_now, plan_rows);
     }
 
     // ── the prompt's manifest: what it carries and what Enter will do ──

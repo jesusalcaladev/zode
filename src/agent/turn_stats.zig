@@ -41,6 +41,12 @@ pub const TurnStats = struct {
     lines_added: usize = 0,
     lines_removed: usize = 0,
     t0_ns: i128 = 0,
+    /// USD this turn actually spent, summed per request from the model's
+    /// published price. Stays 0 when no price is published (`cost_known`
+    /// false): an unknown price must never read as a measured spend, and the
+    /// loop's USD ceiling keys off this staying 0.
+    cost_usd: f64 = 0,
+    cost_known: bool = false,
 
     /// Starts counting a turn. Frees the previous one.
     ///

@@ -16,6 +16,17 @@ pub const LoopMark = struct {
     in_context: u16 = 0,
 };
 
+/// True when `cur` gained anything over `prev`, field by field. A field
+/// going DOWN (files invalidated out of context between iterations) is not
+/// progress and must not earn an extension: equality of the whole struct was
+/// the old test, and one oscillating counter could mint budget forever.
+pub fn progressed(prev: LoopMark, cur: LoopMark) bool {
+    return cur.files > prev.files or
+        cur.plan_done > prev.plan_done or
+        cur.verified_writes > prev.verified_writes or
+        cur.in_context > prev.in_context;
+}
+
 /// Headless equivalent: builds a LoopMark from the gate's counters.
 pub fn loopMarkFromGate(writes: usize, plan_done: u8, verified_writes: u32) LoopMark {
     return .{
@@ -95,4 +106,14 @@ test "LoopMark: new files in context count as progress, same set does not" {
     try std.testing.expectEqual(a, b);
     b.in_context = 3;
     try std.testing.expect(!std.meta.eql(a, b));
+}
+
+test "progressed: a falling counter is not progress, a rising one is" {
+    const base = LoopMark{ .files = 1, .plan_done = 1, .verified_writes = 0, .in_context = 5 };
+    try std.testing.expect(!progressed(base, base));
+    // Context shrank (cache invalidation): no field rose, so no credit.
+    try std.testing.expect(!progressed(base, .{ .files = 1, .plan_done = 1, .verified_writes = 0, .in_context = 2 }));
+    // One new file in context earns it back.
+    try std.testing.expect(progressed(base, .{ .files = 1, .plan_done = 1, .verified_writes = 0, .in_context = 6 }));
+    try std.testing.expect(progressed(base, .{ .files = 2, .plan_done = 1, .verified_writes = 0, .in_context = 0 }));
 }

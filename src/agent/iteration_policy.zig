@@ -77,6 +77,25 @@ fn loopEnvUsize(ctx: Ctx, name: []const u8, fallback: usize) usize {
     return std.fmt.parseInt(usize, raw, 10) catch fallback;
 }
 
+/// Declared per-turn USD ceiling (`ZODE_TURN_BUDGET_USD`), 0 = none. A
+/// malformed or negative value declares nothing: a budget nobody meant is
+/// worse than no budget.
+pub fn turnBudgetUsd(ctx: Ctx) f64 {
+    const raw = ctx.env_get(ctx.env, "ZODE_TURN_BUDGET_USD") orelse return 0;
+    const v = std.fmt.parseFloat(f64, raw) catch return 0;
+    return if (std.math.isFinite(v) and v > 0) v else 0;
+}
+
+/// Declared per-turn wall-clock ceiling (`ZODE_TURN_DEADLINE_S`), 0 = none.
+pub fn turnDeadlineS(ctx: Ctx) u64 {
+    return loopEnvUsize(ctx, "ZODE_TURN_DEADLINE_S", 0);
+}
+
+fn applyTurnCeilings(ctx: Ctx, b: *taskloop.Budget) void {
+    b.budget_usd = turnBudgetUsd(ctx);
+    b.deadline_s = @intCast(turnDeadlineS(ctx));
+}
+
 /// The wall for an ordinary turn: `ZODE_LOOP_MAX`, or `max(3*soft, 60)`,
 /// clamped to `soft..400`. A `/goal` turn keeps `ZODE_GOAL_MAX`.
 pub fn loopHardLimit(m: *const tui.Model, ctx: Ctx) usize {
@@ -93,6 +112,7 @@ pub fn loopBudget(m: *const tui.Model, ctx: Ctx) taskloop.Budget {
     var b = taskloop.Budget.init(soft, loopHardLimit(m, ctx));
     b.grant = loopEnvUsize(ctx, "ZODE_LOOP_GRANT", soft);
     b.max_extensions = @intCast(@min(loopEnvUsize(ctx, "ZODE_LOOP_EXTENSIONS", 3), 16));
+    applyTurnCeilings(ctx, &b);
     return b;
 }
 
@@ -109,6 +129,7 @@ pub fn loopBudgetFor(env: ?*const std.process.Environ.Map, ctx: Ctx) taskloop.Bu
         b.grant = std.fmt.parseInt(usize, e.get("ZODE_LOOP_GRANT") orelse "", 10) catch soft;
         b.max_extensions = @intCast(@min(std.fmt.parseInt(usize, e.get("ZODE_LOOP_EXTENSIONS") orelse "", 10) catch 3, 16));
     }
+    applyTurnCeilings(ctx, &b);
     return b;
 }
 

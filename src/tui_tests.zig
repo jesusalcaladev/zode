@@ -1317,8 +1317,9 @@ test "autocomplete: a click on a popup row accepts that row" {
     m.ac.sel = 0;
     _ = try drawTest(&m, arena_state.allocator(), 80, 24);
 
-    // The second painted row is the second match (/mode after /model).
-    const second: u16 = m.ac_top + 1;
+    // The second ITEM row is the second match (/mode after /model); the row
+    // above it is the popup's top border.
+    const second: u16 = m.ac_top + 2;
     try std.testing.expect(m.acHandleMouse(.{
         .type = .press, .button = .left, .row = @intCast(second), .col = 5, .mods = .{},
     }));
@@ -1339,8 +1340,9 @@ test "autocomplete: the selected row is one full-width highlight" {
     const s = try drawTest(&m, arena_state.allocator(), 80, 24);
     const want = theme.brand_faint.fg;
     var col: u16 = 0;
+    // ac_top is the frame's border; the selected first item sits one below.
     while (col < 80) : (col += 1) {
-        try std.testing.expectEqual(want, s.readCell(col, m.ac_top).style.bg);
+        try std.testing.expectEqual(want, s.readCell(col, m.ac_top + 1).style.bg);
     }
 }
 
@@ -6568,8 +6570,12 @@ test "plan summary: progress and current step are visible without repeating the 
 
     const s = try drawTest(&m, arena, 100, 30);
     const r_cur = findRow(s, "Plan 1/3") orelse return error.TestUnexpectedResult;
+    // Done steps are glyphs on the second row, never their text again.
     try std.testing.expect(findRow(s, "leer el roadmap") == null);
-    try std.testing.expect(findRow(s, "escribir los tests") == null);
+    // The NEXT pending step is named on row two: "what comes after this" is
+    // the second question the summary answers.
+    const r_next = findRow(s, "next: escribir los tests") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(r_cur + 1, r_next);
 
     var buf: [256]u8 = undefined;
     const plan_row = rowText(s, r_cur, &buf);
@@ -7386,10 +7392,10 @@ test "@ mention: the popup lists files AND is painted, and does not hide the one
     var seen_rows: usize = 0;
     var has_at_prefix = false;
     for (0..24) |r| {
-        const row = rowText(surf, @intCast(r), &rb);
-        // A popup row is "@name": the `@` in the item's column.
-        const t = std.mem.trim(u8, row, " ");
-        if (t.len > 0 and t[0] == '@') {
+        _ = rowText(surf, @intCast(r), &rb);
+        // A popup row is "@name": the `@` in the item's column (col 2, after
+        // the frame rail and the marker column).
+        if (std.mem.eql(u8, surf.readCell(2, @intCast(r)).char.grapheme, "@")) {
             seen_rows += 1;
             has_at_prefix = true;
         }

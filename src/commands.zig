@@ -1111,6 +1111,13 @@ pub fn costCompactText(m: *tui.Model, a: std.mem.Allocator) ?[]const u8 {
 ///
 /// The catalogue is read here and not held: `/cost` is typed by hand, so a handful
 /// of small file reads is cheaper than a cache with a lifetime to get wrong.
+/// The published price of one model, for the loop's per-turn USD ceiling:
+/// same catalogue lookup as `/cost`, exposed so the turn accumulator and the
+/// report can never price the same model two ways.
+pub fn priceForModelPub(m: *tui.Model, a: std.mem.Allocator, model_id: []const u8) ?cost_mod.Price {
+    return priceForModel(m, a, model_id);
+}
+
 fn priceForModel(m: *tui.Model, a: std.mem.Allocator, model_id: []const u8) ?cost_mod.Price {
     // A `Model` built by a test has no `Io`, and reading a file through one is a
     // jump through a garbage vtable, not an error.
