@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Features
 
 - the composer wears its rounded border (tui) [`f47e0417`](https://github.com/jesusalcaladev/zode/commit/f47e0417)
-- the task class preloads the budget and the gate (loop) [`5d24ac02`](https://github.com/jesusalcaladev/zode/commit/5d24ac02)
+- the task class preloads the budget and the gate (loop) [`54db186e`](https://github.com/jesusalcaladev/zode/commit/54db186e)
+- turn time excludes the user's decision time (clock) [`37b2ecac`](https://github.com/jesusalcaladev/zode/commit/37b2ecac)
 
 ### Bug Fixes
 

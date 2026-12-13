@@ -31,6 +31,9 @@ pub const Ctx = struct {
     cache_hit: *const fn () u8,
     /// Why the loop ended; read once when the card is composed.
     stop_reason: taskloop.StopReason = .done,
+    /// User decision time at dialogs (permission/question), already measured
+    /// by the Model. The card's clock excludes it: it was never work time.
+    user_wait_ms: u64 = 0,
     /// The word for what the harness actually proved this turn ("tested",
     /// "typechecked", ...), or null when nothing was proven. Static text.
     proof_word: *const fn (*tui.Model) ?[]const u8,
@@ -39,7 +42,7 @@ pub const Ctx = struct {
 pub fn pushTurnSummary(m: *tui.Model, ctx: Ctx) void {
     const s = ctx.stats;
     const now_ns = std.Io.Timestamp.now(ctx.io, .real).nanoseconds;
-    const ms = s.elapsedMs(now_ns);
+    const ms = s.elapsedMs(now_ns) -| ctx.user_wait_ms;
 
     // CAREFUL: `pushInfo` (which COPIES) and not `pushInfoOwned`.
     // `pushInfoOwned` TAKES OWNERSHIP of the text and frees it in

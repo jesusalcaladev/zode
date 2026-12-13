@@ -11382,3 +11382,22 @@ test "footer: the turn budget segment shows when published and drops on a narrow
     try std.testing.expect(std.mem.indexOf(u8, narrow_row, "$0.42") == null);
     try std.testing.expect(std.mem.indexOf(u8, narrow_row, "left") == null);
 }
+
+test "clock: user wait time is accumulated and excluded from the busy clock" {
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.attachIo(threaded.io());
+    const now = std.Io.Timestamp.now(m.io, .real).nanoseconds;
+    m.busy_started_ns = now - 10 * std.time.ns_per_s;
+    try std.testing.expect(m.busyMillis() >= 10000);
+    // Seven seconds were the user deciding, not the agent working.
+    m.noteUserWait(now - 7 * std.time.ns_per_s, now);
+    try std.testing.expectEqual(@as(u64, 7000), m.userWaitMillis());
+    const busy = m.busyMillis();
+    try std.testing.expect(busy >= 3000 and busy < 4000);
+    // A wait that ends before it starts counts nothing.
+    m.noteUserWait(now, now - 1000);
+    try std.testing.expectEqual(@as(u64, 7000), m.userWaitMillis());
+}

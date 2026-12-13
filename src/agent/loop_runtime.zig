@@ -4,6 +4,7 @@ const pipeline_mod = @import("../lib/pipeline.zig");
 
 /// Per-turn harness budget reset (shared by normal and pipeline turns).
 pub fn resetTurnBudget(m: *tui.Model, io: std.Io) void {
+    m.user_wait_ns.store(0, .seq_cst);
     m.auto_check.resetTurn(&m.bg, io);
     m.asks_this_turn = 0;
     m.plan_touched_this_turn = false;

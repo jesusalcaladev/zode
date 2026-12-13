@@ -3368,7 +3368,11 @@ fn runCeilingSummaryTurn(
 }
 
 fn endTurn(m: *tui.Model, turn_iterations: usize, capped: bool) void {
-    agent_loop.endTurn(tui.Model, m, m.allocator, io_global, &hooks_set, turn_iterations, turn_stats.elapsedMs(nowNs()), m.ttftMillis(), m.reads.stats.hits, capped, .{
+    // The turn's duration excludes the user's own decision time at dialogs:
+    // "Done · 12.4s" must measure work, not how long the permission prompt
+    // sat on screen. /bench's turn average reads the same value.
+    const elapsed_ms = turn_stats.elapsedMs(nowNs()) -| m.userWaitMillis();
+    agent_loop.endTurn(tui.Model, m, m.allocator, io_global, &hooks_set, turn_iterations, elapsed_ms, m.ttftMillis(), m.reads.stats.hits, capped, .{
         .finishAutoCheck = finishAutoCheck,
         .maybeProposeMemories = maybeProposeMemories,
         .pushTurnSummary = pushTurnSummary,
@@ -3747,13 +3751,14 @@ fn nowNs() i128 {
 /// the turn is the status, which gets replaced on the next turn.
 /// Turn summary lives in `agent/turn_summary.zig`.
 const turn_summary = @import("agent/turn_summary.zig");
-fn turnSummaryCtx() turn_summary.Ctx {
+fn turnSummaryCtx(m: *tui.Model) turn_summary.Ctx {
     return .{
         .io = io_global,
         .stats = &turn_stats,
         .ctx_used = struct { fn f() i64 { return ctx_used; } }.f,
         .cache_hit = cacheHitPct,
         .stop_reason = last_turn_stop_reason,
+        .user_wait_ms = m.userWaitMillis(),
         .proof_word = struct {
             fn f(mm: *tui.Model) ?[]const u8 {
                 return mm.auto_check.proofPhrase();
@@ -3762,7 +3767,7 @@ fn turnSummaryCtx() turn_summary.Ctx {
     };
 }
 fn pushTurnSummary(m: *tui.Model) void {
-    turn_summary.pushTurnSummary(m, turnSummaryCtx());
+    turn_summary.pushTurnSummary(m, turnSummaryCtx(m));
 }
 pub fn cacheHitPct() u8 {
     return turn_summary.cacheHitPct(cache_stats.session);

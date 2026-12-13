@@ -933,6 +933,13 @@ pub const Model = struct {
     /// Moment the current turn started, in nanoseconds, for the footer's
     /// clock. 0 = no turn. Written by `streamStart`.
     busy_started_ns: i128 = 0,
+    /// Nanoseconds the user spent deciding this turn (permission and
+    /// question dialogs), accumulated at the two wait choke points and
+    /// stored atomic because the paint thread's clock reads it while the
+    /// worker writes. The turn clocks subtract it: a minute spent reading a
+    /// permission prompt is not a minute of work, and a summary that counts
+    /// it as one lies about how long the turn took.
+    user_wait_ns: std.atomic.Value(i64) = .init(0),
     /// ESC stopped the turn in flight. The face says `warn` until the next turn
     /// starts: a cancelled harness did not finish, and `done` would be a lie.
     cancelled: bool = false,
@@ -4955,7 +4962,9 @@ pub const Model = struct {
 
         // SLEEPING wait: the backoff grows up to 20 ms, so the worker burns no
         // CPU while the user decides (before it was spin-yield).
+        const wait_t0: i128 = if (self.io_ready) std.Io.Timestamp.now(self.io, .real).nanoseconds else 0;
         self.waitPermAnswer();
+        if (self.io_ready) self.noteUserWait(wait_t0, std.Io.Timestamp.now(self.io, .real).nanoseconds);
 
         self.permLock();
         const a = self.perm_answer;
@@ -6050,6 +6059,7 @@ pub const Model = struct {
         self.ask_typing = false;
         self.ask_active = true;
         self.ask_started_ns = if (self.io_ready) std.Io.Timestamp.now(self.io, .real).nanoseconds else 0;
+        const ask_t0 = self.ask_started_ns;
         self.askUnlock();
         // The question has to be painted NOW: the user cannot answer what they
         // cannot see, and this is the whole interaction.
@@ -6057,6 +6067,7 @@ pub const Model = struct {
         self.dirty = true;
 
         const outcome = self.waitAskAnswer();
+        if (self.io_ready) self.noteUserWait(ask_t0, std.Io.Timestamp.now(self.io, .real).nanoseconds);
 
         self.askLock();
         const answer = self.ask_answer;
@@ -6886,11 +6897,27 @@ pub const Model = struct {
     /// Milliseconds the current turn has been running (0 if there is no turn or
     /// no clock). CAREFUL: milliseconds, not tenths: it was displayed as
     /// "153.3s" with 1.5s elapsed because the value was treated as tenths.
+    /// Adds one completed user wait `[from_ns, to_ns]` to the turn's paused
+    /// time. Called by the worker at the two dialog choke points only.
+    pub fn noteUserWait(self: *Model, from_ns: i128, to_ns: i128) void {
+        if (from_ns <= 0 or to_ns <= from_ns) return;
+        const delta: i64 = @intCast(@min(to_ns - from_ns, std.math.maxInt(i64)));
+        _ = self.user_wait_ns.fetchAdd(delta, .seq_cst);
+    }
+
+    /// Completed user-wait time this turn, in milliseconds.
+    pub fn userWaitMillis(self: *const Model) u64 {
+        const ns = self.user_wait_ns.load(.seq_cst);
+        if (ns <= 0) return 0;
+        return @intCast(@divTrunc(ns, std.time.ns_per_ms));
+    }
+
     pub fn busyMillis(self: *const Model) u64 {
         const started = self.busy_started_ns;
         if (started == 0) return 0;
         var m2 = @constCast(self);
-        return @intCast(m2.millisSince(started));
+        const elapsed: u64 = @intCast(m2.millisSince(started));
+        return elapsed -| self.userWaitMillis();
     }
 
 
