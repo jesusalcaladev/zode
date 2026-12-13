@@ -112,6 +112,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "hello", .fill = sceneHello },
         .{ .name = "errors", .fill = sceneErrors },
         .{ .name = "batch", .fill = sceneBatch },
+        .{ .name = "readgroup", .fill = sceneReadGroup },
         .{ .name = "stream", .fill = sceneStream },
         .{ .name = "running", .fill = sceneRunning },
         .{ .name = "bash", .fill = sceneBash },
@@ -732,6 +733,27 @@ fn sceneErrors(m: *tui.Model) void {
 
 /// A parallel wave: every call gets its own header and result line, in the
 /// order the model issued them, with the real per-call duration.
+/// Four serial reads in a row: the transcript collapses them to one group
+/// header line (members expand with Ctrl+R / click on the header).
+fn sceneReadGroup(m: *tui.Model) void {
+    m.pushHeader(.idle);
+    m.pushKind(.user, "audit the parser entry points");
+    const calls = [_][2][]const u8{
+        .{ "read", "src/lib/markdown.zig" },
+        .{ "grep", "parseBase" },
+        .{ "read", "src/lib/filerange.zig" },
+        .{ "glob", "src/lib/*.zig" },
+    };
+    const sums = [_][]const u8{ "Read 2400 lines", "12 matches", "Read _peak 140 lines", "38 files" };
+    for (calls, 0..) |c, i| {
+        m.pushToolStart(c[0], c[1]);
+        m.pushToolDone(c[0], sums[i], @intCast(3 + i * 7), "body", true);
+    }
+    m.streamStart();
+    m.streamDelta("Entry points mapped; the parser is the only writer.\n");
+    m.streamEnd();
+}
+
 fn sceneBatch(m: *tui.Model) void {
     m.quiet_output = true;
     m.tool_lines_visible = true;

@@ -1089,6 +1089,8 @@ pub const Model = struct {
     /// this point is what the reader has not seen. The reference implementation
     /// counts the same thing and calls it the unseen divider.
     unseen_base_para: usize = 0,
+    /// Next read/search group id (0 means ungrouped, so ids start at 1).
+    next_group_id: u32 = 1,
     /// Whether the reader is away from the bottom right now.
     ///
     /// It is a separate flag and not `!follow_bottom`, because the flag also
@@ -1767,6 +1769,19 @@ pub const Model = struct {
         /// in full (Ctrl+R, /diff, alt+t still work) but folded out of the
         /// transcript while quiet output is on.
         quiet_hidden: bool = false,
+        /// The tool that produced this paragraph, structured state copied at
+        /// push time ("" for non-tool paragraphs). Grouping decisions read
+        /// this, never the rendered text.
+        tool: []const u8 = "",
+        /// Read/search group this paragraph belongs to (0 = ungrouped). A
+        /// run of ≥3 consecutive read/search pairs collapses to its header;
+        /// members stay in full behind the header until expanded.
+        group: u32 = 0,
+        /// This paragraph IS the group's one-line header (the first pair's
+        /// header, rewritten to the group count when the group forms).
+        group_header: bool = false,
+        /// The group is expanded: members take their normal rows.
+        group_expanded: bool = false,
         /// Set by an explicit reveal (Ctrl+R): wins over the default folding
         /// in clean/compact mode. A paragraph the user asked to see must get a
         /// real height in BOTH the layout tree and the paint loop.
@@ -2010,6 +2025,7 @@ pub const Model = struct {
     fn freePara(gpa: std.mem.Allocator, p: anytype) void {
         gpa.free(p.text);
         if (p.lang.len > 0) gpa.free(p.lang);
+        if (p.tool.len > 0) gpa.free(p.tool);
     }
 
     const Pending = struct {
@@ -2023,6 +2039,8 @@ pub const Model = struct {
         mood: ?vaxis.Style = null,
         /// Language of the content (see `Para.lang`). gpa-owned like `text`.
         lang: []const u8 = "",
+        /// The producing tool's name (see `Para.tool`). gpa-owned like `text`.
+        tool: []const u8 = "",
         /// Whether the WORD-level diff is painted (see `Para.word_diff`).
         word_diff: bool = true,
     };
@@ -2288,7 +2306,7 @@ pub const Model = struct {
         self.extra_dirs.deinit(self.allocator);
         for (self.paras.items) |p| freePara(self.allocator, p);
         self.paras.deinit(self.allocator);
-        for (self.pending.items) |p| freePara(self.allocator, .{ .kind = p.kind, .text = p.text, .lang = p.lang });
+        for (self.pending.items) |p| freePara(self.allocator, .{ .kind = p.kind, .text = p.text, .lang = p.lang, .tool = p.tool });
         self.pending.deinit(self.allocator);
         if (self.last_tool) |*lt| lt.deinit(self.allocator);
         if (self.tool_run) |tr| tr.deinit(self.allocator);
@@ -5294,6 +5312,10 @@ pub const Model = struct {
         // in clean mode swapped the text but the layout kept the row at zero
         // height — a paragraph that was both "shown" and invisible.
         if (!p.force_visible) {
+            // A collapsed read/search group folds its members behind the
+            // header. Checked before quiet folding so verbose mode (which
+            // unhides everything) does not resurrect the spray it collapsed.
+            if (p.group != 0 and !p.group_header and !p.group_expanded) return false;
             // `quiet_hidden` is already a decision made at enqueue time: an
             // explicit `pushKindEx(..., true)` must stay folded even when the
             // global quiet-output switch is off.
@@ -6418,6 +6440,21 @@ pub const Model = struct {
     // ── thread-safe API (enqueue; draw drains) ──────────
     pub fn pushKind(self: *Model, kind: md.Kind, text: []const u8) void {
         self.pushKindEx(kind, text, false);
+    }
+
+    /// `pushKindEx` plus the producing tool's name as structured state, so
+    /// transcript grouping reads facts, never rendered strings.
+    pub fn pushKindTool(self: *Model, kind: md.Kind, text: []const u8, quiet_hidden: bool, tool: []const u8) void {
+        const copy = self.allocator.dupe(u8, text) catch return;
+        const tool_copy = self.allocator.dupe(u8, tool) catch "";
+        self.lock();
+        defer self.unlock();
+        self.pending.append(self.allocator, .{ .kind = kind, .text = copy, .quiet_hidden = quiet_hidden, .tool = tool_copy }) catch {
+            self.allocator.free(copy);
+            if (tool_copy.len > 0) self.allocator.free(tool_copy);
+        };
+        self.dirty = true;
+        self.redraw_requested.store(true, .seq_cst);
     }
 
     /// Same enqueue, with an explicit "execution chatter" marker. The bytes
@@ -7775,7 +7812,7 @@ pub const Model = struct {
         else
             std.fmt.allocPrint(self.allocator, "*{s}*({s})", .{ tool, display_arg }) catch return;
         defer self.allocator.free(line);
-        self.pushKindEx(.tool_run, line, self.quiet_output and !self.tool_lines_visible);
+        self.pushKindTool(.tool_run, line, self.quiet_output and !self.tool_lines_visible, tool);
 
         // Registers the tool in progress for the "running" line. Own copies:
         // `arg` comes from a worker arena that is freed at the end of the turn.
@@ -8015,13 +8052,16 @@ pub const Model = struct {
         defer self.unlock();
         if (self.last_tool) |*lt| lt.deinit(self.allocator);
         const result_kind: md.Kind = if (failed_result) .error_msg else .tool_res;
+        const tool_copy = self.allocator.dupe(u8, tool) catch "";
         self.pending.append(self.allocator, .{
             .kind = result_kind,
             .text = copy,
             // A failure is never execution noise: it stays visible even in
             // clean mode, where successful tool lines are folded away.
             .quiet_hidden = if (failed_result) false else (self.quiet_output and !self.tool_lines_visible),
+            .tool = tool_copy,
         }) catch {
+            if (tool_copy.len > 0) self.allocator.free(tool_copy);
             self.allocator.free(copy);
             self.allocator.free(full);
             self.allocator.free(sum);
@@ -8839,6 +8879,13 @@ pub const Model = struct {
             return ok;
         }
         const idx = lt.para_idx;
+        // Inside a collapsed group, Ctrl+R opens the GROUP: the user asked
+        // to see the reads, not one line of them.
+        if (idx < self.paras.items.len and self.paras.items[idx].group != 0) {
+            const ok = self.toggleGroupAt(idx);
+            self.unlock();
+            return ok;
+        }
         const ok = toggleParagraph(self, idx, lt.expanded, lt.result, lt.summary, lt.lang());
         if (ok) {
             lt.expanded = !lt.expanded;
@@ -8851,7 +8898,33 @@ pub const Model = struct {
     /// 49.8: expand/collapse ANY tool result, not only the last one. The
     /// paragraph text is swapped in place (never re-parsed from rendered text)
     /// and the layout cache is invalidated from this paragraph onward.
+    /// Expands or collapses a whole read/search group from any member (or
+    /// its header). Expansion is an explicit reveal like Ctrl+R's: members
+    /// get a row even where the output mode would fold them.
+    pub fn toggleGroupAt(self: *Model, para_idx: usize) bool {
+        if (para_idx >= self.paras.items.len) return false;
+        const gid = self.paras.items[para_idx].group;
+        if (gid == 0) return false;
+        const next = !self.paras.items[para_idx].group_expanded;
+        for (self.paras.items) |*p| {
+            if (p.group == gid and !p.group_header) {
+                p.group_expanded = next;
+                p.force_visible = next;
+            }
+        }
+        // The header carries the group's state too, so the next click (on
+        // any member) flips from the same truth.
+        for (self.paras.items) |*p| {
+            if (p.group == gid and p.group_header) p.group_expanded = next;
+        }
+        self.refreshViewHeights();
+        return true;
+    }
+
     pub fn toggleToolAt(self: *Model, para_idx: usize) bool {
+        if (para_idx < self.paras.items.len and self.paras.items[para_idx].group != 0) {
+            return self.toggleGroupAt(para_idx);
+        }
         for (self.tool_memos.items) |*memo| {
             if (memo.para_idx != para_idx) continue;
             const ok = toggleParagraph(self, para_idx, memo.expanded, memo.result, memo.summary, memo.lang());
@@ -9278,6 +9351,89 @@ pub const Model = struct {
     /// worker and crashed with SIGSEGV on any turn that ran a tool.
     ///
     /// If you need a new paragraph from the worker: enqueue it in `pending`.
+    /// Tools whose consecutive pairs collapse into one group line: reads and
+    /// searches, the pairs a long investigation sprays across the transcript.
+    /// Structured names only — never matched against rendered text.
+    fn isReadGroupTool(name: []const u8) bool {
+        const names = [_][]const u8{ "read", "grep", "glob", "list_files", "web_fetch", "web_search" };
+        for (names) |n| {
+            if (std.ascii.eqlIgnoreCase(name, n)) return true;
+        }
+        return false;
+    }
+
+    /// Forms (or extends) read/search groups over runs of ≥3 consecutive
+    /// successful pairs anywhere in the freshly drained history. A run's
+    /// first header becomes the group line with the live count; members
+    /// fold until expanded. A run already headed by a wave header
+    /// (parallel batch) is left alone — it is already one group. Lock held.
+    /// Returns true when visibility changed and heights must refresh.
+    fn formReadGroupsLocked(self: *Model) bool {
+        var changed = false;
+        var i: usize = 0;
+        while (i + 1 < self.paras.items.len) {
+            const head = &self.paras.items[i];
+            const res = &self.paras.items[i + 1];
+            if (head.kind != .tool_run or res.kind != .tool_res or
+                !isReadGroupTool(head.tool) or !isReadGroupTool(res.tool))
+            {
+                i += 1;
+                continue;
+            }
+            // Measure the whole run starting here.
+            var j = i;
+            while (j + 1 < self.paras.items.len) {
+                const h = &self.paras.items[j];
+                const r = &self.paras.items[j + 1];
+                if (h.kind != .tool_run or r.kind != .tool_res or
+                    !isReadGroupTool(h.tool) or !isReadGroupTool(r.tool)) break;
+                j += 2;
+            }
+            const pairs = (j - i) / 2;
+            const wave_headed = i > 0 and self.paras.items[i - 1].kind == .tool_run and self.paras.items[i - 1].tool.len == 0;
+            if (pairs >= 3 and !wave_headed) {
+                if (self.groupRunLocked(i, j, pairs)) changed = true;
+            }
+            i = j;
+        }
+        return changed;
+    }
+
+    /// Assigns/extends one group over paras[start..end]; the first header
+    /// carries the count. Lock held.
+    fn groupRunLocked(self: *Model, start: usize, end: usize, pairs: usize) bool {
+        const header = &self.paras.items[start];
+        var changed = false;
+        var gid = header.group;
+        if (gid == 0) {
+            gid = self.next_group_id;
+            self.next_group_id += 1;
+            changed = true;
+        }
+        for (self.paras.items[start..end]) |*p| {
+            if (p.group == 0) {
+                p.group = gid;
+                p.group_expanded = header.group_expanded;
+                changed = true;
+            }
+        }
+        if (!header.group_header) {
+            header.group_header = true;
+            changed = true;
+        }
+        var buf: [96]u8 = undefined;
+        const label = std.mem.print(&buf, "*{d} reads & searches* · ^R^", .{pairs}) catch return changed;
+        if (!std.mem.eql(u8, header.text, label)) {
+            const copy = self.allocator.dupe(u8, label) catch return changed;
+            _ = header.textLive(self.allocator);
+            self.allocator.free(header.text);
+            header.text = copy;
+            header.is_cold = false;
+            changed = true;
+        }
+        return changed;
+    }
+
     fn drainPendingLocked(self: *Model) void {
         // Re-anchor at the bottom ONLY if something really came in. Before,
         // `scroll = 0` was set every frame, and since `drainPending` is always
@@ -9297,17 +9453,20 @@ pub const Model = struct {
                 .base = p.base,
                 .mood = p.mood,
                 .lang = p.lang,
+                .tool = p.tool,
                 .born_ms = born_ms,
                 .word_diff = p.word_diff,
             }) catch {
                 self.allocator.free(p.text);
                 if (p.lang.len > 0) self.allocator.free(p.lang);
+                if (p.tool.len > 0) self.allocator.free(p.tool);
             };
         }
+        const grouped = self.formReadGroupsLocked();
         self.pending.clearRetainingCapacity();
         // New paragraphs never consume a row in quiet mode. Without this the
         // draw skips them but the height tree still reserves their lines.
-        if (fold_quiet) self.refreshViewHeights();
+        if (fold_quiet or grouped) self.refreshViewHeights();
         self.dirty = false;
         // NOTHING to do about the scroll here, and that is the point.
         //

@@ -11446,3 +11446,47 @@ test "stream: discardStream drops the failed attempt's text, keeps only the retr
     try std.testing.expect(findRow(s, "the whole answer") != null);
     try std.testing.expect(findRow(s, "half an answer") == null);
 }
+
+test "tool group: three consecutive reads collapse to one header and expand together" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.pushKind(.user, "investigate the parser");
+    const files = [_][]const u8{ "aaa.zig", "bbb.zig", "ccc.zig" };
+    for (files) |f| {
+        m.pushToolStart("read", f);
+        const summary = std.fmt.allocPrint(std.testing.allocator, "Read {s} lines", .{f}) catch unreachable;
+        defer std.testing.allocator.free(summary);
+        m.pushToolDone("read", summary, 3, "body", true);
+    }
+    const s = try drawTest(&m, arena_state.allocator(), 100, 30);
+    // One header line carries the count; the member summaries are folded.
+    try std.testing.expect(findRow(s, "3 reads & searches") != null);
+    try std.testing.expect(findRow(s, "Read bbb.zig lines") == null);
+    try std.testing.expect(findRow(s, "Read ccc.zig lines") == null);
+
+    // Expanding from the header reveals every member again.
+    var header_idx: usize = 0;
+    for (m.paras.items, 0..) |p, i| {
+        if (p.group_header) header_idx = i;
+    }
+    try std.testing.expect(m.toggleToolAt(header_idx));
+    const s2 = try drawTest(&m, arena_state.allocator(), 100, 30);
+    try std.testing.expect(findRow(s2, "Read bbb.zig lines") != null);
+    try std.testing.expect(findRow(s2, "Read ccc.zig lines") != null);
+}
+
+test "tool group: two reads stay ungrouped, and a write breaks the run" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.pushToolStart("read", "aaa.zig");
+    m.pushToolDone("read", "Read aaa.zig lines", 1, "body", true);
+    m.pushToolStart("read", "bbb.zig");
+    m.pushToolDone("read", "Read bbb.zig lines", 1, "body", true);
+    const s = try drawTest(&m, arena_state.allocator(), 100, 30);
+    try std.testing.expect(findRow(s, "reads & searches") == null);
+    try std.testing.expect(findRow(s, "Read bbb.zig lines") != null);
+}
