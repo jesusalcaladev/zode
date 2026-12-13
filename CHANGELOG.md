@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- the closing Done card is earned, not automatic (summary) [`30c45d96`](https://github.com/jesusalcaladev/zode/commit/30c45d96)
+
 ## [0.9.0] - 2026-12-13
 
 ### Chores

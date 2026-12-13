@@ -58,15 +58,20 @@ pub fn pushTurnSummary(m: *tui.Model, ctx: Ctx) void {
     if (plan_now.allDone()) m.clearPlan();
 
     // The closing card: ONE paragraph, because the old shape (a Done line, a
-    // blank row, a detail line) read as three unrelated notices. In quiet
-    // output an ordinary answer still ends with no card at all — only a turn
-    // that changed something earns one. Verbose keeps its always-on line,
-    // now as the card's first line.
-    // A ceiling-stopped turn always earns its card, even in quiet output with
-    // nothing written: it did not finish what it promised, and silence reads
-    // as a hang. The label names the wall so /retry or the env fix is obvious.
+    // blank row, a detail line) read as three unrelated notices.
+    //
+    // A card is EARNED, in every output mode: files changed, a denial, an
+    // open question, proof of a check, or a turn a ceiling stopped. A purely
+    // conversational turn — even a verbose one with read-only tools behind
+    // it — ends with the model's prose alone. The old verbose shape printed
+    // "Done · 0 tools" under every answer, where it read as the model's own
+    // closing word rather than as harness chrome.
+    // A ceiling-stopped turn always earns its card, even with nothing
+    // written: it did not finish what it promised, and silence reads as a
+    // hang. The label names the wall so /retry or the env fix is obvious.
     const stopped_label = stopLabel(ctx.stop_reason);
-    if (m.quiet_output and stopped_label == null and s.files.items.len == 0 and s.yolo_open.items.len == 0 and s.denied == 0) return;
+    const proof = ctx.proof_word(m);
+    if (stopped_label == null and s.files.items.len == 0 and s.yolo_open.items.len == 0 and s.denied == 0 and proof == null) return;
     {
         var card_buf: [1024]u8 = undefined;
         var w: std.Io.Writer = .fixed(&card_buf);
@@ -99,7 +104,7 @@ pub fn pushTurnSummary(m: *tui.Model, ctx: Ctx) void {
             }
             w.writeAll(" · /file board") catch {};
         }
-        if (ctx.proof_word(m)) |word| {
+        if (proof) |word| {
             w.print("\nEvidence: {s}", .{word}) catch {};
         }
         m.pushInfo(w.buffered());
@@ -132,4 +137,134 @@ pub fn cacheHitPct(stats: cache_stats.CacheStats) u8 {
 test "cacheHitPct: no data is zero, a real rate is rounded and clamped" {
     const empty = cache_stats.CacheStats{};
     try std.testing.expectEqual(@as(u8, 0), cacheHitPct(empty));
+}
+
+fn stubUsed() i64 {
+    return 0;
+}
+
+fn stubCache() u8 {
+    return 0;
+}
+
+fn stubNoProof(_: *tui.Model) ?[]const u8 {
+    return null;
+}
+
+fn stubTested(_: *tui.Model) ?[]const u8 {
+    return "tested";
+}
+
+fn drainPending(m: *tui.Model) void {
+    for (m.pending.items) |p| m.allocator.free(p.text);
+    m.pending.clearRetainingCapacity();
+}
+
+fn pendingHas(m: *tui.Model, needle: []const u8) bool {
+    for (m.pending.items) |p| {
+        if (std.mem.indexOf(u8, p.text, needle) != null) return true;
+    }
+    return false;
+}
+
+test "turn summary: a conversational turn earns no Done card in any output mode" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    var s = turn_stats_mod.TurnStats{};
+    s.reset(std.testing.allocator, 0);
+    defer s.deinit();
+    // Reads alone are not work the card owes anyone: the timeline already
+    // showed them, and "Done" glued under plain prose reads as the model's
+    // own closing word.
+    s.noteTool();
+    s.noteTool();
+    for ([_]bool{ false, true }) |quiet| {
+        drainPending(&m);
+        m.quiet_output = quiet;
+        pushTurnSummary(&m, .{
+            .io = std.testing.io,
+            .stats = &s,
+            .ctx_used = stubUsed,
+            .cache_hit = stubCache,
+            .proof_word = stubNoProof,
+        });
+        try std.testing.expect(!pendingHas(&m, "Done"));
+    }
+}
+
+test "turn summary: files, denials, proof and a stopped turn each earn the card" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+
+    // Files changed.
+    {
+        var s = turn_stats_mod.TurnStats{};
+        s.reset(std.testing.allocator, 0);
+        defer s.deinit();
+        s.noteDiff("src/a.zig", .{ .added = 2, .removed = 1 });
+        drainPending(&m);
+        m.quiet_output = false;
+        pushTurnSummary(&m, .{
+            .io = std.testing.io,
+            .stats = &s,
+            .ctx_used = stubUsed,
+            .cache_hit = stubCache,
+            .proof_word = stubNoProof,
+        });
+        try std.testing.expect(pendingHas(&m, "Done"));
+        try std.testing.expect(pendingHas(&m, "Files:"));
+    }
+
+    // Denied tools, quiet mode.
+    {
+        var s = turn_stats_mod.TurnStats{};
+        s.reset(std.testing.allocator, 0);
+        defer s.deinit();
+        s.noteDenied();
+        drainPending(&m);
+        m.quiet_output = true;
+        pushTurnSummary(&m, .{
+            .io = std.testing.io,
+            .stats = &s,
+            .ctx_used = stubUsed,
+            .cache_hit = stubCache,
+            .proof_word = stubNoProof,
+        });
+        try std.testing.expect(pendingHas(&m, "denied"));
+    }
+
+    // Proof without files: the Evidence line always earns its card.
+    {
+        var s = turn_stats_mod.TurnStats{};
+        s.reset(std.testing.allocator, 0);
+        defer s.deinit();
+        drainPending(&m);
+        m.quiet_output = true;
+        pushTurnSummary(&m, .{
+            .io = std.testing.io,
+            .stats = &s,
+            .ctx_used = stubUsed,
+            .cache_hit = stubCache,
+            .proof_word = stubTested,
+        });
+        try std.testing.expect(pendingHas(&m, "Evidence: tested"));
+    }
+
+    // A ceiling-stopped turn always earns its card, named.
+    {
+        var s = turn_stats_mod.TurnStats{};
+        s.reset(std.testing.allocator, 0);
+        defer s.deinit();
+        drainPending(&m);
+        m.quiet_output = true;
+        pushTurnSummary(&m, .{
+            .io = std.testing.io,
+            .stats = &s,
+            .ctx_used = stubUsed,
+            .cache_hit = stubCache,
+            .stop_reason = .budget,
+            .proof_word = stubNoProof,
+        });
+        try std.testing.expect(pendingHas(&m, "Stopped"));
+    }
 }
