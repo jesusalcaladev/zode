@@ -518,6 +518,10 @@ pub const Compacted = struct {
     msgs: []chat.ChatMessage,
     /// How many tool results were elided (tier 1).
     elided: usize = 0,
+    /// How many tool results were snipped (tier 0): middle removed, head
+    /// and tail kept. Their indices ride in `elided_at` too — the read
+    /// cache must not claim the model still holds the full content.
+    snipped: usize = 0,
     /// Indices (into the ORIGINAL `msgs`) of the tool results tier 1 replaced with
     /// a marker.
     ///
@@ -557,6 +561,43 @@ pub fn elideTier(
     const protect_from: usize = if (out.len > window) out.len - window else 0;
 
     var estimated = estimateTokens(out);
+
+    // Tier 0 (snip): before throwing whole results away, take the middle
+    // out of the oldest big ones and keep head + tail. Most tool dumps are
+    // front-loaded (the answer) with a long uniform middle, so this buys
+    // most of an elision for a fraction of the information loss — and when
+    // it is enough, no result is elided whole and no summary is needed.
+    // Same protected region as elision: the recent window stays verbatim.
+    var snipped: usize = 0;
+    if (estimated > budget) {
+        var si: usize = 1;
+        while (si < protect_from and estimated > budget) : (si += 1) {
+            const m = &out[si];
+            if (!std.mem.eql(u8, m.role, "tool")) continue;
+            if (m.content.len < 1024) continue;
+            if (isCriticalMessage(m.*)) continue;
+            if (std.mem.indexOf(u8, m.content, "[tool result snipped:") != null) continue;
+            const before = messageTokens(m.*);
+            const head_len = safePrefixLen(m.content, 512);
+            var tail_start = m.content.len - @min(m.content.len - head_len, 512);
+            while (tail_start < m.content.len and (m.content[tail_start] & 0xC0) == 0x80) tail_start += 1;
+            const removed = tail_start - head_len;
+            if (removed < 256) continue;
+            const marker = if (toolstore.extractStoredPath(m.content)) |stored_path|
+                try std.fmt.allocPrint(arena, "{s}\n[tool result snipped: {d} bytes from the middle — recoverable via read path={s}]\n{s}", .{
+                    m.content[0..head_len], removed, stored_path, m.content[tail_start..],
+                })
+            else
+                try std.fmt.allocPrint(arena, "{s}\n[tool result snipped: {d} bytes from the middle — re-run the tool if you need it]\n{s}", .{
+                    m.content[0..head_len], removed, m.content[tail_start..],
+                });
+            m.content = marker;
+            estimated -= before - messageTokens(m.*);
+            snipped += 1;
+            try elided_at.append(arena, si);
+        }
+    }
+
     var i: usize = 1; // skip system
     while (i < protect_from) : (i += 1) {
         if (estimated <= budget) break;
@@ -585,7 +626,7 @@ pub fn elideTier(
         try elided_at.append(arena, i);
     }
 
-    var res = Compacted{ .msgs = out, .elided = elided, .elided_at = elided_at.items };
+    var res = Compacted{ .msgs = out, .elided = elided, .snipped = snipped, .elided_at = elided_at.items };
     // Tier 2 (LLM summary) never fires for big windows: a 256k+ model keeps
     // almost everything verbatim. Summarizing is lossy and only worth it when
     // the window is small enough that compaction actually saves money.
@@ -839,7 +880,9 @@ test "no summary needed when eliding is enough" {
     const res = try elideTier(arena, msgs, 9000, null, 0, .full);
     try std.testing.expect(!res.needs_summary);
     try std.testing.expect(estimateTokens(res.msgs) <= 9000);
-    try std.testing.expect(res.elided > 0);
+    // Tier 0 (snip) now does part of this work before whole elision: what
+    // matters is that something was cut and no summary was needed.
+    try std.testing.expect(res.elided > 0 or res.snipped > 0);
 }
 
 test "elideTier says WHICH messages it took, not only how many" {
@@ -863,7 +906,9 @@ test "elideTier says WHICH messages it took, not only how many" {
 
     const res = try elideTier(arena, msgs.items, 1000, null, 0, .full);
     try std.testing.expect(res.elided > 0);
-    try std.testing.expectEqual(res.elided, res.elided_at.len);
+    // elided_at carries elided AND snipped indices: both mean "the model no
+    // longer holds this content whole", which is what the cache handover needs.
+    try std.testing.expectEqual(res.elided + res.snipped, res.elided_at.len);
 
     // The indices are into the ORIGINALS (which is what the message is in the
     // session), not into the trimmed copy, and they all have role "tool".
@@ -1532,4 +1577,41 @@ test "summaryPromptWith keeps the user's instructions and stays bounded" {
     const q = try summaryPromptWith(arena, &msgs, huge);
     try std.testing.expect(std.unicode.utf8ValidateSlice(q));
     try std.testing.expect(q.len <= summary_input_limit);
+}
+
+test "snip tier: the middle goes first, head and tail survive, no whole elision needed" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // One old dump far outside the recent window, sized so that snipping
+    // its middle (4000 -> ~1100 bytes) is enough to fit the budget.
+    const big = &repeat.rep("a", 4000);
+    var msgs = try arena.alloc(chat.ChatMessage, 12);
+    msgs[0] = .{ .role = "system", .content = "sys" };
+    for (1..12) |i| {
+        if (i == 2) {
+            msgs[i] = .{ .role = "tool", .content = big, .tool_call_id = "c" };
+        } else if (i % 2 == 1) {
+            msgs[i] = .{ .role = "assistant", .content = "thinking" };
+        } else {
+            msgs[i] = .{ .role = "tool", .content = "small", .tool_call_id = "c" };
+        }
+    }
+    const before = estimateTokens(msgs);
+    // Budget between the snipped estimate and the original: snip suffices.
+    const res = try elideTier(arena, msgs, before - 500, null, 0, .full);
+    try std.testing.expectEqual(@as(usize, 1), res.snipped);
+    try std.testing.expectEqual(@as(usize, 0), res.elided);
+    try std.testing.expect(!res.needs_summary);
+    const snipped_msg = res.msgs[2];
+    try std.testing.expect(std.mem.indexOf(u8, snipped_msg.content, "[tool result snipped:") != null);
+    try std.testing.expect(snipped_msg.content.len < big.len);
+    // Head and tail both survive the middle cut.
+    try std.testing.expect(std.mem.startsWith(u8, snipped_msg.content, "aaa"));
+    try std.testing.expect(std.mem.endsWith(u8, snipped_msg.content, "aaa"));
+    // The read-cache handover knows this content is no longer whole.
+    try std.testing.expectEqual(@as(usize, 2), res.elided_at[0]);
+    // The recent window is still verbatim.
+    try std.testing.expectEqualStrings("small", res.msgs[10].content);
 }
