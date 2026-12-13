@@ -4,6 +4,7 @@ const goal_mod = @import("../lib/goal.zig");
 const taskloop = @import("../lib/taskloop.zig");
 const loop_evidence = @import("loop_evidence.zig");
 const analytics = @import("../lib/analytics.zig");
+const cost_mod = @import("../lib/cost.zig");
 
 pub const LoopFlowAction = enum { proceed, continue_loop, break_loop };
 
@@ -136,10 +137,22 @@ pub fn applyLoopV2BudgetCheckpoint(
             .work => {},
             .checkpoint => {
                 analytics.record(.{ .kind = .turn, .name = "budget_extended", .value = @intCast(iterations) });
+                // The declared budget in the nudge, when it is measured: the
+                // model should hear the ceiling it is spending against, not
+                // discover it at the stop. Silent at zero spend (unpriced).
+                var budget_note: [48]u8 = undefined;
+                const budget_text: []const u8 = if (p.budget.budget_usd > 0 and p.cost_usd > 0) blk: {
+                    var spent_buf: [24]u8 = undefined;
+                    var cap_buf: [24]u8 = undefined;
+                    break :blk std.fmt.bufPrint(&budget_note, " Budget so far: {s} of {s}.", .{
+                        cost_mod.formatUsd(&spent_buf, p.cost_usd),
+                        cost_mod.formatUsd(&cap_buf, p.budget.budget_usd),
+                    }) catch "";
+                } else "";
                 const prompt = std.fmt.allocPrint(
                     m.allocator,
-                    "Checkpoint: {d} iterations used, {d} left before the next one. {s}. Keep going and finish what is open; do not restart work that is already done. If it genuinely cannot be finished here, call `goal` with status blocked and what_would_unblock.\n",
-                    .{ iterations, p.budget.soft - iterations, ops.progressText(ops.loopEvidence(m)) },
+                    "Checkpoint: {d} iterations used, {d} left before the next one. {s}.{s} Keep going and finish what is open; do not restart work that is already done. If it genuinely cannot be finished here, call `goal` with status blocked and what_would_unblock.\n",
+                    .{ iterations, p.budget.soft - iterations, ops.progressText(ops.loopEvidence(m)), budget_text },
                 ) catch null;
                 if (prompt) |text| {
                     ops.appendHarnessPrompt(m, text);

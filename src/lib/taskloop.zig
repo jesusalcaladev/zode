@@ -105,6 +105,42 @@ pub const Decision = union(enum) {
     stop: StopReason,
 };
 
+/// The budget continuation curve, adapted from token budgets to USD:
+/// while the turn is below 90% of its declared ceiling, a loop that would
+/// otherwise stop gets a checkpoint nudge to keep going — but only a
+/// bounded number of times, and repeating nudges that buy almost no spend
+/// (the model is spinning cheaply) stop the turn as diminishing returns.
+/// Inert without a declared budget, and inert at zero measured spend: an
+/// unpriced model invents no curve, exactly as it trips no USD ceiling.
+pub const Continuation = struct {
+    count: u8 = 0,
+    last_delta_usd: f64 = 0,
+    last_total_usd: f64 = 0,
+
+    pub const CurveVerdict = enum { none, continue_turn, stop };
+
+    /// USD spent since the previous consideration below this counts as
+    /// "almost nothing bought": five tenths of a cent of progress.
+    pub const diminishing_delta_usd: f64 = 0.005;
+    pub const completion_pct: f64 = 0.9;
+
+    pub fn consider(self: *Continuation, spent_usd: f64, budget_usd: f64) CurveVerdict {
+        if (budget_usd <= 0 or spent_usd <= 0) return .none;
+        const delta = @max(spent_usd - self.last_total_usd, 0);
+        const diminishing = self.count >= 3 and
+            delta < diminishing_delta_usd and
+            self.last_delta_usd < diminishing_delta_usd;
+        if (diminishing) return .stop;
+        if (spent_usd < budget_usd * completion_pct) {
+            self.count += 1;
+            self.last_delta_usd = delta;
+            self.last_total_usd = spent_usd;
+            return .continue_turn;
+        }
+        return .none;
+    }
+};
+
 pub const Policy = struct {
     budget: Budget,
     progress: Progress = .{},
@@ -115,6 +151,8 @@ pub const Policy = struct {
     cost_usd: f64 = 0,
     /// Set by the caller when the turn's wall-clock deadline has passed.
     deadline_exceeded: bool = false,
+    /// Budget continuation curve state (see `Continuation`).
+    continuation: Continuation = .{},
 
     pub fn init(soft: usize, hard: usize) Policy {
         return .{ .budget = Budget.init(soft, hard) };
@@ -146,6 +184,15 @@ pub const Policy = struct {
         if (self.progress.changes > self.marks_at_target and self.budget.extend(iteration)) {
             self.marks_at_target = self.progress.changes;
             return .checkpoint;
+        }
+        // No progress extension left: the budget curve gets the last word.
+        // Below 90% of the declared ceiling it nudges the turn onward (a
+        // bounded number of times); spinning cheaply past that bound stops
+        // here, named budget, instead of stalling without a reason.
+        switch (self.continuation.consider(self.cost_usd, self.budget.budget_usd)) {
+            .continue_turn => return .checkpoint,
+            .stop => return .{ .stop = .budget },
+            .none => {},
         }
         return .{ .stop = .stalled };
     }
@@ -272,4 +319,59 @@ test "deadline stops before budget, and needs a declared deadline" {
     var no_deadline = Policy.init(12, 60);
     no_deadline.deadline_exceeded = true;
     try t.expectEqual(Decision.work, no_deadline.decide(3));
+}
+
+test "continuation: below 90% nudges, near the ceiling it leaves the stop to stopgate" {
+    var c = Continuation{};
+    try t.expectEqual(Continuation.CurveVerdict.none, c.consider(0.5, 0)); // no budget declared
+    try t.expectEqual(Continuation.CurveVerdict.none, c.consider(0, 1.0)); // unpriced/free: inert
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.50, 1.0));
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.60, 1.0));
+    // At/above 90% the curve keeps out of the way: stopgate owns the stop.
+    try t.expectEqual(Continuation.CurveVerdict.none, c.consider(0.95, 1.0));
+    try std.testing.expectEqual(@as(u8, 2), c.count);
+}
+
+test "continuation: three nudges buying almost nothing stop as diminishing returns" {
+    var c = Continuation{};
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.100, 1.0));
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.101, 1.0));
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.102, 1.0));
+    // Fourth look: three continuations spent, both deltas under half a cent.
+    try t.expectEqual(Continuation.CurveVerdict.stop, c.consider(0.103, 1.0));
+}
+
+test "continuation: real spend between nudges resets the diminishing clock" {
+    var c = Continuation{};
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.100, 1.0));
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.101, 1.0));
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.102, 1.0));
+    // A meaningful purchase since the last nudge: not diminishing.
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.150, 1.0));
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.151, 1.0));
+}
+
+test "policy: at the soft target with budget left, continuation checkpoints before stalling" {
+    var p = Policy.init(4, 40);
+    p.budget.budget_usd = 1.00;
+    p.cost_usd = 0.10;
+    // No progress recorded: extensions cannot fire, the curve nudges.
+    try t.expectEqual(Decision.checkpoint, p.decide(4));
+    p.cost_usd = 0.1001;
+    try t.expectEqual(Decision.checkpoint, p.decide(5));
+    p.cost_usd = 0.1002;
+    try t.expectEqual(Decision.checkpoint, p.decide(6));
+    // Spinning cheaply: the curve stops it, by name.
+    p.cost_usd = 0.1003;
+    switch (p.decide(7)) {
+        .stop => |why| try t.expectEqual(StopReason.budget, why),
+        else => return error.TestExpectedEqual,
+    }
+    // Without a declared budget the same shape stalls as before.
+    var plain = Policy.init(4, 40);
+    plain.cost_usd = 0.10;
+    switch (plain.decide(4)) {
+        .stop => |why| try t.expectEqual(StopReason.stalled, why),
+        else => return error.TestExpectedEqual,
+    }
 }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- the budget continuation curve — nudge below 90%, stop on diminishing returns (loop) [`537affbf`](https://github.com/jesusalcaladev/zode/commit/537affbf)
+
 ## [0.6.0-beta.1] - 2026-12-13
 
 ### Features
