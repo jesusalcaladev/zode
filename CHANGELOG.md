@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0-beta.1] - 2026-12-13
+
 ### Features
 
 - the budget continuation curve — nudge below 90%, stop on diminishing returns (loop) [`b41aee80`](https://github.com/jesusalcaladev/zode/commit/b41aee80)
-- budget continuation curve and a snip tier before elision (loop) [`256d3852`](https://github.com/jesusalcaladev/zode/commit/256d3852)
+- budget continuation curve and a snip tier before elision (loop) [`02979e11`](https://github.com/jesusalcaladev/zode/commit/02979e11)
+
+### Chores
+
+- record the 0.6.0-beta.2 changeset (release) [`00ffafcd`](https://github.com/jesusalcaladev/zode/commit/00ffafcd)
 
 ## [0.6.0-beta.1] - 2026-12-13
 
