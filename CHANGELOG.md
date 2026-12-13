@@ -7,10 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0-beta.1] - 2026-12-13
+
 ### Features
 
 - read-only calls start executing the moment their JSON validates (loop) [`596b0f13`](https://github.com/jesusalcaladev/zode/commit/596b0f13)
-- queued prompts ride along between iterations (loop) [`b8087d8f`](https://github.com/jesusalcaladev/zode/commit/b8087d8f)
+- queued prompts ride along between iterations (loop) [`0fba7697`](https://github.com/jesusalcaladev/zode/commit/0fba7697)
 
 ### Bug Fixes
 
