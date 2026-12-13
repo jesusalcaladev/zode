@@ -235,12 +235,13 @@ def main() -> int:
     ok &= check("hero: the wordmark is on screen", "────── ╭────╮" in boot, boot)
     ok &= check("hero: the tagline is on screen", "a code agent in your terminal" in boot, boot)
     ok &= check("hero: the command grid is on screen", "choose a model" in boot, boot)
-    # No box around the input: a hairline above it and an accent bar on the
-    # left. The wordmark is line art and legitimately uses corners, so the
-    # check is scoped to what comes AFTER the tagline (history + composer):
-    # a bordered input would put its corners down there.
+    # The input carries a rounded top/bottom border on the rows it already
+    # spent (the hairline and the footer row), with an accent bar on the
+    # left and no side rails. The wordmark is line art and legitimately uses
+    # corners too, so the check is scoped to what comes AFTER the tagline
+    # (history + composer): the composer's corners must be down there.
     after_hero = boot[boot.find("a code agent in your terminal"):] if "a code agent in your terminal" in boot else boot
-    ok &= check("input: no box borders", "╭" not in after_hero and "╰" not in after_hero, boot)
+    ok &= check("input: rounded border corners", "╭" in after_hero and "╰" in after_hero, boot)
     ok &= check("input: the accent bar is there", "▌" in boot, boot)
     # The composer's footer: the mascot, its legend and the model.
     #

@@ -1659,6 +1659,12 @@ pub const Model = struct {
     /// tracker that the worker is still writing.
     status_cost_len: usize = 0,
     status_cost_buf: [24]u8 = undefined,
+    /// This turn's declared ceiling, as one footer segment ("$0.42/$1.00 · 3m
+    /// left"), published by the worker at each budget checkpoint. Empty when
+    /// the turn declared no USD budget and no deadline: the footer does not
+    /// grow a segment nobody asked for.
+    status_budget_len: usize = 0,
+    status_budget_buf: [48]u8 = undefined,
     /// The lazy resolve ran once already. Without it, every frame of a session
     /// with no catalogue on disk would open, parse and free a JSON file that is
     /// not there — a stat and two open attempts per frame, forever, for a value
@@ -13758,6 +13764,17 @@ pub fn resetVim(self: *Model) void {
 /// Model's own buffer for the same reason `setStatusModel` does: `putStable`
 /// never copies the bytes it is handed, and the renderer reads them after the
 /// draw function returns.
+/// Publishes this turn's budget segment (see `status_budget_buf`). Same
+/// contract as `setStatusCost`: worker writes, paint only copies.
+pub fn setStatusBudget(m: *Model, text: []const u8) void {
+    m.lock();
+    defer m.unlock();
+    const n = @min(text.len, m.status_budget_buf.len);
+    @memcpy(m.status_budget_buf[0..n], text[0..n]);
+    m.status_budget_len = n;
+    m.dirty = true;
+}
+
 pub fn setStatusCost(m: *Model, text: []const u8) void {
     m.lock();
     defer m.unlock();
@@ -16133,6 +16150,22 @@ pub fn drawStateFooter(
         }
     }
 
+    // The turn's declared ceiling, just before the session cost: what this
+    // turn may still spend (and for how long) matters more, right now, than
+    // what the session has spent in total. Tail-first degradation drops it
+    // before the cost, which drops before the scroll hint/throughput/ctx.
+    if (self.status_budget_len > 0 and rn + 1 < right.len) {
+        const owned = arena.dupe(u8, self.status_budget_buf[0..self.status_budget_len]) catch "";
+        if (owned.len > 0) {
+            if (rn > 0) {
+                right[rn] = .{ .text = " · ", .style = theme.line };
+                rn += 1;
+            }
+            right[rn] = .{ .text = owned, .style = theme.warn };
+            rn += 1;
+        }
+    }
+
     // Session cost, LAST in the right group: the tail-first degradation below
     // drops it before the scroll hint, the throughput and the context gauge.
     // The string is a copy published by the worker, never a live read of the
@@ -16349,6 +16382,13 @@ pub fn drawStateFooter(
             if (rcol + w <= p.width) _ = p.putStable(rcol, row, b, w, st);
             rcol += w;
         }
+    }
+    // Bottom corners of the composer box. They land in the row's margins
+    // (the face slot and the right edge already keep one cell clear), so no
+    // segment loses a glyph to the frame.
+    if (width > 2) {
+        _ = p.putStable(0, row, "╰", 1, theme.rule);
+        _ = p.putStable(width - 1, row, "╯", 1, theme.rule);
     }
 }
 

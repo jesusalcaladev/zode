@@ -448,12 +448,14 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
         tui.drawAutocomplete(&p, self, input_top - ac_rows, width, ac_rows, ac_matches);
     }
 
-    // ── the hairline ──
+    // ── the composer's top border ──
     //
-    // ONE row, full width, `line_bright`: it is what replaces the input's box.
-    // A box is two extra rows and four more glyphs to say "text goes here", and
-    // the thing it is really saying is "this is the boundary of the page" —
-    // which is what a rule says, for one row instead of three.
+    // ONE row, full width: the hairline that used to stand alone now carries
+    // the rounded top corners of the prompt box, and the footer's row closes
+    // it at the bottom (see drawStateFooter). No side rails and NO extra
+    // rows: the box costs exactly the two rows the hairline and the footer
+    // already spent, which is what makes the geometry tests above still
+    // hold row-for-row.
     //
     // It is NOT painted when the permission dialog is up: the modal is a
     // centred box with a clean background, and a full-width rule under it
@@ -461,7 +463,13 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
     // With the autocomplete open, the rule row IS the popup's footer (it
     // carries the match count): painting the hairline over it erased the count
     // every frame.
-    if (!self.permActive() and ac_rows == 0) p.fillRow(rule_row, "─", theme.rule);
+    if (!self.permActive() and ac_rows == 0) {
+        p.fillRow(rule_row, "─", theme.rule);
+        if (width > 2) {
+            _ = p.putStable(0, rule_row, "╭", 1, theme.rule);
+            _ = p.putStable(width - 1, rule_row, "╮", 1, theme.rule);
+        }
+    }
 
     // Determine accent bar color based on state (reuse `act` from layout)
     const bar_style = if (act.ask) theme.warn else if (act.busy) theme.brand else theme.input_bar;

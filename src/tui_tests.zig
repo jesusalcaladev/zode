@@ -228,7 +228,9 @@ test "render: the status and workspace rule anchor the compact prompt" {
     // the status. Before it was a rule, a THREE-row bordered box, a blank and
     // the status — five rows of furniture for one row of text.
     const sep = rowText(s, height - 3, &buf);
-    try std.testing.expectEqualStrings("\u{2500}", sep[0..3]);
+    // The hairline row is now the composer's rounded top border: its first
+    // cell is the corner glyph, the rest is still the rule.
+    try std.testing.expectEqualStrings("\u{256d}", sep[0..3]);
     var buf3: [128]u8 = undefined;
     const prompt = rowText(s, height - 2, &buf3);
     try std.testing.expect(std.mem.indexOf(u8, prompt, "\u{203a}") != null);
@@ -261,9 +263,9 @@ test "the bottom furniture is exactly two rows and nothing else" {
     // h-2: the input, and it is ONE row when the input is one line.
     const input = rowText(s, h - 2, &buf);
     try std.testing.expect(std.mem.indexOf(u8, input, "\u{203a}") != null);
-    // h-3: the hairline.
+    // h-3: the composer's top border row (rounded corners on the hairline).
     const rule = rowText(s, h - 3, &buf);
-    try std.testing.expectEqualStrings("\u{2500}", rule[0..3]);
+    try std.testing.expectEqualStrings("\u{256d}", rule[0..3]);
     // h-4 is the LAST transcript row and it is NOT furniture: no border, no
     // extra blank row between the rule and the conversation.
     try std.testing.expect(m.hist_rows == h - 3);
@@ -1501,7 +1503,13 @@ test "diff presentation: short diffs are bare and long diffs keep the frame" {
         _ = m.pushFileDiff("a\nb\n", "a\nc\n", "x.zig");
         const s = try drawTest(&m, arena, 100, 24);
         try std.testing.expect(findRow(s, "+c") != null);
-        try std.testing.expect(findRow(s, "╭") == null);
+        // No diff frame in the HISTORY (the composer's own rounded corners
+        // live in the bottom furniture rows and are not this diff's frame).
+        var hb: [256]u8 = undefined;
+        var hr: u16 = 0;
+        while (hr < 21) : (hr += 1) {
+            try std.testing.expect(std.mem.indexOf(u8, rowText(s, hr, &hb), "╭") == null);
+        }
     }
     {
         var m = Model.init(std.testing.allocator);
@@ -6181,7 +6189,9 @@ test "a code block's rows all end on the same column" {
     var box_w: ?usize = null;
     var box_rows: usize = 0;
     var r: u16 = 0;
-    while (r < 24) : (r += 1) {
+    // History rows only: the composer's own rounded border occupies the
+    // bottom furniture rows at full width and is not this code block.
+    while (r < 21) : (r += 1) {
         const row = std.mem.trim(u8, rowText(s, r, &buf), " ");
         const is_box = std.mem.indexOf(u8, row, "\u{256D}") != null or // ╭
             std.mem.indexOf(u8, row, "\u{2570}") != null or // ╰
@@ -10998,9 +11008,15 @@ test "tool result: an expanded file read is highlighted as a code block" {
 
     m.pushToolStart("read", "script.py");
     m.pushToolDone("read", "Read 2 lines", 4, "def main():\n    return 1", true);
-    // Collapsed: the summary only, no code box.
+    // Collapsed: the summary only, no code box. The rounded corner is
+    // searched in the HISTORY rows only: the composer box below carries its
+    // own corners in the furniture rows.
     const s1 = try drawTest(&m, arena_state.allocator(), 100, 30);
-    try std.testing.expect(findRow(s1, "\u{256d}") == null);
+    var hb: [512]u8 = undefined;
+    var hr: u16 = 0;
+    while (hr < 27) : (hr += 1) {
+        try std.testing.expect(std.mem.indexOf(u8, rowText(s1, hr, &hb), "\u{256d}") == null);
+    }
     try std.testing.expect(findRow(s1, "def main") == null);
 
     try std.testing.expect(m.toggleLastTool());
@@ -11339,4 +11355,30 @@ test "reasoning: a measured duration lands in the header, unmeasured stays plain
     const text = rowText(s, row, &buf);
     try std.testing.expect(std.mem.indexOf(u8, text, "3.2s") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "chars") != null);
+}
+
+test "footer: the turn budget segment shows when published and drops on a narrow row" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    agent.setAnswering("");
+    agent.cur_model = "";
+    defer m.deinit();
+    const name = "kimi-k2.6";
+    @memcpy(m.status_model_buf[0..name.len], name);
+    m.status_model_len = name.len;
+    m.status_model_tried = true;
+    tui.setStatusBudget(&m, "$0.42/$1.00 · 3m left");
+
+    var buf: [512]u8 = undefined;
+    const wide = try drawTest(&m, arena_state.allocator(), 110, 16);
+    const wide_row = rowText(wide, 15, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, wide_row, "$0.42/$1.00") != null);
+    try std.testing.expect(std.mem.indexOf(u8, wide_row, "3m left") != null);
+
+    // At 30 columns the budget segment is tail cargo: the model survives alone.
+    const narrow = try drawTest(&m, arena_state.allocator(), 30, 16);
+    const narrow_row = rowText(narrow, 15, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, narrow_row, "$0.42") == null);
+    try std.testing.expect(std.mem.indexOf(u8, narrow_row, "left") == null);
 }

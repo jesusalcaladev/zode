@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- the composer wears its rounded border (tui) [`6d216e6e`](https://github.com/jesusalcaladev/zode/commit/6d216e6e)
+
 ### Bug Fixes
 
-- declared-ceiling stops close with a word and keep their name (loop) [`c620ea0e`](https://github.com/jesusalcaladev/zode/commit/c620ea0e)
+- declared-ceiling stops close with a word and keep their name (loop) [`dc44057f`](https://github.com/jesusalcaladev/zode/commit/dc44057f)
 
 ## [0.3.2] - 2026-12-13
 
