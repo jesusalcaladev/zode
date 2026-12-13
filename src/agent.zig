@@ -2851,6 +2851,7 @@ fn resetTurnStatsForNormalTurn(m: *tui.Model, io: std.Io) void {
     // Belt for the finish-path clear above: an offset that somehow survived
     // its turn must never leak into an unrelated prompt's counting.
     resume_iter_offset = 0;
+    tui.setStatusBudget(m, "");
     turn_stats.reset(m.allocator, std.Io.Timestamp.now(io, .real).nanoseconds);
 }
 
@@ -2945,6 +2946,43 @@ fn loopEndChecksOps() loop_end_checks.Ops {
         .turnCostUsd = turnCostUsd,
         .turnDeadlineExceeded = turnDeadlineExceeded,
     };
+}
+
+/// Publishes the footer budget segment for this checkpoint: spent/ceiling
+/// when a USD budget is declared, time left when a deadline is. Empty when
+/// neither is declared (the segment clears rather than going stale).
+/// Measured here, on the worker, once per checkpoint — the paint path only
+/// copies the finished string, exactly like the session cost segment.
+fn publishTurnBudget(m: *tui.Model, policy: *?taskloop.Policy) void {
+    const p = policy.* orelse {
+        tui.setStatusBudget(m, "");
+        return;
+    };
+    if (p.budget.budget_usd <= 0 and p.budget.deadline_s == 0) {
+        tui.setStatusBudget(m, "");
+        return;
+    }
+    var buf: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    var wrote = false;
+    if (p.budget.budget_usd > 0) {
+        var spent_buf: [24]u8 = undefined;
+        var cap_buf: [24]u8 = undefined;
+        w.print("{s}/{s}", .{
+            cost_mod.formatUsd(&spent_buf, turn_stats.cost_usd),
+            cost_mod.formatUsd(&cap_buf, p.budget.budget_usd),
+        }) catch {};
+        wrote = true;
+    }
+    if (p.budget.deadline_s > 0) {
+        const elapsed_s = turn_stats.elapsedMs(std.Io.Timestamp.now(io_global, .real).nanoseconds) / 1000;
+        const left_s: u64 = if (elapsed_s >= p.budget.deadline_s) 0 else p.budget.deadline_s - elapsed_s;
+        var dur_buf: [24]u8 = undefined;
+        if (wrote) w.writeAll(" · ") catch {};
+        w.print("{s} left", .{duration.format(&dur_buf, left_s * 1000)}) catch {};
+        wrote = true;
+    }
+    if (wrote) tui.setStatusBudget(m, w.buffered());
 }
 
 /// USD spent this turn (0 when the model publishes no price).
@@ -3068,6 +3106,7 @@ fn applyLoopV2BudgetCheckpoint(
     reason: *taskloop.StopReason,
 ) bool {
     const stopped = loop_end_checks.applyLoopV2BudgetCheckpoint(m, iterations, policy, last_mark, reason, loopEndChecksOps());
+    publishTurnBudget(m, policy);
     // Snapshot AFTER the decision: extensions granted and marks recorded are
     // part of the state a resume must inherit, not restart from.
     if (policy.*) |p| {
@@ -3183,9 +3222,12 @@ fn finishAgentLoopOutcome(
 ) TurnOutcome {
     // The offset belonged to THIS turn; a fresh prompt starts its own count.
     resume_iter_offset = 0;
-    return loop_outcome.finishAgentLoopOutcome(m, user_text, iterations, limit, capped, reason, .{
+    const outcome = loop_outcome.finishAgentLoopOutcome(m, user_text, iterations, limit, capped, reason, .{
         .runCeilingSummaryTurn = runCeilingSummaryTurn,
     });
+    last_turn_stop_reason = outcome.reason;
+    m.bench.noteStop(@tagName(outcome.reason));
+    return outcome;
 }
 fn runAgentLoop(m: *tui.Model, user_text: []const u8) TurnOutcome {
     return loop_run.run(m, user_text, .{
@@ -3288,12 +3330,30 @@ fn runCeilingSummaryTurn(
 ) void {
     const gate_cut = m.gate_exhausted;
     capped.* = true;
-    reason.* = if (gate_cut) .stalled else .ceiling;
+    // The reason that stopped the turn SURVIVES this call: the summary card
+    // and /bench name it. Only a wall hit with no declared reason becomes
+    // the plain ceiling it always was.
+    if (gate_cut) {
+        reason.* = .stalled;
+    } else if (reason.* == .done) {
+        reason.* = .ceiling;
+    }
     m.deny_all_tools = true;
     defer m.deny_all_tools = false;
     const ceiling_prompt = "The iteration budget for this turn is exhausted. Tools are disabled for this reply — no code can be written now. Write a plain summary of at most 10 lines: what was actually done, what remains unfinished or unverified, which files were touched, and the single next step. Do not apologise for stopping.";
     const gate_prompt = "The harness is ending this turn because the exit gate was refused until its limit. Tools are disabled for this reply. Write a plain summary of at most 10 lines: what is actually done, what is broken or unverified and why, which files were touched, and the exact next step. Do not claim more than the evidence supports.";
-    appendHarnessPrompt(m, if (gate_cut) gate_prompt else ceiling_prompt);
+    const budget_prompt = "The declared USD budget for this turn is exhausted. Tools are disabled for this reply — no code can be written now. Write a plain summary of at most 10 lines: what was actually done, what remains unfinished or unverified, which files were touched, and the single next step (the user can raise ZODE_TURN_BUDGET_USD or resume with /retry). Do not apologise for stopping.";
+    const deadline_prompt = "The declared time limit for this turn has passed. Tools are disabled for this reply — no code can be written now. Write a plain summary of at most 10 lines: what was actually done, what remains unfinished or unverified, which files were touched, and the single next step (the user can raise ZODE_TURN_DEADLINE_S or resume with /retry). Do not apologise for stopping.";
+    const stalled_prompt = "The turn stopped making progress, so the harness is ending it. Tools are disabled for this reply. Write a plain summary of at most 10 lines: what was actually done, where it got stuck, what remains unfinished or unverified, which files were touched, and the single next step. Do not apologise for stopping.";
+    const prompt = if (gate_cut)
+        gate_prompt
+    else switch (reason.*) {
+        .budget => budget_prompt,
+        .deadline => deadline_prompt,
+        .stalled => stalled_prompt,
+        else => ceiling_prompt,
+    };
+    appendHarnessPrompt(m, prompt);
     _ = runOneTurn(m, user_text, iterations) catch |err| reportErr(m, err);
 }
 
@@ -3501,6 +3561,10 @@ const LoopSnapshot = struct {
 var last_loop_snapshot: ?LoopSnapshot = null;
 var resume_snapshot: ?LoopSnapshot = null;
 var resume_iter_offset: usize = 0;
+/// Why the last loop ended, for the closing card and /bench. Written once in
+/// `finishAgentLoopOutcome` (after the closing call may have refined it) and
+/// read when the summary is composed moments later on the same thread.
+var last_turn_stop_reason: taskloop.StopReason = .done;
 
 pub fn loopBudget(m: *const tui.Model) taskloop.Budget {
     var b = iteration_policy.loopBudget(m, iterationCtx());
@@ -3661,6 +3725,7 @@ fn turnSummaryCtx() turn_summary.Ctx {
         .stats = &turn_stats,
         .ctx_used = struct { fn f() i64 { return ctx_used; } }.f,
         .cache_hit = cacheHitPct,
+        .stop_reason = last_turn_stop_reason,
         .proof_word = struct {
             fn f(mm: *tui.Model) ?[]const u8 {
                 return mm.auto_check.proofPhrase();

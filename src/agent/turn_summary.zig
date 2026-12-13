@@ -10,12 +10,27 @@ const lib_duration = @import("../lib/duration.zig");
 const cache_stats = @import("../cache_stats.zig");
 
 const duration = lib_duration;
+const taskloop = @import("../lib/taskloop.zig");
+
+/// The card's first words for a turn a ceiling ended. Null for a clean end:
+/// `Done` is the default the summary line already prints.
+pub fn stopLabel(r: taskloop.StopReason) ?[]const u8 {
+    return switch (r) {
+        .budget => "Stopped · budget",
+        .deadline => "Stopped · deadline",
+        .ceiling => "Stopped · ceiling",
+        .stalled => "Stopped · stalled",
+        else => null,
+    };
+}
 
 pub const Ctx = struct {
     io: std.Io,
     stats: *turn_stats_mod.TurnStats,
     ctx_used: *const fn () i64,
     cache_hit: *const fn () u8,
+    /// Why the loop ended; read once when the card is composed.
+    stop_reason: taskloop.StopReason = .done,
     /// The word for what the harness actually proved this turn ("tested",
     /// "typechecked", ...), or null when nothing was proven. Static text.
     proof_word: *const fn (*tui.Model) ?[]const u8,
@@ -44,17 +59,28 @@ pub fn pushTurnSummary(m: *tui.Model, ctx: Ctx) void {
     // output an ordinary answer still ends with no card at all — only a turn
     // that changed something earns one. Verbose keeps its always-on line,
     // now as the card's first line.
-    if (m.quiet_output and s.files.items.len == 0 and s.yolo_open.items.len == 0 and s.denied == 0) return;
+    // A ceiling-stopped turn always earns its card, even in quiet output with
+    // nothing written: it did not finish what it promised, and silence reads
+    // as a hang. The label names the wall so /retry or the env fix is obvious.
+    const stopped_label = stopLabel(ctx.stop_reason);
+    if (m.quiet_output and stopped_label == null and s.files.items.len == 0 and s.yolo_open.items.len == 0 and s.denied == 0) return;
     {
         var card_buf: [1024]u8 = undefined;
         var w: std.Io.Writer = .fixed(&card_buf);
-        if (m.quiet_output) {
+        if (m.quiet_output or stopped_label != null) {
             var dur_buf: [24]u8 = undefined;
             const dur = duration.format(&dur_buf, ms);
-            w.print("Done · {s} · {d} tool{s}", .{ dur, s.tools, if (s.tools == 1) "" else "s" }) catch return;
+            if (stopped_label) |label| {
+                w.print("{s} · {s} · {d} tool{s}", .{ label, dur, s.tools, if (s.tools == 1) "" else "s" }) catch return;
+            } else {
+                w.print("Done · {s} · {d} tool{s}", .{ dur, s.tools, if (s.tools == 1) "" else "s" }) catch return;
+            }
             if (s.denied > 0) w.print(" · {d} denied", .{s.denied}) catch {};
             const hit = ctx.cache_hit();
             if (hit > 0) w.print(" · {d}% cached", .{hit}) catch {};
+            if (stopped_label != null and ctx.ctx_used() > 0) {
+                w.print(" · ~{d}k tokens", .{@divTrunc(ctx.ctx_used() + 500, 1000)}) catch {};
+            }
         } else {
             var line_buf: [256]u8 = undefined;
             const line = s.summaryLine(&line_buf, ms, ctx.ctx_used(), ctx.cache_hit()) catch return;

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- declared-ceiling stops close with a word and keep their name (loop) [`c620ea0e`](https://github.com/jesusalcaladev/zode/commit/c620ea0e)
+
 ## [0.3.2] - 2026-12-13
 
 ### Features

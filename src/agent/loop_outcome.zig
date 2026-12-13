@@ -36,8 +36,15 @@ pub fn finishAgentLoopOutcome(
     ops: FinishOps,
 ) TurnOutcome {
     // Not only the iteration ceiling: a turn the exit gate cut also ends with
-    // work in flight, and it gets the same closing no-tools call.
-    if (iterations >= limit or m.gate_exhausted) ops.runCeilingSummaryTurn(m, user_text, iterations, capped, reason);
+    // work in flight, and gets the same closing no-tools call. A turn stopped
+    // by a DECLARED ceiling (USD budget, deadline) or by stalling gets it too:
+    // ending on a budget without a closing word reads as a hang, and the
+    // caller preserves the reason so the summary can name it.
+    const declared_stop = switch (reason.*) {
+        .budget, .deadline, .ceiling, .stalled => true,
+        else => false,
+    };
+    if (iterations >= limit or m.gate_exhausted or declared_stop) ops.runCeilingSummaryTurn(m, user_text, iterations, capped, reason);
     return .{
         .iterations = iterations,
         .capped = capped.*,
@@ -68,4 +75,32 @@ test "a gate-exhausted turn still gets its closing call under the hard wall" {
     capped = false;
     _ = finishAgentLoopOutcome(&m, "do it", 3, 60, &capped, &reason, .{ .runCeilingSummaryTurn = C.run });
     try t.expectEqual(@as(usize, 1), C.calls);
+}
+
+test "a budget or deadline stop under the wall still gets its closing call, reason kept" {
+    const t = @import("std").testing;
+    var m = tui.Model.init(t.allocator);
+    defer m.deinit();
+    const C = struct {
+        var calls: usize = 0;
+        fn run(_: *tui.Model, _: []const u8, _: usize, capped: *bool, _: *taskloop.StopReason) void {
+            calls += 1;
+            capped.* = true; // the real closing call owns this flag
+        }
+    };
+    for ([_]taskloop.StopReason{ .budget, .deadline, .stalled }) |why| {
+        C.calls = 0;
+        var capped = false;
+        var reason = why;
+        const out = finishAgentLoopOutcome(&m, "do it", 3, 60, &capped, &reason, .{ .runCeilingSummaryTurn = C.run });
+        try t.expectEqual(@as(usize, 1), C.calls);
+        try t.expectEqual(why, out.reason);
+        try t.expect(capped);
+    }
+    // A natural done under the wall pays nothing.
+    C.calls = 0;
+    var capped = false;
+    var done: taskloop.StopReason = .done;
+    _ = finishAgentLoopOutcome(&m, "do it", 3, 60, &capped, &done, .{ .runCeilingSummaryTurn = C.run });
+    try t.expectEqual(@as(usize, 0), C.calls);
 }
