@@ -47,6 +47,11 @@ pub const Ctx = struct {
     note_read: *const fn () void,
     note_diff: *const fn ([]const u8, tui.DiffCounts) void,
     listen: *const fn (*tui.Model, []const u8, std.mem.Allocator) usize,
+    /// This call's result when it already executed during the stream (see
+    /// `tool_exec.ExecState.pre_text`). Null on the ordinary path.
+    pre_text: ?[]const u8 = null,
+    pre_ms: u64 = 0,
+    pre_err: bool = false,
 };
 
 pub fn execOneCall(
@@ -212,6 +217,9 @@ pub fn execOneCall(
         .perm_rules = ctx.perm_rules,
         .hooks_set = ctx.hooks_set,
         .accept_edits = ctx.accept_edits,
+        .pre_text = ctx.pre_text,
+        .pre_ms = ctx.pre_ms,
+        .pre_err = ctx.pre_err,
     };
     if (std.mem.eql(u8, call.name, "listen")) return ctx.listen(m, call.args_json, arena);
     return tool_exec.execOneCall(m, s, call, arena, denied, budget, state, ops);

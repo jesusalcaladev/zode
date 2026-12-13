@@ -3843,7 +3843,96 @@ fn onToolCall(ud: ?*anyopaque, id: []const u8, name: []const u8, args_json: []co
         .name = gpa.dupe(u8, name) catch return,
         .args_json = gpa.dupe(u8, args_json) catch return,
     }) catch {};
+    // The call's JSON just validated: a concurrency-safe read can start NOW,
+    // while the model keeps streaming, instead of after `finish`.
+    maybePreExecute(t, t.calls.items[t.calls.items.len - 1]);
 }
+
+/// Image extensions whose `read` takes the attachment path at exec time
+/// (pending_images), never plain executeTeam text.
+fn isImagePath(p: []const u8) bool {
+    const exts = [_][]const u8{ ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif" };
+    for (exts) |e| {
+        if (p.len >= e.len and std.ascii.eqlIgnoreCase(p[p.len - e.len ..], e)) return true;
+    }
+    return false;
+}
+
+const PreJob = struct {
+    pre: *TurnCtx.PreResult,
+    m: *tui.Model,
+    name: []const u8,
+    args: []const u8,
+};
+
+fn preRun(job: *PreJob) void {
+    const m = job.m;
+    const gpa = m.allocator;
+    defer gpa.destroy(job);
+    m.beginWorker();
+    defer m.endWorker();
+    const t0 = std.Io.Timestamp.now(io_global, .real).nanoseconds;
+    var astate = std.heap.ArenaAllocator.init(gpa);
+    defer astate.deinit();
+    const a = astate.allocator();
+    const text = tools_mod.executeTeam(io_global, job.name, job.args, a, &m.bg, &m.reads, &m.tasks, perm_rules, &m.team) catch |err| {
+        job.pre.err = true;
+        job.pre.text = gpa.dupe(u8, tools_mod.describeError(a, err, job.name, job.args)) catch &.{};
+        job.pre.ms = tool_exec.elapsedMs(io_global, t0);
+        return;
+    };
+    job.pre.text = gpa.dupe(u8, text) catch &.{};
+    job.pre.ms = tool_exec.elapsedMs(io_global, t0);
+}
+
+/// Admits one just-validated call to stream-time pre-execution. The gate is
+/// deliberately narrow — every condition says "the exec path below would run
+/// this with no dialog, no hook and no special handling":
+/// read-only tool, no hooks loaded, no deny/ask rule, no risky path, and
+/// (for `read`) not an image. Anything else simply executes later as today.
+fn maybePreExecute(t: *TurnCtx, call: TurnCtx.Call) void {
+    const m = t.m;
+    const gpa = m.allocator;
+    const def = tools_registry.find(call.name) orelse return;
+    if (!def.read_only) return;
+    if (hooks_set.hooks.len > 0) return;
+    var astate = std.heap.ArenaAllocator.init(gpa);
+    defer astate.deinit();
+    const a = astate.allocator();
+    const subjects = tools_mod.callSubjects(call.name, call.args_json, a);
+    if (tool_exec.permDecisionWithPolicy(perm_rules, call.name, subjects)) |d| {
+        if (d.action != .allow) return;
+    }
+    if (tools_mod.riskyPaths(call.name, call.args_json, a).len > 0) return;
+    if (std.mem.eql(u8, call.name, "read")) {
+        const path = filePathOf(call.args_json, a) orelse return;
+        if (isImagePath(path)) return;
+    }
+    const pre = gpa.create(TurnCtx.PreResult) catch return;
+    pre.* = .{ .id = gpa.dupe(u8, call.id) catch {
+        gpa.destroy(pre);
+        return;
+    } };
+    t.pre.append(gpa, pre) catch {
+        gpa.free(pre.id);
+        gpa.destroy(pre);
+        return;
+    };
+    const job = gpa.create(PreJob) catch return;
+    job.* = .{ .pre = pre, .m = m, .name = call.name, .args = call.args_json };
+    pre.thread = std.Thread.spawn(.{}, preRun, .{job}) catch null;
+    if (pre.thread == null) {
+        // No thread, no pre-execution: the call re-executes in order later.
+        // The job struct is leaked to the arena-less void only if spawn ran;
+        // spawn failed before running anything, so destroy it here.
+        gpa.destroy(job);
+    }
+}
+
+/// The turn currently executing its tools, for the serial pre-result lookup
+/// (the one-call path receives no TurnCtx). Set around dispatch, restored
+/// after: turns execute one at a time on one worker.
+var active_turn_ctx: ?*TurnCtx = null;
 
 fn onFinish(ud: ?*anyopaque, reason: []const u8) void {
     const t: *TurnCtx = @ptrCast(@alignCast(ud.?));
@@ -5840,7 +5929,24 @@ fn toolExecOneCtx() tool_exec_one.Ctx {
     };
 }
 fn execOneCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, denied: *usize, budget: *ResultBudget) usize {
-    return tool_exec_one.execOneCall(m, s, call, arena, denied, budget, toolExecOneCtx());
+    var ctx = toolExecOneCtx();
+    // Stream-time pre-execution, when this serial call already ran: join it
+    // and hand its text over (the exec path dupes it into the turn arena,
+    // so ours is freed right after the call returns).
+    var taken_text: ?[]u8 = null;
+    if (active_turn_ctx) |t| {
+        if (t.takePre(call.id)) |taken| {
+            ctx.pre_text = taken.text;
+            ctx.pre_ms = taken.ms;
+            ctx.pre_err = taken.err;
+            taken_text = taken.text;
+        }
+    }
+    const n = tool_exec_one.execOneCall(m, s, call, arena, denied, budget, ctx);
+    if (taken_text) |txt| {
+        if (txt.len > 0) m.allocator.free(txt);
+    }
+    return n;
 }
 
 fn startedBackground(res: []const u8) bool {
@@ -5976,6 +6082,9 @@ fn taskBatchForDispatch(m: *tui.Model, s: *session_mod.Session, t: *TurnCtx, fro
     return .{ .ok = r.ok, .denied = r.denied };
 }
 fn execToolCalls(m: *tui.Model, s: *session_mod.Session, t: *TurnCtx) !void {
+    const prev_active = active_turn_ctx;
+    active_turn_ctx = t;
+    defer active_turn_ctx = prev_active;
     return tool_dispatch.execToolCalls(m, s, t, toolDispatchCtx());
 }
 
@@ -12764,4 +12873,26 @@ test "loopBudget: the task class preloads extensions and marks probes for the ga
     if (envGet(environ_global, "ZODE_LOOP_EXTENSIONS") == null) {
         try std.testing.expect(b.max_extensions >= 6);
     }
+}
+
+test "onToolCall: writes and image reads are never pre-executed during the stream" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    const saved_hooks = hooks_set;
+    const saved_rules = perm_rules;
+    hooks_set = .{};
+    perm_rules = .{};
+    defer {
+        hooks_set = saved_hooks;
+        perm_rules = saved_rules;
+    }
+    var t = TurnCtx{ .m = &m };
+    defer t.deinit();
+    // bash is a write-capable tool: never admitted to the stream-time gate.
+    onToolCall(@ptrCast(&t), "c1", "bash", "{\"command\":\"ls\"}");
+    try std.testing.expectEqual(@as(usize, 0), t.pre.items.len);
+    // An image read takes the attachment path at exec time, not executeTeam.
+    onToolCall(@ptrCast(&t), "c2", "read", "{\"path\":\"shot.png\"}");
+    try std.testing.expectEqual(@as(usize, 0), t.pre.items.len);
+    try std.testing.expectEqual(@as(usize, 2), t.calls.items.len);
 }

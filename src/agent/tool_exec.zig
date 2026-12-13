@@ -98,6 +98,10 @@ pub fn runParallelBatch(
         /// in completion order). The join loop then only appends to the
         /// session — painting again would duplicate the pair.
         painted: bool = false,
+        /// `text` came from a stream-time pre-execution and is gpa-owned by
+        /// this Job (transferred at take): the join loop frees it even on
+        /// the error branch, where the static error name must NOT be freed.
+        owned: bool = false,
     };
     var results = arena.alloc(Job, n) catch {
         var ok: usize = 0;
@@ -107,7 +111,7 @@ pub fn runParallelBatch(
         }
         return .{ .ok = ok, .denied = denied };
     };
-    @memset(results, .{ .name = "", .args = "", .id = "", .text = "", .ms = 0, .err = false, .painted = false });
+    @memset(results, .{ .name = "", .args = "", .id = "", .text = "", .ms = 0, .err = false, .painted = false, .owned = false });
     for (t.calls.items[from..to], 0..) |call, k| {
         results[k].args = ops.toolArgSummary(ops.ctx, call.name, call.args_json, arena);
     }
@@ -119,6 +123,7 @@ pub fn runParallelBatch(
         io: std.Io,
         perm_rules: permrules.Set,
         parallel: ParallelOps,
+        t: *TurnCtx,
     };
     const threads = arena.alloc(?std.Thread, n) catch {
         var ok: usize = 0;
@@ -133,7 +138,7 @@ pub fn runParallelBatch(
     m.beginToolBatch(n);
     defer m.endToolBatch();
     for (t.calls.items[from..to], 0..) |call, k| {
-        ctxs[k] = .{ .call = call, .out = &results[k], .m = m, .io = io, .perm_rules = perm_rules, .parallel = ops };
+        ctxs[k] = .{ .call = call, .out = &results[k], .m = m, .io = io, .perm_rules = perm_rules, .parallel = ops, .t = t };
     }
     const Runner = struct {
         fn run(ctx: *Ctx) void {
@@ -145,6 +150,17 @@ pub fn runParallelBatch(
             var astate = std.heap.ArenaAllocator.init(ctx.m.allocator);
             defer astate.deinit();
             const a = astate.allocator();
+            // Already executed during the stream: take the result (this
+            // joins its thread) instead of running the call a second time.
+            // The text changes owner here (TurnCtx → this Job).
+            if (ctx.t.takePre(ctx.call.id)) |taken| {
+                ctx.out.err = taken.err;
+                ctx.out.text = taken.text;
+                ctx.out.owned = true;
+                ctx.out.ms = taken.ms;
+                paint(ctx, a, null);
+                return;
+            }
             const text = tools_mod.executeTeam(ctx.io, ctx.call.name, ctx.call.args_json, a, &ctx.m.bg, &ctx.m.reads, &ctx.m.tasks, ctx.perm_rules, &ctx.m.team) catch |err| {
                 ctx.out.err = true;
                 ctx.out.text = @constCast(@errorName(err));
@@ -198,6 +214,7 @@ pub fn runParallelBatch(
                 m.pushToolDone(call.name, "failed", r.ms, "the parallel call failed", false);
             }
             s.appendToolResult(call.id, call.name, "the parallel call failed") catch {};
+            if (r.owned and r.text.len > 0) m.allocator.free(r.text);
             continue;
         }
         ok += 1;
@@ -422,6 +439,14 @@ pub const ExecState = struct {
     hooks_set: *hooks_mod.Set,
     accept_edits: bool,
     // sandbox detection is IO; caller may provide result or we detect via callback
+    /// Result of executing this very call during the stream (see
+    /// `TurnCtx.PreResult`). When set, the execution below is skipped and
+    /// this text/ms are used verbatim — permissions, hooks and painting
+    /// still run here, in the usual order, because the pre-execution gate
+    /// only admitted calls that need none of them to decide.
+    pre_text: ?[]const u8 = null,
+    pre_ms: u64 = 0,
+    pre_err: bool = false,
 };
 
 pub fn capStoreAppendToolResult(
@@ -687,13 +712,26 @@ pub fn execOneCall(
         if (hooks_mod.updatedInput(hook_res)) |ui| exec_args = arena.dupe(u8, ui) catch exec_args;
     }
 
-    var res = tools_mod.executeTeam(state.io, call.name, exec_args, arena, &m.bg, &m.reads, &m.tasks, state.perm_rules, &m.team) catch |err| {
-        const ms = elapsedMs(state.io, call_t0);
-        const emsg = tools_mod.describeError(arena, err, call.name, call.args_json);
-        ops.pushToolDone(ops.ctx, m, call.name, "failed", ms, emsg, false);
-        s.appendToolResult(call.id, call.name, emsg) catch {};
-        return 0;
-    };
+    var res: []const u8 = undefined;
+    if (state.pre_text) |pt| {
+        // Executed during the stream; the error text was already shaped by
+        // the pre-execution thread (describeError there), so it paints the
+        // same "failed" pair the catch below paints for a live error.
+        res = arena.dupe(u8, pt) catch pt;
+        if (state.pre_err) {
+            ops.pushToolDone(ops.ctx, m, call.name, "failed", state.pre_ms, res, false);
+            s.appendToolResult(call.id, call.name, res) catch {};
+            return 0;
+        }
+    } else {
+        res = tools_mod.executeTeam(state.io, call.name, exec_args, arena, &m.bg, &m.reads, &m.tasks, state.perm_rules, &m.team) catch |err| {
+            const ms = elapsedMs(state.io, call_t0);
+            const emsg = tools_mod.describeError(arena, err, call.name, call.args_json);
+            ops.pushToolDone(ops.ctx, m, call.name, "failed", ms, emsg, false);
+            s.appendToolResult(call.id, call.name, emsg) catch {};
+            return 0;
+        };
+    }
     // PostToolUse hooks
     {
         const hook_subj = if (subjects.len > 0) subjects[0] else "";
@@ -709,7 +747,7 @@ pub fn execOneCall(
     // The suite's evidence: the model runs the project's tests with `bash`
     // (or polls the job with `bash_output`), and the gate records what it proved.
     m.auto_check.noteToolOutcome(state.io, call.name, call.args_json, res, arena);
-    const ms = elapsedMs(state.io, call_t0);
+    const ms = if (state.pre_text != null) state.pre_ms else elapsedMs(state.io, call_t0);
     analytics.record(.{ .kind = .tool, .name = call.name, .value = ms });
     ops.noteTool(ops.ctx);
     if (TurnStats_isReadOnlyTool(call.name)) ops.noteRead(ops.ctx);

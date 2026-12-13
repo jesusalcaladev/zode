@@ -15,6 +15,8 @@ pub const TurnCtx = struct {
     reasoning_first_ns: i128 = 0,
     /// Tool calls requested in this turn.
     calls: std.ArrayList(Call) = .empty,
+    /// Pre-executions started during the stream, in arrival order.
+    pre: std.ArrayList(*PreResult) = .empty,
     /// A tool in flight: its header is already painted and the line has to be
     /// closed.
     tool_open: bool = false,
@@ -35,8 +37,61 @@ pub const TurnCtx = struct {
         args_json: []const u8,
     };
 
+    /// One tool call already executing during the stream. Allocated
+    /// individually (never in the list's buffer) because the worker thread
+    /// writes `text`/`ms`/`err` while the stream thread may still append
+    /// more results — a reallocation would move the struct under it.
+    pub const PreResult = struct {
+        id: []const u8,
+        thread: ?std.Thread = null,
+        joined: bool = false,
+        /// gpa-owned once the thread finishes; ownership transfers to the
+        /// taker in `takePre`, after which this is empty again.
+        text: []u8 = &.{},
+        ms: u64 = 0,
+        err: bool = false,
+    };
+
+    pub const Taken = struct {
+        text: []u8,
+        ms: u64,
+        err: bool,
+    };
+
+    /// Joins the pre-execution for `id` and takes its result. Null when no
+    /// pre-execution ran (or its spawn failed): the caller executes as
+    /// usual, in order. Joining here is the synchronization point — after
+    /// this returns, the thread's writes are visible and its field writes
+    /// are finished for good.
+    pub fn takePre(self: *TurnCtx, id: []const u8) ?Taken {
+        for (self.pre.items) |pre| {
+            if (!std.mem.eql(u8, pre.id, id)) continue;
+            const th = pre.thread orelse return null;
+            if (!pre.joined) {
+                th.join();
+                pre.joined = true;
+            }
+            const taken: Taken = .{ .text = pre.text, .ms = pre.ms, .err = pre.err };
+            pre.text = &.{};
+            return taken;
+        }
+        return null;
+    }
+
     pub fn deinit(self: *TurnCtx) void {
         const gpa = self.m.allocator;
+        // Join anything never taken (cancelled turns): a thread writing
+        // into a PreResult whose TurnCtx is being freed is the crash this
+        // loop exists to prevent.
+        for (self.pre.items) |pre| {
+            if (pre.thread) |th| {
+                if (!pre.joined) th.join();
+            }
+            if (pre.text.len > 0) gpa.free(pre.text);
+            gpa.free(pre.id);
+            gpa.destroy(pre);
+        }
+        self.pre.deinit(gpa);
         for (self.calls.items) |c| {
             gpa.free(c.id);
             gpa.free(c.name);
@@ -64,3 +119,38 @@ pub const ResultBudget = struct {
         self.used += n;
     }
 };
+
+test "takePre: joins the worker, transfers the text once, and misses cleanly" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    var t = TurnCtx{ .m = &m };
+    defer t.deinit();
+
+    const Job = struct {
+        pre: *TurnCtx.PreResult,
+        gpa: std.mem.Allocator,
+        fn run(j: *@This()) void {
+            j.pre.text = j.gpa.dupe(u8, "hello from the thread") catch &.{};
+            j.pre.ms = 12;
+        }
+    };
+    const pre = try std.testing.allocator.create(TurnCtx.PreResult);
+    pre.* = .{ .id = try std.testing.allocator.dupe(u8, "call-1") };
+    try t.pre.append(std.testing.allocator, pre);
+    const job = try std.testing.allocator.create(Job);
+    job.* = .{ .pre = pre, .gpa = std.testing.allocator };
+    pre.thread = try std.Thread.spawn(.{}, Job.run, .{job});
+
+    // Unknown id: nothing taken, nothing joined yet.
+    try std.testing.expect(t.takePre("nope") == null);
+
+    const taken = t.takePre("call-1") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("hello from the thread", taken.text);
+    try std.testing.expectEqual(@as(u64, 12), taken.ms);
+    try std.testing.expectEqual(@as(usize, 0), pre.text.len); // transferred
+    std.testing.allocator.free(taken.text);
+    std.testing.allocator.destroy(job);
+    // Second take: already joined, text already moved -> empty but present.
+    const again = t.takePre("call-1") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 0), again.text.len);
+}
