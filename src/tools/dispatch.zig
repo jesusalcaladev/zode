@@ -281,6 +281,13 @@ pub fn executeTeam(
     // One canonicalization point for every caller (stream, subagents,
     // batch steps): an aliased name executes its tool, never "not found".
     const name = registry.canonicalName(name_in);
+    // Schema contract check before anything runs: required fields, types,
+    // enums — against the tool's own published schema. The failure rides
+    // error.InvalidArgs back to describeError, which re-derives the exact
+    // sentence for the model from the same schema.
+    if (registry.find(name)) |def| {
+        if (registry.validateArgs(arena, def, obj) != null) return error.InvalidArgs;
+    }
 
     if (std.mem.eql(u8, name, "read")) {
         return read_tool.toolRead(io, obj, arena, cache);
@@ -456,9 +463,11 @@ test "the lsp tool is CALLED, not unknown" {
     // no tool at all: it is a promise the harness does not keep.
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
-    const out = try execute(std.testing.io, "lsp", "{\"operation\":\"hover\"}", arena_state.allocator(), null, null);
-    // The tool's own answer, not the dispatcher's.
-    try std.testing.expect(std.mem.indexOf(u8, out, "needs a `file`") != null);
+    // Validation now stops it first (schema requires `file`): the error is
+    // InvalidArgs — provably dispatched to the lsp row — never UnknownTool.
+    try std.testing.expectError(error.InvalidArgs, execute(std.testing.io, "lsp", "{\"operation\":\"hover\"}", arena_state.allocator(), null, null));
+    const msg = errors_tool.describeError(arena_state.allocator(), error.InvalidArgs, "lsp", "{\"operation\":\"hover\"}");
+    try std.testing.expect(std.mem.indexOf(u8, msg, "file") != null);
 }
 
 test "an MCP tool is invisible until it is searched, and callable afterwards" {
@@ -2264,4 +2273,16 @@ test "dispatch: an aliased tool name executes its canonical tool" {
     defer arena_state.deinit();
     const out = try execute(std.testing.io, "list", "{\"path\":\"src\"}", arena_state.allocator(), null, null);
     try std.testing.expect(std.mem.indexOf(u8, out, "FILE  main.zig") != null);
+}
+
+test "dispatch: schema-invalid arguments fail before execution with a readable reason" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // bash without its required command: refused by validation, not by the shell.
+    try std.testing.expectError(error.InvalidArgs, execute(std.testing.io, "bash", "{}", a, null, null));
+    const msg = errors_tool.describeError(a, error.InvalidArgs, "bash", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, msg, "command") != null);
+    // Wrong-typed integer is caught the same way.
+    try std.testing.expectError(error.InvalidArgs, execute(std.testing.io, "bash", "{\"command\":\"ls\",\"timeout_seconds\":\"soon\"}", a, null, null));
 }

@@ -14,7 +14,7 @@ pub const description: []const u8 =
 
 /// The `parameters` object, verbatim.
 const parameters: []const u8 =
-    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"files\":{\"type\":\"array\",\"description\":\"up to 8 {path,content} objects, written in ONE call\",\"items\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},\"required\":[]}";
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"files\":{\"type\":\"array\",\"description\":\"up to 8 {path,content} objects, written in ONE call\",\"items\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[]}}},\"required\":[]}";
 
 /// The whole entry, ready to be spliced into the tools array.
 pub const json: []const u8 =

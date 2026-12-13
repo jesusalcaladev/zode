@@ -43,6 +43,13 @@ pub fn describeError(arena: std.mem.Allocator, err: anyerror, name: []const u8, 
             .{ name, list.items },
         ) catch "there is no tool with that name.";
     }
+    if (err == error.InvalidArgs) {
+        // Re-derive the exact schema problem from the same arguments: the
+        // sentence names the field and the expected shape, which is the
+        // difference between a model that fixes the call and one that guesses.
+        if (registry.validateArgsMessage(arena, name, args_json)) |msg| return msg;
+        return "the arguments did not match the schema. Check the schema and retry.";
+    }
     if (err == error.BadArgs or err == error.BadJson) {
         return std.fmt.allocPrint(
             arena,

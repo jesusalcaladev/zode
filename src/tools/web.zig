@@ -903,15 +903,19 @@ test "web_fetch rejects non-http(s) without touching the network" {
 test "web_fetch without url says so" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
-    const out = try dispatch.execute(std.testing.io, "web_fetch", "{}", arena_state.allocator(), null, null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "needs a `url`") != null);
+    try std.testing.expectError(error.InvalidArgs, dispatch.execute(std.testing.io, "web_fetch", "{}", arena_state.allocator(), null, null));
+    const errors_tool = @import("errors.zig");
+    const msg = errors_tool.describeError(arena_state.allocator(), error.InvalidArgs, "web_fetch", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, msg, "url") != null);
 }
 
 test "web_search without query says so" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
-    const out = try dispatch.execute(std.testing.io, "web_search", "{}", arena_state.allocator(), null, null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "needs a `query`") != null);
+    try std.testing.expectError(error.InvalidArgs, dispatch.execute(std.testing.io, "web_search", "{}", arena_state.allocator(), null, null));
+    const errors_tool = @import("errors.zig");
+    const msg = errors_tool.describeError(arena_state.allocator(), error.InvalidArgs, "web_search", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, msg, "query") != null);
 }
 
 test "percentEncodeQuery escapes what breaks a URL" {

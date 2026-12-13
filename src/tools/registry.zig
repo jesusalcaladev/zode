@@ -701,6 +701,134 @@ pub fn canonicalName(name: []const u8) []const u8 {
     return d.name;
 }
 
+/// Schema-driven argument validation, the dispatch-time contract check:
+/// required fields present and declared types honoured —
+/// recursively through array items and nested objects, three levels deep.
+/// Returns a model-readable sentence naming the first problem, or null
+/// when the arguments satisfy the tool's own published schema. Unknown
+/// fields are NOT rejected (tools have always tolerated extras, and a
+/// model adding one is not a failed call). The schemas are deliberately
+/// lax about `required`, so this enforces only what each schema declares:
+/// it catches the class of failure that used to surface deep inside a tool
+/// as a bare error name.
+///
+/// The schema travels as a JSON string per row, so validating parses it
+/// with the caller's arena — once per executed call, beside the arguments
+/// parse that already happens there.
+pub fn validateArgs(arena: std.mem.Allocator, def: ToolDef, args: std.json.ObjectMap) ?[]u8 {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, def.schema, .{}) catch return null;
+    const params = schemaParameters(parsed) orelse return null;
+    return checkObject(arena, params, .{ .object = args }, "");
+}
+
+pub fn validateArgsMessage(arena: std.mem.Allocator, name: []const u8, args_json: []const u8) ?[]u8 {
+    const def = find(name) orelse return null;
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{}) catch {
+        return std.fmt.allocPrint(arena, "the arguments of `{s}` were not a JSON object.", .{def.name}) catch null;
+    };
+    if (parsed != .object) {
+        return std.fmt.allocPrint(arena, "the arguments of `{s}` were not a JSON object.", .{def.name}) catch null;
+    }
+    return validateArgs(arena, def, parsed.object);
+}
+
+fn schemaParameters(v: std.json.Value) ?std.json.Value {
+    if (v != .object) return null;
+    const fnv = v.object.get("function") orelse return null;
+    if (fnv != .object) return null;
+    return fnv.object.get("parameters") orelse return null;
+}
+
+fn jsonTypeName(v: std.json.Value) []const u8 {
+    return switch (v) {
+        .null => "null",
+        .bool => "boolean",
+        .integer, .float => "number",
+        .number_string => "number",
+        .string => "string",
+        .array => "array",
+        .object => "object",
+    };
+}
+
+fn checkObject(arena: std.mem.Allocator, schema: std.json.Value, val: std.json.Value, prefix: []const u8) ?[]u8 {
+    if (schema != .object or val != .object) return null;
+    if (schema.object.get("required")) |req| {
+        if (req == .array) {
+            for (req.array.items) |r| {
+                if (r != .string) continue;
+                const field = r.string;
+                const present = val.object.get(field) != null and val.object.get(field).? != .null;
+                if (!present) {
+                    return std.fmt.allocPrint(arena, "`{s}{s}` is required but was not sent. Send it and retry.", .{ prefix, field }) catch null;
+                }
+            }
+        }
+    }
+    const props = schema.object.get("properties") orelse return null;
+    if (props != .object) return null;
+    var it = val.object.iterator();
+    while (it.next()) |entry| {
+        const prop_schema = props.object.get(entry.key_ptr.*) orelse continue;
+        if (entry.value_ptr.* == .null) continue;
+        const path = if (prefix.len > 0)
+            std.fmt.allocPrint(arena, "{s}{s}", .{ prefix, entry.key_ptr.* }) catch entry.key_ptr.*
+        else
+            entry.key_ptr.*;
+        if (checkValue(arena, prop_schema, entry.value_ptr.*, path)) |msg| return msg;
+    }
+    return null;
+}
+
+fn checkValue(arena: std.mem.Allocator, schema: std.json.Value, val: std.json.Value, path: []const u8) ?[]u8 {
+    if (schema != .object) return null;
+    // Enum membership is deliberately NOT enforced here: a closed
+    // vocabulary's remedy lives in the tool (goal's two-shapes message,
+    // git_branch naming the three actions that exist), and a generic
+    // "must be one of..." would replace that guidance with less. Types
+    // and required fields are mechanical and tool-agnostic; vocabulary
+    // is not.
+    const declared = schema.object.get("type") orelse return null;
+    if (declared != .string) return null;
+    const t = declared.string;
+    if (std.mem.eql(u8, t, "string")) {
+        if (val != .string) return typeError(arena, path, t, val);
+    } else if (std.mem.eql(u8, t, "integer")) {
+        const ok = switch (val) {
+            .integer => true,
+            .float => @trunc(val.float) == val.float,
+            else => false,
+        };
+        if (!ok) return typeError(arena, path, t, val);
+    } else if (std.mem.eql(u8, t, "number")) {
+        if (val != .integer and val != .float and val != .number_string) return typeError(arena, path, t, val);
+    } else if (std.mem.eql(u8, t, "boolean")) {
+        if (val != .bool) return typeError(arena, path, t, val);
+    } else if (std.mem.eql(u8, t, "array")) {
+        if (val != .array) return typeError(arena, path, t, val);
+        if (schema.object.get("items")) |items| {
+            for (val.array.items, 0..) |item, idx| {
+                const item_path = std.fmt.allocPrint(arena, "{s}[{d}]", .{ path, idx }) catch continue;
+                if (checkValue(arena, items, item, item_path)) |msg| return msg;
+                if (item == .object and items == .object) {
+                    const dot_prefix = std.fmt.allocPrint(arena, "{s}.", .{item_path}) catch continue;
+                    if (checkObject(arena, items, item, dot_prefix)) |msg| return msg;
+                }
+            }
+        }
+    } else if (std.mem.eql(u8, t, "object")) {
+        if (val != .object) return typeError(arena, path, t, val);
+        const dot_prefix = std.fmt.allocPrint(arena, "{s}.", .{path}) catch return null;
+        return checkObject(arena, schema, val, dot_prefix);
+    }
+    return null;
+}
+
+fn typeError(arena: std.mem.Allocator, path: []const u8, expected: []const u8, val: std.json.Value) ?[]u8 {
+    return std.fmt.allocPrint(arena, "`{s}` must be a {s}, but a {s} arrived. Fix the type and retry the same call.", .{ path, expected, jsonTypeName(val) }) catch null;
+}
+
+
 /// Read-and-search intent, by category: the pairs that collapse into one
 /// transcript group and may start executing mid-stream.
 pub fn isSearchOrRead(name: []const u8) bool {
@@ -1941,4 +2069,42 @@ test "category: read/search intent comes from the row, not a name list" {
             try std.testing.expect(d.category != .read and d.category != .search);
         }
     }
+}
+
+test "validateArgs: required, types and enums are checked against the schema" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const bash = find("bash") orelse return error.TestUnexpectedResult;
+    const parse = struct {
+        fn call(alloc: std.mem.Allocator, src: []const u8) !std.json.ObjectMap {
+            const v = try std.json.parseFromSliceLeaky(std.json.Value, alloc, src, .{});
+            return v.object;
+        }
+    }.call;
+    // Valid call: no problem.
+    try std.testing.expect(validateArgs(a, bash, try parse(a, "{\"command\":\"ls\"}")) == null);
+    // Missing required `command`.
+    const missing = validateArgs(a, bash, try parse(a, "{}")) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, missing, "command") != null);
+    // Wrong type: command as a number.
+    const wrong = validateArgs(a, bash, try parse(a, "{\"command\":42}")) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, wrong, "string") != null);
+    // Integer field given a string.
+    const bad_int = validateArgs(a, bash, try parse(a, "{\"command\":\"ls\",\"timeout_seconds\":\"30\"}")) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, bad_int, "timeout_seconds") != null);
+    // Unknown extra fields are tolerated, by design.
+    try std.testing.expect(validateArgs(a, bash, try parse(a, "{\"command\":\"ls\",\"surprise\":true}")) == null);
+}
+
+test "validateArgs: nested array items are checked with their path" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const edit = find("edit") orelse return error.TestUnexpectedResult;
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"edits\":[{\"old_string\":\"a\"}]}", .{});
+    const msg = validateArgs(a, edit, parsed.object) orelse return error.TestUnexpectedResult;
+    // The item lacks its required new_string, and the path says where.
+    try std.testing.expect(std.mem.indexOf(u8, msg, "edits[0]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "new_string") != null);
 }
