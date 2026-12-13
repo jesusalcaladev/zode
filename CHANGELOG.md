@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-beta.1] - 2026-12-13
+
 ### Features
 
-- the registry gains aliases and intent categories (tools) [`0ceeabce`](https://github.com/jesusalcaladev/zode/commit/0ceeabce)
+- the registry gains aliases and intent categories (tools) [`011fa5d2`](https://github.com/jesusalcaladev/zode/commit/011fa5d2)
+
+### Chores
+
+- record the 0.5.1-beta.1 changeset (release) [`7550bbc3`](https://github.com/jesusalcaladev/zode/commit/7550bbc3)
 
 ## [0.5.0] - 2026-12-13
 
