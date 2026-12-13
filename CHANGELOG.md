@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- ghost text from history, and loop progress by evidence (composer) [`a983a1cc`](https://github.com/jesusalcaladev/zode/commit/a983a1cc)
+
 ## [0.3.2-beta.1] - 2026-12-13
 
 ### Chores

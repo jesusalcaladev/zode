@@ -5,12 +5,15 @@ const plan_mod = @import("../lib/plan.zig");
 const goal_mod = @import("../lib/goal.zig");
 
 /// Fingerprint of what changed since the last mark: files written, plan steps
-/// closed, verified writes. Reading files is work but is NOT progress that earns
-/// more budget.
+/// closed, verified writes, and files newly in context. Bounded the same
+/// way: the extension ladder still caps total extensions, so reading earns
+/// room once per new file and never becomes a license to loop.
 pub const LoopMark = struct {
     files: usize,
     plan_done: u8,
     verified_writes: u32,
+    /// Files in context (read cache entries the model can see).
+    in_context: u16 = 0,
 };
 
 /// Headless equivalent: builds a LoopMark from the gate's counters.
@@ -84,4 +87,12 @@ pub fn progressText(e: taskloop.Evidence) []const u8 {
     if (e.verdict == .none and e.tools_run > 0)
         return "the turn has not reached a verdict";
     return "no change was recorded in the last iteration";
+}
+
+test "LoopMark: new files in context count as progress, same set does not" {
+    const a = loopMarkFromGate(0, 0, 0);
+    var b = loopMarkFromGate(0, 0, 0);
+    try std.testing.expectEqual(a, b);
+    b.in_context = 3;
+    try std.testing.expect(!std.meta.eql(a, b));
 }

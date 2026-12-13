@@ -11003,8 +11003,17 @@ pub fn editorKey(self: *Model, ctx: *vxfw.EventContext, key: vaxis.Key) !bool {
     if (k.codepoint == vaxis.Key.right) {
         if (ctrl or alt) {
             if (shift) self.ed.moveWordRightExtend() else self.ed.moveWordRight();
+        } else if (!shift) {
+            // At the very end, Right accepts the ghost suggestion instead
+            // of doing nothing (there is nowhere to move to).
+            if (ghostSuffix(self)) |suffix| {
+                self.ed.insert(suffix) catch {};
+                syncAutocomplete(self);
+            } else {
+                self.ed.moveRight();
+            }
         } else {
-            if (shift) self.ed.moveRightExtend() else self.ed.moveRight();
+            self.ed.moveRightExtend();
         }
         ctx.redraw = true;
         return true;
@@ -12815,6 +12824,26 @@ pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const
 /// caret is, which is the entire job.
 ///
 /// The terminal cursor is anchored at the real editor position.
+/// The ghost completion for the current draft: the newest history entry
+/// that starts with exactly what is typed, or null. Only at the very end of
+/// the buffer with nothing selected — anywhere else a suggestion would be
+/// painted over text the user is about to edit. `ZODE_GHOST=0` disables it.
+pub fn ghostSuffix(self: *Model) ?[]const u8 {
+    if (self.environ) |env| {
+        if (env.get("ZODE_GHOST")) |v| if (std.mem.eql(u8, v, "0")) return null;
+    }
+    const text = self.ed.text();
+    if (text.len == 0 or self.ed.cursor != text.len) return null;
+    if (self.ed.selectionRange() != null) return null;
+    var i: usize = self.ed.history.items.len;
+    while (i > 0) {
+        i -= 1;
+        const h = self.ed.history.items[i];
+        if (h.len > text.len and std.mem.startsWith(u8, h, text)) return h[text.len..];
+    }
+    return null;
+}
+
 pub fn drawInput(
     p: *Painter,
     surface: *vxfw.Surface,
@@ -13044,6 +13073,18 @@ pub fn drawInput(
                 .row = top + @as(u16, @intCast(cc.row - first)),
                 .col = col,
             };
+            // Ghost text: the suggested continuation in placeholder tone,
+            // right where the caret is. It is paint only; accepting it is
+            // the Right arrow at the end (see the editor key path).
+            if (ghostSuffix(self)) |suffix| {
+                var ghost_buf: [textcap.scratchFor(256)]u8 = undefined;
+                const room: u16 = 3 + ed_w -| col;
+                if (room > 2) {
+                    const first_line = suffix[0..(std.mem.indexOfScalar(u8, suffix, '\n') orelse suffix.len)];
+                    const shown = textcap.clipInto(first_line, room, &ghost_buf);
+                    _ = p.putClipped(col, top + @as(u16, @intCast(cc.row - first)), shown, room, theme.placeholder);
+                }
+            }
         }
     }
 

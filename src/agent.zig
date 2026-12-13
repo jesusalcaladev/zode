@@ -3413,7 +3413,9 @@ pub const default_goal_hard = iteration_policy.default_goal_hard;
 pub const LoopMark = loop_evidence.LoopMark;
 
 fn loopMark(m: *const tui.Model) LoopMark {
-    return loop_evidence.loopMarkFrom(turn_stats.files.items.len, m.plan.doneCount(), m.auto_check.gate.verified_writes);
+    var mark = loop_evidence.loopMarkFrom(turn_stats.files.items.len, m.plan.doneCount(), m.auto_check.gate.verified_writes);
+    mark.in_context = @intCast(@min(watchTrackedCount(@constCast(m)), std.math.maxInt(u16)));
+    return mark;
 }
 
 /// Headless equivalent: builds a LoopMark from the gate's counters.

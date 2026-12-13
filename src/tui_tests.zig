@@ -11306,3 +11306,16 @@ test "listening: a worker's watch is queued and drained on the UI thread" {
     try std.testing.expectEqualStrings("full test suite", m.listening.find(.background, 7).?.labelOf());
     try std.testing.expectEqual(@as(usize, 1), m.listeningTotal());
 }
+
+test "ghost: the newest history entry with this prefix suggests its tail" {
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.ed.insert("fix the par") catch return error.OutOfMemory;
+    try m.ed.history.append(std.testing.allocator, try std.testing.allocator.dupe(u8, "fix the other thing"));
+    try m.ed.history.append(std.testing.allocator, try std.testing.allocator.dupe(u8, "fix the parser"));
+    const ghost = tui.ghostSuffix(&m) orelse return error.NoGhost;
+    try std.testing.expectEqualStrings("ser", ghost);
+    // Not at the end of the buffer: no suggestion.
+    m.ed.moveLeft();
+    try std.testing.expect(tui.ghostSuffix(&m) == null);
+}
