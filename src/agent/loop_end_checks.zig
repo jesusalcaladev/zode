@@ -3,6 +3,7 @@ const tui = @import("app").tui;
 const goal_mod = @import("../lib/goal.zig");
 const taskloop = @import("../lib/taskloop.zig");
 const loop_evidence = @import("loop_evidence.zig");
+const analytics = @import("../lib/analytics.zig");
 
 pub const LoopFlowAction = enum { proceed, continue_loop, break_loop };
 
@@ -134,6 +135,7 @@ pub fn applyLoopV2BudgetCheckpoint(
         switch (p.decide(iterations)) {
             .work => {},
             .checkpoint => {
+                analytics.record(.{ .kind = .turn, .name = "budget_extended", .value = @intCast(iterations) });
                 const prompt = std.fmt.allocPrint(
                     m.allocator,
                     "Checkpoint: {d} iterations used, {d} left before the next one. {s}. Keep going and finish what is open; do not restart work that is already done. If it genuinely cannot be finished here, call `goal` with status blocked and what_would_unblock.\n",
@@ -145,6 +147,11 @@ pub fn applyLoopV2BudgetCheckpoint(
                 }
             },
             .stop => |why| {
+                // The declared-ceiling stops are the ones worth counting by
+                // name: they say the turn ended on purpose, not on evidence.
+                if (why == .budget or why == .deadline or why == .ceiling or why == .stalled) {
+                    analytics.record(.{ .kind = .turn, .name = @tagName(why), .value = @intCast(iterations) });
+                }
                 reason.* = why;
                 return true;
             },

@@ -3051,6 +3051,12 @@ fn loopGuardsOps() loop_guards.UiOps {
         .pushGateLimit = S.pushGateLimit,
         .pushRepeatStop = S.pushRepeatStop,
         .runIndependentReview = runIndependentReview,
+        .turnLargeChange = struct {
+            fn f() bool {
+                return turn_stats.files.items.len >= 2 or
+                    turn_stats.lines_added + turn_stats.lines_removed >= 80;
+            }
+        }.f,
     };
 }
 
@@ -3717,6 +3723,9 @@ fn onDelta(ud: ?*anyopaque, delta: []const u8) void {
 /// reasoning at most once (and only if the model emitted no text at all).
 fn onReasoning(ud: ?*anyopaque, delta: []const u8) void {
     const t: *TurnCtx = @ptrCast(@alignCast(ud.?));
+    if (t.reasoning.items.len == 0 and t.reasoning_first_ns == 0 and t.m.io_ready) {
+        t.reasoning_first_ns = std.Io.Timestamp.now(t.m.io, .real).nanoseconds;
+    }
     t.reasoning.appendSlice(t.m.allocator, delta) catch {};
     // Publish the growth for the footer. The transcript block is still emitted
     // ONCE at turn end: only the live indicator reads this atomic.
@@ -4112,6 +4121,7 @@ fn failoverTarget(m: *tui.Model, current_id: []const u8) ?Target {
 }
 
 fn pushFailoverNotice(m: *tui.Model, prev: Target, next: Target) void {
+    analytics.record(.{ .kind = .provider, .name = "failover", .value = 1 });
     m.pushInfoFmt("quota gone on {s}/{s} → {s}/{s} (provider failover, session kept)", .{
         prev.def.id, prev.model, next.def.id, next.model,
     });

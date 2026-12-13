@@ -3,6 +3,7 @@ const tui = @import("app").tui;
 const goal_mod = @import("../lib/goal.zig");
 const repeats_mod = @import("../lib/repeat_guard.zig");
 const review_mod = @import("../lib/review.zig");
+const analytics = @import("../lib/analytics.zig");
 
 pub const LoopGuardAction = enum { proceed, continue_loop, break_loop };
 pub const ExitGateAction = enum { proceed, continue_loop, break_loop };
@@ -19,6 +20,10 @@ pub const UiOps = struct {
     /// null when no reviewer could run (no diff, provider down). Null is a
     /// fail-open with a visible note, never a silent pass.
     runIndependentReview: *const fn (*tui.Model, std.mem.Allocator) ?[]u8,
+    /// The turn's change is large (≥2 files or ≥80 changed lines): size alone
+    /// earns the strict gate even without a goal/plan. A one-file fix stays
+    /// on the fast path it has today.
+    turnLargeChange: *const fn () bool,
 };
 
 /// Stop hook guard: may claim the turn only after exit gate passes.
@@ -73,9 +78,11 @@ pub fn applyExitGateCheck(
 ) ExitGateAction {
     if (m.goal.status == goal_mod.Status.blocked) return .proceed;
     // A goal or a plan means this is real work, and real work deserves the
-    // project's own test suite as evidence. A quick one-file turn does not pay
-    // for it unless ZODE_EXIT_TESTS forces it.
-    const strict = m.goal.isOpen() or !m.plan.isEmpty();
+    // project's own test suite as evidence. So does a LARGE change with
+    // neither: two-plus files or eighty-plus lines is not a quick fix
+    // however it was asked for. A quick one-file turn does not pay for it
+    // unless ZODE_EXIT_TESTS forces it.
+    const strict = m.goal.isOpen() or !m.plan.isEmpty() or ops.turnLargeChange();
     var refusal_opt = m.auto_check.exitGate(&m.bg, m.allocator, ops.io, strict);
     // The independent review, taken at the moment the gate is only waiting on
     // a review. A high-severity verdict becomes the refusal (the model reads
@@ -92,12 +99,14 @@ pub fn applyExitGateCheck(
         if (ops.runIndependentReview(m, m.allocator)) |report| {
             defer m.allocator.free(report);
             if (review_mod.hasHighSeverity(report)) {
+                analytics.record(.{ .kind = .review, .name = "independent_high", .value = 1 });
                 refusal_opt = std.fmt.allocPrint(m.allocator, "independent review found high-severity problems in this turn's diff:\n{s}\nFix the code (never the tests), then let the checks run again.", .{report}) catch null;
             } else if (review_mod.severityOf(report) == null) {
                 ops.pushInfo(m, "independent review returned no verdict; falling back to your own review");
                 m.auto_check.disableIndependentReview();
                 refusal_opt = m.auto_check.exitGate(&m.bg, m.allocator, ops.io, strict);
             } else {
+                analytics.record(.{ .kind = .review, .name = "independent_clean", .value = 1 });
                 m.auto_check.gate.noteIndependentReview();
                 m.auto_check.gate.noteReview();
                 refusal_opt = m.auto_check.exitGate(&m.bg, m.allocator, ops.io, strict);
@@ -178,6 +187,11 @@ fn testOps(io: std.Io) UiOps {
         .pushGateLimit = capGateLimit,
         .pushRepeatStop = capRepeatStop,
         .runIndependentReview = capReview,
+        .turnLargeChange = struct {
+            fn f() bool {
+                return false;
+            }
+        }.f,
     };
 }
 

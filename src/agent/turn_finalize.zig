@@ -53,7 +53,17 @@ pub fn run(
     // therefore the cache prefix) must carry it once at most. The stream layer
     // suppresses its old reasoning-only fallback when our callback is wired,
     // so a reasoning model cannot put the same bytes in both places.
-    if (tstate.reasoning.items.len > 0) m.pushReasoning(tstate.reasoning.items);
+    if (tstate.reasoning.items.len > 0) {
+        // Duration from the first reasoning delta to stream end — measured,
+        // never the whole turn's clock dressed up as thinking time.
+        var think_ms: u64 = 0;
+        if (tstate.reasoning_first_ns > 0 and m.io_ready) {
+            const now = std.Io.Timestamp.now(m.io, .real).nanoseconds;
+            if (now > tstate.reasoning_first_ns)
+                think_ms = @intCast(@divTrunc(now - tstate.reasoning_first_ns, std.time.ns_per_ms));
+        }
+        m.pushReasoningTimed(tstate.reasoning.items, think_ms);
+    }
     m.reason_live_chars.store(0, .seq_cst);
 
     const calls_json = if (tstate.calls.items.len > 0)

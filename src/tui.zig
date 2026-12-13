@@ -6487,14 +6487,30 @@ pub const Model = struct {
     /// thinking block, never as assistant text (which would re-send it on the
     /// next request and break the single cache breakpoint).
     pub fn pushReasoning(self: *Model, text: []const u8) void {
+        self.pushReasoningTimed(text, 0);
+    }
+
+    /// Same block with its measured duration: "✻ Thinking · 3.2s · 1.2k chars".
+    /// `ms == 0` means unmeasured (older paths/fixtures) and keeps the plain
+    /// header rather than inventing a duration.
+    pub fn pushReasoningTimed(self: *Model, text: []const u8, ms: u64) void {
         if (text.len == 0) return;
         const shown: usize = @min(text.len, 800);
         var buf: [960]u8 = undefined;
-        const block = std.mem.print(&buf, "✻ Thinking · {d} chars\n{s}{s}", .{
-            text.len,
-            text[0..shown],
-            if (text.len > shown) "…" else "",
-        }) catch return;
+        var dur_buf: [24]u8 = undefined;
+        const block = if (ms > 0)
+            std.mem.print(&buf, "✻ Thinking · {s} · {d} chars\n{s}{s}", .{
+                duration.format(&dur_buf, ms),
+                text.len,
+                text[0..shown],
+                if (text.len > shown) "…" else "",
+            }) catch return
+        else
+            std.mem.print(&buf, "✻ Thinking · {d} chars\n{s}{s}", .{
+                text.len,
+                text[0..shown],
+                if (text.len > shown) "…" else "",
+            }) catch return;
         const copy = self.allocator.dupe(u8, block) catch return;
         self.lock();
         defer self.unlock();

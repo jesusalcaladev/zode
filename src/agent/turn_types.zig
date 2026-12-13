@@ -9,6 +9,10 @@ pub const TurnCtx = struct {
     /// Reasoning lives ONLY here and in the TUI. It is never appended to
     /// `text`, so it cannot enter the wire message or the cache prefix twice.
     reasoning: std.ArrayList(u8) = .empty,
+    /// When the first reasoning delta arrived (ns); 0 = none yet. The
+    /// thinking block's duration is measured from here, not guessed from
+    /// the turn clock.
+    reasoning_first_ns: i128 = 0,
     /// Tool calls requested in this turn.
     calls: std.ArrayList(Call) = .empty,
     /// A tool in flight: its header is already painted and the line has to be

@@ -11325,3 +11325,18 @@ test "ghost: the newest history entry with this prefix suggests its tail" {
     m.ed.moveLeft();
     try std.testing.expect(tui.ghostSuffix(&m) == null);
 }
+
+test "reasoning: a measured duration lands in the header, unmeasured stays plain" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.pushReasoningTimed("weighing two designs", 3200);
+    _ = try drawTest(&m, arena_state.allocator(), 100, 20);
+    const s = try drawTest(&m, arena_state.allocator(), 100, 20);
+    const row = findRow(s, "Thinking") orelse return error.TestUnexpectedResult;
+    var buf: [512]u8 = undefined;
+    const text = rowText(s, row, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "3.2s") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "chars") != null);
+}
