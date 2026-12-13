@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2-beta.1] - 2026-12-13
+
+### Chores
+
+- record the 0.3.1-beta.1 changeset (release) [`93dc9988`](https://github.com/jesusalcaladev/zode/commit/93dc9988)
+
 ### Performance
 
-- the work strip follows the work, not the tick (tui) [`db84eea9`](https://github.com/jesusalcaladev/zode/commit/db84eea9)
+- the work strip follows the work, not the tick (tui) [`ec487171`](https://github.com/jesusalcaladev/zode/commit/ec487171)
 
 ## [0.3.1] - 2026-12-13
 
