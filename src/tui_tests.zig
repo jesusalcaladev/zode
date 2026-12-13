@@ -11513,3 +11513,54 @@ test "search: a collapsed tool result is findable by its full body, not only its
     try std.testing.expect(idx < m.paras.items.len);
     try std.testing.expectEqual(md.Kind.tool_res, m.paras.items[idx].kind);
 }
+
+test "layout: overscan keeps just-visited paragraphs laid out above the viewport" {
+    // The real overscan case: the reader scrolls up, further up, then back
+    // down a little. The paragraphs just above the new top edge were parsed
+    // at this width on the way up and must still be in the cache — so the
+    // next small scroll up repaints instead of re-parsing.
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    var i: usize = 0;
+    while (i < 200) : (i += 1) {
+        var buf: [32]u8 = undefined;
+        m.streamStart();
+        m.streamDelta(std.mem.print(&buf, "marcador-{d}", .{i}) catch "x");
+        m.streamEnd();
+    }
+    _ = try drawTest(&m, arena_state.allocator(), 80, 24);
+    m.scrollBy(60);
+    _ = try drawTest(&m, arena_state.allocator(), 80, 24);
+    m.scrollBy(-6);
+    const s = try drawTest(&m, arena_state.allocator(), 80, 24);
+    // The top history row shows some marcador-N; the cache floor must sit
+    // strictly above that paragraph (overscan), yet remain cached.
+    var top_para: ?usize = null;
+    // Find the topmost visible marker by scanning rows for the text.
+    var r: u16 = 0;
+    while (r < 20) : (r += 1) {
+        var rb: [256]u8 = undefined;
+        const row = rowText(s, r, &rb);
+        if (std.mem.indexOf(u8, row, "marcador-")) |pos| {
+            const digits = row[pos + "marcador-".len ..];
+            var n: usize = 0;
+            for (digits) |ch| {
+                if (ch < '0' or ch > '9') break;
+                n = n * 10 + (ch - '0');
+            }
+            top_para = n;
+            break;
+        }
+    }
+    const top = top_para orelse return error.TestUnexpectedResult;
+    try std.testing.expect(m.cache_lo < top);
+    var floor_cached = false;
+    for (m.seg_cache.items) |c| {
+        if (c.para_idx == m.cache_lo) floor_cached = true;
+    }
+    try std.testing.expect(floor_cached);
+    try std.testing.expect(m.seg_cache.items.len <= Model.max_cached_paras);
+    try std.testing.expect(!m.layout_overflow);
+}

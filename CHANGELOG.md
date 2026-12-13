@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Features
+
+- width-stamped overscan for the windowed transcript (tui) [`908bbc3e`](https://github.com/jesusalcaladev/zode/commit/908bbc3e)
+
 ## [0.8.0-beta.1] - 2026-12-13
 
 ### Features

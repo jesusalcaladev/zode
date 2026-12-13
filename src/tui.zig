@@ -1753,6 +1753,11 @@ pub const Model = struct {
     /// Kept small (64) so a session with long tool outputs does not OOM:
     /// 64 × 1 MB cap = 64 MB worst case, not 128 × 10 MB = 1.28 GB.
     pub const max_cached_paras = 64;
+    /// Paragraphs parsed beyond the TOP edge of the visible window.
+    /// Without overscan, scrolling up evicts the paragraph that just left
+    /// and re-parses it on the way back; with it, small upward scrolls are
+    /// pure repaints of already-laid-out lines. Bounded by the same cap.
+    pub const overscan_paras = 2;
     /// Bounded per-call result registry: the oldest memos are dropped so a
     /// long session cannot keep every full tool result alive at once.
     pub const max_tool_memos = 128;
@@ -1825,6 +1830,11 @@ pub const Model = struct {
         /// holds BEFORE the text turns into base64 (without that, compression
         /// would throw the height away with the newlines it was counted from).
         known_lines: usize = 0,
+        /// Wrap width at which `known_lines` was measured (0 = never parsed).
+        /// Overscan only extends over paragraphs measured at the CURRENT
+        /// width: measuring a stale paragraph above the window rewrites the
+        /// prefix sums under the anchor and the view drifts on resize.
+        known_width: u16 = 0,
         /// Whether the WORD-level diff is painted for this paragraph.
         ///
         /// A diff row says THAT something changed; the word diff says WHAT.
@@ -5649,6 +5659,7 @@ pub const Model = struct {
             self.setHeightTreeValue(idx, lines.len);
         }
         self.paras.items[idx].known_lines = lines.len;
+        self.paras.items[idx].known_width = width;
     }
 
     /// Range of visible history lines (absolute over the whole history, not
@@ -5851,6 +5862,23 @@ pub const Model = struct {
         if (visible_para_count > 0) {
             hi = lo + visible_para_count;
             if (hi > self.para_heights.items.len) hi = self.para_heights.items.len;
+        }
+
+        // Overscan ABOVE the window only, and only over paragraphs already
+        // measured at THIS width: they stay laid out so scrolling up a few
+        // lines repaints instead of re-parsing. Below the window there is
+        // deliberately none, and a stale-width paragraph above is never
+        // measured early — its exact height would rewrite the prefix sums
+        // under the anchor and the view would drift on resize (pinned by
+        // the anchor test).
+        {
+            var extended: usize = 0;
+            while (extended < Model.overscan_paras and lo > 0 and
+                self.paras.items[lo - 1].known_width == width)
+            {
+                lo -= 1;
+                extended += 1;
+            }
         }
 
         // If the visible window is wider than the cap, we must choose which
