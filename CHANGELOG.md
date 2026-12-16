@@ -15,13 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - stop hooks hold the turn, token budget curve, output escalation, honest reasons (loop) [`f634689f`](https://github.com/jesusalcaladev/zode/commit/f634689f)
 - shared task preparation, definition bodies, real teammate messaging, idle wake (subagents) [`9027da28`](https://github.com/jesusalcaladev/zode/commit/9027da28)
 - cumulative footer tokens, queue pop-to-edit, doctor checks, tips, bash preview, toast anchor (tui) [`645326f1`](https://github.com/jesusalcaladev/zode/commit/645326f1)
-- inline unseen divider above the first unseen paragraph (tui) [`dc0a69f7`](https://github.com/jesusalcaladev/zode/commit/dc0a69f7)
+- inline unseen divider above the first unseen paragraph (tui) [`889fbaa1`](https://github.com/jesusalcaladev/zode/commit/889fbaa1)
 
 ### Bug Fixes
 
 - the closing Done card is earned, not automatic (summary) [`118f3416`](https://github.com/jesusalcaladev/zode/commit/118f3416)
 - close pre-execution and parallel-policy bypasses, faithful spill (pipeline) [`1179a0d2`](https://github.com/jesusalcaladev/zode/commit/1179a0d2)
 - repair summarizer breaker, absolute resume cutoff, PTL recovery, idle clearing (context) [`af73d6fd`](https://github.com/jesusalcaladev/zode/commit/af73d6fd)
+
+### Documentation
+
+- ZODE_TOKEN_BUDGET and ZODE_IDLE_CLEAR_MIN in settings and AGENTS [`3ef00971`](https://github.com/jesusalcaladev/zode/commit/3ef00971)
 
 ## [0.9.0] - 2026-12-13
 
