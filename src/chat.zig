@@ -1429,8 +1429,9 @@ fn buildBodyAnthropicCapped(
                         try w.writeAll("{\"type\":\"object\"}");
                     }
                     // Breakpoint on the LAST tool: tools+system are stable, so
-                    // that whole prefix stays cached between turns.
-                    if (ti == pv.array.items.len - 1) {
+                    // that whole prefix stays cached between turns. Off when
+                    // prompt caching is toggled off, like the message marker.
+                    if (prompt_cache_enabled and ti == pv.array.items.len - 1) {
                         try w.writeAll(",\"cache_control\":{\"type\":\"ephemeral\"}");
                     }
                     try w.writeAll("}");
@@ -1444,7 +1445,11 @@ fn buildBodyAnthropicCapped(
     if (messages.len > 0 and std.mem.eql(u8, messages[0].role, "system")) {
         try w.writeAll(",\"system\":[{\"type\":\"text\",\"text\":\"");
         try jsonEscape(&w, messages[0].content);
-        try w.writeAll("\",\"cache_control\":{\"type\":\"ephemeral\"}}]");
+        if (prompt_cache_enabled) {
+            try w.writeAll("\",\"cache_control\":{\"type\":\"ephemeral\"}}]");
+        } else {
+            try w.writeAll("\"}]");
+        }
         start = 1;
     }
 
@@ -1475,8 +1480,11 @@ fn buildBodyAnthropicCapped(
                 try w.writeAll("\"");
                 // cache_control on the tool_result block of a stable message:
                 // the provider reads the cache up to here and only writes what
-                // comes after.
-                if (m.cache_control) try w.writeAll(",\"cache_control\":{\"type\":\"ephemeral\"}");
+                // comes after. Read the CURRENT block's flag, not the run's
+                // first: a captured `m` here stamped every result in a run
+                // (5 markers > Anthropic's 4-max = a 400 on any ≥3 parallel
+                // tool batch) and none when the breakpoint fell mid-run.
+                if (messages[i].cache_control) try w.writeAll(",\"cache_control\":{\"type\":\"ephemeral\"}");
                 try w.writeAll("}");
             }
             try w.writeAll("]}");
@@ -2728,6 +2736,45 @@ test "Anthropic body: a long conversation stays under the four-breakpoint ceilin
     var buf: [16384]u8 = undefined;
     const body = try buildBodyMessages(&buf, "claude-test", &msgs, .low, tools, .anthropic);
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, body, "\"cache_control\":{\"type\":\"ephemeral\"}"));
+}
+
+test "Anthropic body: a tool-result run carries at most one message breakpoint" {
+    // Regression: the run loop stamped the flag of the run's FIRST message
+    // on every block, so a breakpoint on the run head produced 5 markers
+    // (system + tool + 3 results) and Anthropic's 4-max rejected the 400.
+    var msgs = [_]ChatMessage{
+        .{ .role = "system", .content = "be terse" },
+        .{ .role = "user", .content = "read three files" },
+        .{ .role = "assistant", .content = "", .tool_calls_json = "[{\"id\":\"a\",\"name\":\"read\",\"arguments\":\"{}\"},{\"id\":\"b\",\"name\":\"read\",\"arguments\":\"{}\"},{\"id\":\"c\",\"name\":\"read\",\"arguments\":\"{}\"}]" },
+        .{ .role = "tool", .content = "one", .tool_call_id = "a" },
+        .{ .role = "tool", .content = "two", .tool_call_id = "b" },
+        .{ .role = "tool", .content = "three", .tool_call_id = "c" },
+    };
+    // keep_recent=2 puts the breakpoint exactly on the run head (index 3).
+    markCachePrefix(&msgs, 2);
+    try std.testing.expect(msgs[3].cache_control);
+    const tools = "[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]";
+    var buf: [16384]u8 = undefined;
+    const body = try buildBodyMessages(&buf, "claude-test", &msgs, .low, tools, .anthropic);
+    // system + last tool + exactly one tool_result block.
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, body, "\"cache_control\":{\"type\":\"ephemeral\"}"));
+}
+
+test "Anthropic body: prompt caching off suppresses system and tool markers too" {
+    const was = prompt_cache_enabled;
+    prompt_cache_enabled = false;
+    defer prompt_cache_enabled = was;
+    var msgs = [_]ChatMessage{
+        .{ .role = "system", .content = "be terse" },
+        .{ .role = "user", .content = "hello" },
+        .{ .role = "assistant", .content = "hi" },
+        .{ .role = "user", .content = "again" },
+    };
+    markCachePrefix(&msgs, 0);
+    const tools = "[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"d\",\"parameters\":{\"type\":\"object\"}}}]";
+    var buf: [16384]u8 = undefined;
+    const body = try buildBodyMessages(&buf, "claude-test", &msgs, .low, tools, .anthropic);
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, body, "cache_control"));
 }
 
 test "tool-use cache: a repeated message renders byte-identical output" {

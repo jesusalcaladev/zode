@@ -2072,6 +2072,12 @@ pub fn cmdPrune(m: *tui.Model) void {
     m.pushInfoFmt("pruned: {d} cached paragraphs, {d} undo snapshots \u{00b7} transcript and session untouched", .{ r.segs, r.undo });
 }
 
+/// One context category as a percent of the limit (0 when there is no
+/// limit to divide by — a breakdown line must never print NaN).
+pub fn categoryPct(v: i64, limit: i64) f64 {
+    return if (limit > 0) @as(f64, @floatFromInt(v)) / @as(f64, @floatFromInt(limit)) * 100.0 else 0;
+}
+
 pub fn cmdContext(m: *tui.Model) void {
     _ = agent.ensureSession(m, m.allocator);
     var astate = std.heap.ArenaAllocator.init(m.allocator);
@@ -2166,8 +2172,15 @@ pub fn cmdContext(m: *tui.Model) void {
     }
     const l3chart = std.fmt.allocPrint(
         m.allocator,
-        "  breakdown [{s}] sys ~{d} · tools ~{d} · msgs ~{d} · skills ~{d} · reserve ~{d}",
-        .{ chart_buf[0..ci], cat_system, cat_tools, cat_messages, cat_skills, cat_reserve },
+        "  breakdown [{s}] sys ~{d} ({d:.0}%) · tools ~{d} ({d:.0}%) · msgs ~{d} ({d:.0}%) · skills ~{d} ({d:.0}%) · reserve ~{d} ({d:.0}%)",
+        .{
+            chart_buf[0..ci],
+            cat_system, categoryPct(cat_system, limit),
+            cat_tools, categoryPct(cat_tools, limit),
+            cat_messages, categoryPct(cat_messages, limit),
+            cat_skills, categoryPct(cat_skills, limit),
+            cat_reserve, categoryPct(cat_reserve, limit),
+        },
     ) catch "breakdown";
     m.pushInfoOwned(l3chart);
     // WHERE the limit came from, because the number is now an automatic: with a
@@ -3485,6 +3498,14 @@ test "the files command says a file is NOT in the context when it is not" {
     defer std.testing.allocator.free(text);
     try std.testing.expect(std.mem.indexOf(u8, text, "build.zig") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "not in context") != null);
+}
+
+test "categoryPct: percent of limit, zero when there is no limit" {
+    try std.testing.expectEqual(@as(f64, 25), categoryPct(25, 100));
+    try std.testing.expectEqual(@as(f64, 0), categoryPct(0, 100));
+    try std.testing.expectEqual(@as(f64, 0), categoryPct(50, 0));
+    try std.testing.expectEqual(@as(f64, 0), categoryPct(50, -1));
+    try std.testing.expect(@abs(categoryPct(1, 3) - 33.333333) < 0.001);
 }
 
 test "/update is offered in the palette, not hidden behind its name" {

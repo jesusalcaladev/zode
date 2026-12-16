@@ -13785,9 +13785,31 @@ pub fn drawStickyHeader(
     var col: u16 = 1;
     col = p.putText(col, 0, "›", theme.brand_soft);
     // The text is copied into the frame's arena: `putText` does not copy, and
-    // the renderer reads the bytes after this frame is over.
-    const owned = arena.dupe(u8, first_line) catch return;
-    _ = p.putClipped(col + 1, 0, owned, avail, theme.hint);
+    // the renderer reads the bytes after this frame is over. Whitespace runs
+    // collapse to one space (a pasted prompt's indentation says nothing at
+    // header width) and the result is capped, so a long first line cannot
+    // allocate without bound for a one-row overlay.
+    var norm: std.ArrayList(u8) = .empty;
+    var pending_space = false;
+    for (first_line) |c| {
+        if (c == ' ' or c == '\t' or c == '\r') {
+            if (norm.items.len > 0) pending_space = true;
+            continue;
+        }
+        if (pending_space) {
+            norm.append(arena, ' ') catch return;
+            pending_space = false;
+        }
+        norm.append(arena, c) catch return;
+        if (norm.items.len >= 500) break;
+    }
+    // A cap inside a multi-byte character would paint replacement glyphs:
+    // walk back to a valid UTF-8 boundary.
+    while (norm.items.len > 0 and !std.unicode.utf8ValidateSlice(norm.items)) {
+        norm.shrinkRetainingCapacity(norm.items.len - 1);
+    }
+    if (norm.items.len == 0) return;
+    _ = p.putClipped(col + 1, 0, norm.items, avail, theme.hint);
 }
 
 /// The user prompt of the turn being read, as a paragraph index.

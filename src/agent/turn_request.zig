@@ -52,7 +52,10 @@ pub fn prepareTurnRequest(
     else
         try tools_registry.toolsJsonFilteredFor(schema_arena, denied, ops.terse_tools());
 
-    chat.markCachePrefix(msgs_wire, 2);
+    // One message breakpoint, on the LAST message: it is written to cache
+    // once and read from there by every later iteration, instead of the
+    // newest messages being re-sent fresh until they turn interior.
+    chat.markCachePrefix(msgs_wire, 0);
     const body = try chat.buildBodyMessagesCapped(
         body_buf,
         pick.model,

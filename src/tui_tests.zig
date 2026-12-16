@@ -8662,6 +8662,33 @@ test "the sticky header names the turn you are reading" {
     );
 }
 
+test "the sticky header collapses the prompt's whitespace runs" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.pushKind(.user, "   fix   the\t parser   now\nand a second line nobody sees");
+    m.pushKind(.assistant, "an answer that is long enough to need a few rows on the screen");
+    var i: usize = 0;
+    while (i < 6) : (i += 1) {
+        m.pushInfoFmt("filler {d}", .{i});
+        m.pushKind(.assistant, "a filler answer a little longer than the one before it");
+    }
+
+    _ = try drawTest(&m, arena, 60, 20);
+    m.scrollBy(3);
+    const away = try drawTest(&m, arena, 60, 20);
+    var buf: [256]u8 = undefined;
+    const row0 = rowText(away, 0, &buf);
+    // One space where the prompt had runs, no leading whitespace, second
+    // line absent: the header is one normalized line.
+    try std.testing.expect(std.mem.indexOf(u8, row0, "fix the parser now") != null);
+    try std.testing.expect(std.mem.indexOf(u8, row0, "   fix") == null);
+    try std.testing.expect(std.mem.indexOf(u8, row0, "second line") == null);
+}
+
 test "the sticky header is not painted while the reader is at the bottom" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
