@@ -1057,6 +1057,10 @@ pub const Model = struct {
     /// the request cap (see `output_cap_override`) before plain resume
     /// continuations are spent. Reset per turn.
     max_output_escalated: bool = false,
+    /// Iterations since the last todo/task-graph write. At 10 the loop
+    /// re-injects the open plan/task list (the model forgets its own list
+    /// over a long turn). Reset by execToolCalls on todo/task writes.
+    iters_since_task_write: u8 = 0,
     /// Per-turn output cap override (0 = provider/model default). Set by
     /// the truncation escalate; read when the request body is built.
     output_cap_override: u32 = 0,

@@ -93,7 +93,7 @@ pub fn baseToolsFor(role: Role) []const []const u8 {
 /// no `write`/`edit` by default — a teammate starts read-only.
 pub const teammate_tool_names = [_][]const u8{
     "read", "grep", "glob", "list_files", "web_fetch", "web_search", "lsp",
-    "task_list", "task_get", "task_update", "send_message", "team_status",
+    "task_list", "task_get", "task_create", "task_update", "send_message", "team_status",
 };
 
 pub fn teammateAllowsTool(tool: []const u8, writes_granted: bool) bool {

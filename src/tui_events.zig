@@ -829,13 +829,14 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     self.startStatuslineCommand();
                 }
             }
-            // Phase 19: a parked turn may need a scheduled prompt or a periodic
-            // check-in even when no model iteration is running. The same door
-            // (appendHarnessPrompt) is used; both are suppressed while busy.
-            agent.drainScheduleNotifications(self);
-            // Background completions surface between turns too, not only at
-            // the top of the next model iteration.
-            agent.drainCompletionsIdle(self);
+            // Phase 19 + idle wake: schedules, the parked check-in,
+            // background completions and team mail drain here between
+            // turns. Wake-worthy arrivals (a fired schedule, a resolved
+            // watched job or subagent, teammate mail) start a resumed turn
+            // below — otherwise they would sit in the session until the
+            // next user prompt, which is exactly the latency a watched
+            // background job exists to remove.
+            const wake_idle = agent.drainIdleForWake(self);
             // Hot reload between turns: notice external edits within ~1 s
             // (throttled inside, idle only) instead of at the next prompt.
             agent.pollTouchedFilesIdle(self);
@@ -878,6 +879,18 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     self.pushInfoFmt("Error: {t}", .{err});
                 };
                 self.allocator.free(turn.text);
+                ctx.redraw = true;
+            }
+            // Idle wake: work arrived that a parked leader should act on
+            // now (watched completion, subagent report, fired schedule,
+            // teammate mail). A resumed turn re-runs the loop over the
+            // session as-is — the harness prompts the drains appended are
+            // already its input. Never under a modal: the user is deciding
+            // something there, and a surprise turn behind it reads as a bug.
+            if (wake_idle and !self.isBusy() and !self.anyModalActive() and !self.permActive() and !self.askActive()) {
+                agent.startTurn(self, "", .resumed, &.{}, false) catch |err| {
+                    self.pushInfoFmt("Error: {t}", .{err});
+                };
                 ctx.redraw = true;
             }
             // The model catalogue on disk refreshes itself, quietly, about

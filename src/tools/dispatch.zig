@@ -258,12 +258,14 @@ pub fn executeWith(
     tasks: ?*taskstore.Store,
     perm_rules: ?permrules.Set,
 ) ![]const u8 {
-    return executeTeam(io, name, args_json, arena, bg, cache, tasks, perm_rules, null);
+    return executeTeam(io, name, args_json, arena, bg, cache, tasks, perm_rules, null, "lead");
 }
 
 /// `executeWith` plus the session's team (Phase 20). The team store is set by
 /// the session holders; callers with no team pass null and the four team tools
 /// answer with `error.NoTeam` and a sentence, never a silent no-op.
+/// `sender` is who `send_message` claims to be from: "lead" for the main
+/// loop, the teammate's own name inside a teammate run.
 pub fn executeTeam(
     io: std.Io,
     name_in: []const u8,
@@ -274,6 +276,7 @@ pub fn executeTeam(
     tasks: ?*taskstore.Store,
     perm_rules: ?permrules.Set,
     team: ?*team_mod.Team,
+    sender: []const u8,
 ) ![]const u8 {
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{});
     if (parsed != .object) return error.BadArgs;
@@ -348,7 +351,7 @@ pub fn executeTeam(
     } else if (std.mem.eql(u8, name, "team_delete")) {
         return team_tools.toolTeamDelete(io, team, obj, arena);
     } else if (std.mem.eql(u8, name, "send_message")) {
-        return team_tools.toolSendMessage(team, obj, arena);
+        return team_tools.toolSendMessage(team, obj, arena, sender);
     } else if (std.mem.eql(u8, name, "team_status")) {
         return team_tools.toolTeamStatus(team, arena);
     } else if (std.mem.eql(u8, name, "goal")) {

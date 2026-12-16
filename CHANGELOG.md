@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - cost notice, ranked picker, per-tool summaries, fractional bar (parity) [`4899e2f5`](https://github.com/jesusalcaladev/zode/commit/4899e2f5)
 - search highlight, stash restore, exit arm, sticky guard (tui) [`139005bd`](https://github.com/jesusalcaladev/zode/commit/139005bd)
 - stop-hook notes painted, cache breakpoint on last message, context percents, sticky normalization (parity) [`98d7f38a`](https://github.com/jesusalcaladev/zode/commit/98d7f38a)
-- stop hooks hold the turn, token budget curve, output escalation, honest reasons (loop) [`c6989198`](https://github.com/jesusalcaladev/zode/commit/c6989198)
+- stop hooks hold the turn, token budget curve, output escalation, honest reasons (loop) [`f634689f`](https://github.com/jesusalcaladev/zode/commit/f634689f)
+- shared task preparation, definition bodies, real teammate messaging, idle wake (subagents) [`a005417b`](https://github.com/jesusalcaladev/zode/commit/a005417b)
 
 ### Bug Fixes
 

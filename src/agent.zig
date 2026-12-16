@@ -2722,13 +2722,18 @@ fn drainBackgroundTaskNotifications(m: *tui.Model) void {
     drainScheduleNotifications(m);
     var arena_state = std.heap.ArenaAllocator.init(m.allocator);
     defer arena_state.deinit();
-    drainCompletions(m, arena_state.allocator());
+    _ = drainCompletions(m, arena_state.allocator());
 }
 
 /// The completion half of the drain, shared with the idle path: background
 /// jobs and background subagents only. Team wakeups stay on the worker
 /// thread (they run subagents synchronously and must never block the UI).
-fn drainCompletions(m: *tui.Model, arena: std.mem.Allocator) void {
+/// Returns true when something wake-worthy resolved: a watched (listened
+/// for) job completed, or a background subagent reported. Plain unmatched
+/// shell completions still drain into the session + toast but do not wake
+/// the leader — deliberate deviation, they are noise until asked about.
+fn drainCompletions(m: *tui.Model, arena: std.mem.Allocator) bool {
+    const watched_before = m.listening.count();
     loop_runtime.drainBackgroundTaskNotifications(
         tui.Model,
         m,
@@ -2736,8 +2741,9 @@ fn drainCompletions(m: *tui.Model, arena: std.mem.Allocator) void {
         appendHarnessPrompt,
         pushBgTaskInfo,
     );
+    const watched_resolved = m.listening.count() < watched_before;
     const bg_done = drainBgSubagentCompletions(m.allocator);
-    if (bg_done.len == 0) return;
+    if (bg_done.len == 0) return watched_resolved;
     defer {
         for (bg_done) |c| {
             if (c.description.len > 0) m.allocator.free(@constCast(c.description));
@@ -2753,16 +2759,48 @@ fn drainCompletions(m: *tui.Model, arena: std.mem.Allocator) void {
         appendHarnessPrompt,
         pushSubagentInfo,
     );
+    return watched_resolved or bg_done.len > 0;
 }
 
 /// Idle drain from the UI tick: a background job that finishes between
 /// turns surfaces within ~120 ms instead of at the next prompt. Idle only:
 /// while a turn runs, the worker drains at the top of each iteration.
-pub fn drainCompletionsIdle(m: *tui.Model) void {
-    if (m.isBusy()) return;
+/// Returns true when a watched job or a background subagent resolved.
+pub fn drainCompletionsIdle(m: *tui.Model) bool {
+    if (m.isBusy()) return false;
     var arena_state = std.heap.ArenaAllocator.init(m.allocator);
     defer arena_state.deinit();
-    drainCompletions(m, arena_state.allocator());
+    return drainCompletions(m, arena_state.allocator());
+}
+
+fn sessionMessageCount() usize {
+    const s = session orelse return 0;
+    return s.messages.items.len;
+}
+
+/// The idle-tick drain: schedules, completions and team-mailbox probes,
+/// reporting whether wake-worthy work arrived (a fired schedule or parked
+/// check-in appended a prompt, a watched job/subagent resolved, or a
+/// teammate has mail/a shutdown pending). The tick turns a true answer
+/// into a resumed turn; team wakeups themselves still run on the worker.
+pub fn drainIdleForWake(m: *tui.Model) bool {
+    if (m.isBusy()) return false;
+    var wake = false;
+    const before = sessionMessageCount();
+    drainScheduleNotifications(m);
+    if (sessionMessageCount() > before) wake = true;
+    if (drainCompletionsIdle(m)) wake = true;
+    if (m.team.active()) {
+        if (m.team.hasPendingFor("lead")) wake = true;
+        if (!wake) {
+            var arena_state = std.heap.ArenaAllocator.init(m.allocator);
+            defer arena_state.deinit();
+            const w = m.team.wakeable(arena_state.allocator()) catch &.{};
+            if (w.len > 0) wake = true;
+        }
+        if (m.team.shutting_down and !m.team.shutdownComplete()) wake = true;
+    }
+    return wake;
 }
 
 /// Phase 20: wake teammates that have pending messages, one bounded turn each,
@@ -2779,6 +2817,17 @@ fn drainTeamNotifications(m: *tui.Model) void {
     var arena_state = std.heap.ArenaAllocator.init(m.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
+
+    // Mail addressed to the lead (teammate reports via send_message to
+    // "lead"): each becomes a harness prompt the leader reads next request,
+    // attributed to its true sender.
+    {
+        const lead_mail = m.team.receive("lead", a) catch &.{};
+        for (lead_mail) |msg| {
+            const note = std.fmt.allocPrint(a, "[teammate {s} to lead] {s}", .{ msg.from, msg.text }) catch continue;
+            appendHarnessPrompt(m, note);
+        }
+    }
 
     // Shutdown: acknowledge every teammate that has not yet answered, once.
     // The lead's `team_delete` set the flag; here we close the bookkeeping and
@@ -3250,6 +3299,7 @@ fn beginLoopIteration(
         .pushStopped = pushStoppedForLoopError,
         .applyLoopV2BudgetCheckpoint = applyLoopV2BudgetCheckpoint,
         .setTurnIteration = setTurnIteration,
+        .appendHarnessPrompt = appendHarnessPrompt,
     });
 }
 
@@ -3979,7 +4029,7 @@ fn preRun(job: *PreJob) void {
     var astate = std.heap.ArenaAllocator.init(gpa);
     defer astate.deinit();
     const a = astate.allocator();
-    const text = tools_mod.executeTeam(io_global, job.name, job.args, a, &m.bg, &m.reads, &m.tasks, perm_rules, &m.team) catch |err| {
+    const text = tools_mod.executeTeam(io_global, job.name, job.args, a, &m.bg, &m.reads, &m.tasks, perm_rules, &m.team, "lead") catch |err| {
         job.pre.err = true;
         job.pre.text = gpa.dupe(u8, tools_mod.describeError(a, err, job.name, job.args)) catch &.{};
         job.pre.ms = tool_exec.elapsedMs(io_global, t0);
@@ -5509,6 +5559,8 @@ fn runTaskBatch(
         id: []const u8 = "",
         text: []const u8 = "",
         err: bool = false,
+        summary: []const u8 = "report",
+        owned_summary: bool = false,
     };
     const results = arena.alloc(Job, n) catch {
         // No memory for the slots: serial, which is slow but correct.
@@ -5555,7 +5607,19 @@ fn runTaskBatch(
             m.taskBatchFinished();
             continue;
         };
-        ctxs[k] = .{ .call = call, .out = &results[k], .m = m, .task = parsed };
+        // Same preparation as the serial path (definition, teammate
+        // registration): a refusal becomes this job's result text and is
+        // painted/appended by the join like any other outcome.
+        var ptask = parsed;
+        if (prepareTask(m, arena, &ptask)) |refusal| {
+            results[k].err = true;
+            results[k].summary = refusal.summary;
+            results[k].text = m.allocator.dupe(u8, refusal.text) catch "";
+            ctxs[k] = .{ .call = call, .out = &results[k], .m = m, .task = .{ .description = "" } };
+            m.taskBatchFinished();
+            continue;
+        }
+        ctxs[k] = .{ .call = call, .out = &results[k], .m = m, .task = ptask };
     }
 
     // Lifecycle hooks are fired HERE, on the turn thread. `fire` mutates the
@@ -5602,35 +5666,41 @@ fn runTaskBatch(
             // COPIED: the arena of this thread dies with it and the text is read
             // by the caller after the wait.
             ctx.out.text = ctx.m.allocator.dupe(u8, text) catch "";
+            if (rep.countsSummary(ctx.m.allocator)) |cs| {
+                ctx.out.summary = cs;
+                ctx.out.owned_summary = true;
+            }
         }
     };
 
-    // Spawn fixed-size waves so at most `limit` threads are in flight. Each wave
-    // has a local completion counter; no global worker count is used as a semaphore.
+    // Sliding window: at most `limit` threads in flight, but a finished
+    // thread frees its slot IMMEDIATELY — the next call starts without
+    // waiting for the slowest member of a fixed wave (durations
+    // 30s/1s/1s at limit 3 used to idle a slot for ~29s). The count is of
+    // THREADS, not requests: that IS the concurrency limit. No global
+    // worker count is used as a semaphore.
+    var running = std.atomic.Value(usize).init(0);
     var spawned: usize = 0;
-    while (spawned < n) {
-        const wave = @min(limit, n - spawned);
-        var running = std.atomic.Value(usize).init(0);
-        var k: usize = 0;
-        while (k < wave) : (k += 1) {
-            const idx = spawned + k;
-            if (ctxs[idx].task.description.len == 0) continue; // malformed: no thread
+    var wait_ms: usize = 1;
+    while (spawned < n or running.load(.seq_cst) > 0) {
+        var progressed = false;
+        while (spawned < n and running.load(.seq_cst) < limit) {
+            const idx = spawned;
+            spawned += 1;
+            if (ctxs[idx].task.description.len == 0) continue; // malformed/refused: no thread
             ctxs[idx].wave_running = &running;
             _ = running.fetchAdd(1, .seq_cst);
+            progressed = true;
             const th = std.Thread.spawn(.{}, Runner.run, .{&ctxs[idx]}) catch {
                 Runner.run(&ctxs[idx]);
                 continue;
             };
             th.detach();
         }
-        spawned += wave;
-        // Wait for this wave before the next one: that IS the concurrency limit,
-        // and it is why the count is of THREADS and not of requests.
-        var wait_ms: usize = 1;
-        while (running.load(.seq_cst) > 0) {
-            napMs(wait_ms);
-            wait_ms = @min(wait_ms * 2, 20);
-        }
+        if (progressed) wait_ms = 1;
+        if (spawned >= n and running.load(.seq_cst) == 0) break;
+        napMs(wait_ms);
+        wait_ms = @min(wait_ms * 2, 20);
     }
 
     for (ctxs) |ctx| {
@@ -5651,9 +5721,10 @@ fn runTaskBatch(
         }
         ok += 1;
         turn_stats.noteTool();
-        m.pushToolDone(call.name, "report", 0, r.text, null);
+        m.pushToolDone(call.name, r.summary, 0, r.text, null);
         capStoreAppendToolResult(m, s, call.id, call.name, r.text, arena, budget);
         if (r.text.len > 0) m.allocator.free(r.text);
+        if (r.owned_summary) m.allocator.free(r.summary);
     }
     m.pushInfoFmt("{d}/{d} subagent{s} completed (parallel limit {d})", .{
         ok,
@@ -5678,6 +5749,7 @@ fn startBackgroundSubagentTask(m: *tui.Model, task: subagent_mod.Task, msg_arena
     const model_owned = gpa.dupe(u8, task.model) catch "";
     const effort_owned = gpa.dupe(u8, task.effort) catch "";
     const def_owned = gpa.dupe(u8, task.definition) catch "";
+    const body_owned = gpa.dupe(u8, task.definition_body) catch "";
     const role_owned = gpa.dupe(u8, task.role) catch "";
     const resume_owned = gpa.dupe(u8, task.resume_id) catch "";
     const fork_owned = gpa.dupe(u8, task.fork_id) catch "";
@@ -5692,6 +5764,7 @@ fn startBackgroundSubagentTask(m: *tui.Model, task: subagent_mod.Task, msg_arena
         model: []const u8,
         effort: []const u8,
         definition: []const u8,
+        definition_body: []const u8 = "",
         role: []const u8,
         resume_id: []const u8,
         fork_id: []const u8,
@@ -5702,6 +5775,7 @@ fn startBackgroundSubagentTask(m: *tui.Model, task: subagent_mod.Task, msg_arena
         if (model_owned.len > 0) gpa.free(model_owned);
         if (effort_owned.len > 0) gpa.free(effort_owned);
         if (def_owned.len > 0) gpa.free(def_owned);
+        if (body_owned.len > 0) gpa.free(body_owned);
         if (role_owned.len > 0) gpa.free(role_owned);
         if (resume_owned.len > 0) gpa.free(resume_owned);
         if (fork_owned.len > 0) gpa.free(fork_owned);
@@ -5715,6 +5789,7 @@ fn startBackgroundSubagentTask(m: *tui.Model, task: subagent_mod.Task, msg_arena
     bg_task.model = model_owned;
     bg_task.effort = effort_owned;
     bg_task.definition = def_owned;
+    bg_task.definition_body = body_owned;
     bg_task.role = role_owned;
     bg_task.resume_id = resume_owned;
     bg_task.fork_id = fork_owned;
@@ -5729,6 +5804,7 @@ fn startBackgroundSubagentTask(m: *tui.Model, task: subagent_mod.Task, msg_arena
         .model = model_owned,
         .effort = effort_owned,
         .definition = def_owned,
+        .definition_body = body_owned,
         .role = role_owned,
         .resume_id = resume_owned,
         .fork_id = fork_owned,
@@ -5746,6 +5822,7 @@ fn startBackgroundSubagentTask(m: *tui.Model, task: subagent_mod.Task, msg_arena
             if (c.model.len > 0) a.free(c.model);
             if (c.effort.len > 0) a.free(c.effort);
             if (c.definition.len > 0) a.free(c.definition);
+            if (c.definition_body.len > 0) a.free(c.definition_body);
             if (c.role.len > 0) a.free(c.role);
             if (c.resume_id.len > 0) a.free(c.resume_id);
             if (c.fork_id.len > 0) a.free(c.fork_id);
@@ -5759,6 +5836,7 @@ fn startBackgroundSubagentTask(m: *tui.Model, task: subagent_mod.Task, msg_arena
         if (model_owned.len > 0) gpa.free(model_owned);
         if (effort_owned.len > 0) gpa.free(effort_owned);
         if (def_owned.len > 0) gpa.free(def_owned);
+        if (body_owned.len > 0) gpa.free(body_owned);
         if (role_owned.len > 0) gpa.free(role_owned);
         if (resume_owned.len > 0) gpa.free(resume_owned);
         if (fork_owned.len > 0) gpa.free(fork_owned);
@@ -5774,13 +5852,16 @@ fn startBackgroundSubagentTask(m: *tui.Model, task: subagent_mod.Task, msg_arena
     ) catch "subagent started in background. You will be notified with its report when it completes.";
 }
 
-fn taskCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget) usize {
-    var task = subagent_mod.parseTask(arena, call.args_json) catch {
-        m.pushToolDone("task", "malformed arguments", 0, subagentBadArgsText, false);
-        capStoreAppendToolResult(m, s, call.id, "task", subagentBadArgsText, arena, budget);
-        return 1;
-    };
+const TaskRefusal = struct { summary: []const u8, text: []const u8 };
 
+/// Shared task preparation for the serial AND batch paths: default-agent
+/// fallback, named-definition application (tools/model/effort/body), and
+/// teammate registration. Returns a refusal when the call must not run —
+/// the caller paints/appends it, so the batch path carries refusals
+/// through its own join like any other result. (The batch path used to
+/// skip all of this: a named definition or teammate in a parallel call
+/// silently ran a plain default subagent.)
+fn prepareTask(m: *tui.Model, arena: std.mem.Allocator, task: *subagent_mod.Task) ?TaskRefusal {
     // Phase 9: a default agent definition (settings.active_agent) applies when
     // the model did not name one explicitly. An explicit name always wins.
     if (task.definition.len == 0) {
@@ -5793,15 +5874,13 @@ fn taskCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: s
     }
 
     // Phase 9: if the task names an agent definition, look it up and apply its
-    // tools/model/effort. The definition's tools must be read-only — a
+    // tools/model/effort/body. The definition's tools must be read-only — a
     // definition cannot escalate.
     if (task.definition.len > 0) {
         const defs = ensureAgentDefs(m.allocator, io_global, m.environ);
         if (agentdefs.find(defs, task.definition)) |def| {
             if (!agentdefs.toolsAreReadOnly(def.tools)) {
-                m.pushToolDone("task", "definition not accepted", 0, "agent definition names tools outside the read-only set", true);
-                capStoreAppendToolResult(m, s, call.id, "task", "agent definition names tools outside the read-only set", arena, budget);
-                return 1;
+                return .{ .summary = "definition not accepted", .text = "agent definition names tools outside the read-only set" };
             }
             if (def.tools.len > 0) {
                 var tools_json_buf: [512]u8 = undefined;
@@ -5814,10 +5893,14 @@ fn taskCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: s
                     w.writeAll("\"") catch {};
                 }
                 w.writeByte(']') catch {};
-                task.allowed_tools = w.buffered();
+                // Owned by the caller's arena, not this frame's stack: the
+                // batch path copies the Task into worker contexts that
+                // outlive prepareTask.
+                task.allowed_tools = arena.dupe(u8, w.buffered()) catch w.buffered();
             }
             if (def.model.len > 0) task.model = def.model;
             if (def.effort.len > 0) task.effort = def.effort;
+            task.definition_body = def.body;
         } else {
             m.pushInfoFmt("unknown agent definition '{s}', using defaults", .{task.definition});
         }
@@ -5828,18 +5911,14 @@ fn taskCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: s
     // it later with a message and it resumes with its context intact.
     if (task.name.len > 0) {
         if (!m.team.active()) {
-            const msg = "this task names a teammate but there is no team. Call team_create first.";
-            m.pushToolDone("task", "no team", 0, msg, true);
-            capStoreAppendToolResult(m, s, call.id, "task", msg, arena, budget);
-            return 1;
+            return .{ .summary = "no team", .text = "this task names a teammate but there is no team. Call team_create first." };
         }
         if (!m.team.has(task.name)) {
-            m.team.add(task.name, false) catch {
-                const msg = "cannot register teammate (team full or invalid name).";
-                m.pushToolDone("task", "teammate not added", 0, msg, true);
-                capStoreAppendToolResult(m, s, call.id, "task", msg, arena, budget);
-                return 1;
+            m.team.add(task.name, task.writes) catch {
+                return .{ .summary = "teammate not added", .text = "cannot register teammate (team full or invalid name)." };
             };
+        } else if (task.writes) {
+            m.team.grantWrites(task.name);
         }
         if (m.team.window(task.name) == null) {
             var wid_buf: [32]u8 = undefined;
@@ -5848,6 +5927,21 @@ fn taskCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: s
         }
         task.resume_id = m.team.window(task.name) orelse "";
         task.is_teammate = true;
+    }
+    return null;
+}
+
+fn taskCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: std.mem.Allocator, budget: *ResultBudget) usize {
+    var task = subagent_mod.parseTask(arena, call.args_json) catch {
+        m.pushToolDone("task", "malformed arguments", 0, subagentBadArgsText, false);
+        capStoreAppendToolResult(m, s, call.id, "task", subagentBadArgsText, arena, budget);
+        return 1;
+    };
+
+    if (prepareTask(m, arena, &task)) |refusal| {
+        m.pushToolDone("task", refusal.summary, 0, refusal.text, true);
+        capStoreAppendToolResult(m, s, call.id, "task", refusal.text, arena, budget);
+        return 1;
     }
 
     m.pushToolStart("task", task.description);
@@ -5870,7 +5964,8 @@ fn taskCall(m: *tui.Model, s: *session_mod.Session, call: TurnCtx.Call, arena: s
     // Phase 32.1: a verify-role report feeds the three-way count pill. The
     // protocol lines are parsed by the TUI; no icons, refuted hidden at zero.
     if (std.mem.eql(u8, task.role, "verify")) m.setVerifyReport(text);
-    m.pushToolDone("task", "report", 0, text, true);
+    const done_summary = rep.countsSummary(arena) orelse "report";
+    m.pushToolDone("task", done_summary, 0, text, true);
     capStoreAppendToolResult(m, s, call.id, "task", text, arena, budget);
     return 1;
 }
@@ -13110,6 +13205,27 @@ test "loopBudget: the task class preloads extensions and marks probes for the ga
     if (envGet(environ_global, "ZODE_LOOP_EXTENSIONS") == null) {
         try std.testing.expect(b.max_extensions >= 6);
     }
+}
+
+test "prepareTask: a named teammate with no team is refused, a plain task passes" {
+    const saved_io = io_global;
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    io_global = threaded.io();
+    defer io_global = saved_io;
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var plain = subagent_mod.Task{ .description = "look around" };
+    try std.testing.expect(prepareTask(&m, arena, &plain) == null);
+
+    var named = subagent_mod.Task{ .description = "scoped work", .name = "alice" };
+    const refusal = prepareTask(&m, arena, &named) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("no team", refusal.summary);
+    try std.testing.expect(std.mem.indexOf(u8, refusal.text, "team_create") != null);
 }
 
 test "onToolCall: writes and image reads are never pre-executed during the stream" {

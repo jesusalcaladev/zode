@@ -149,8 +149,17 @@ pub fn runSubagent(m: *tui.Model, task: subagent_mod.Task, rep: *subagent_mod.Re
     } else if (task.is_teammate) {
         // Phase 20: a teammate gets the task graph reads/writes and the message
         // channel on top of the read-only set. Still no bash/write unless the
-        // lead explicitly granted them.
-        tool_list = &agentroles.teammate_tool_names;
+        // lead explicitly granted them (`writes: true` on the task call).
+        if (m.team.writesGranted(task.name)) {
+            var granted: std.ArrayList([]const u8) = .empty;
+            defer granted.deinit(sarena);
+            granted.appendSlice(sarena, &agentroles.teammate_tool_names) catch {};
+            granted.append(sarena, "write") catch {};
+            granted.append(sarena, "edit") catch {};
+            tool_list = granted.toOwnedSlice(sarena) catch &agentroles.teammate_tool_names;
+        } else {
+            tool_list = &agentroles.teammate_tool_names;
+        }
     } else if (task.allow_writes) {
         // The Tester: the read-only set plus exactly write and edit. Nothing
         // else — no bash, no ask, no task recursion.
@@ -199,10 +208,23 @@ pub fn runSubagent(m: *tui.Model, task: subagent_mod.Task, rep: *subagent_mod.Re
     var tstate = SubTurn{ .m = m };
     defer tstate.deinit(gpa);
 
-    const system_prompt: []const u8 = if (role_prompt.len > 0)
-        (std.fmt.allocPrint(sarena, "{s}\n\n{s}", .{ subagent_mod.system_prompt, role_prompt }) catch subagent_mod.system_prompt)
-    else
-        subagent_mod.system_prompt;
+    // Base prompt, then the built-in role text, then the agent definition's
+    // own body — the job description the definition author wrote is part of
+    // the system prompt, not discarded after parsing.
+    const system_prompt: []const u8 = blk: {
+        var pb: std.ArrayList(u8) = .empty;
+        defer pb.deinit(sarena);
+        pb.appendSlice(sarena, subagent_mod.system_prompt) catch break :blk subagent_mod.system_prompt;
+        if (role_prompt.len > 0) {
+            pb.appendSlice(sarena, "\n\n") catch break :blk subagent_mod.system_prompt;
+            pb.appendSlice(sarena, role_prompt) catch break :blk subagent_mod.system_prompt;
+        }
+        if (task.definition_body.len > 0) {
+            pb.appendSlice(sarena, "\n\n") catch break :blk subagent_mod.system_prompt;
+            pb.appendSlice(sarena, task.definition_body) catch break :blk subagent_mod.system_prompt;
+        }
+        break :blk pb.toOwnedSlice(sarena) catch subagent_mod.system_prompt;
+    };
 
     // Phase 26: agent memory is consulted, not inlined into the prompt. For a
     // role run we point the subagent at the per-project, per-role lessons file
@@ -402,6 +424,8 @@ pub fn runSubagent(m: *tui.Model, task: subagent_mod.Task, rep: *subagent_mod.Re
                     const n = std.mem.print(&idnote, "[subagent id: {s} — pass resume=\"{s}\" to continue, or fork=\"{s}\" to copy]", .{ subagent_id, subagent_id, subagent_id }) catch "";
                     if (n.len > 0) rep.setNote(n);
                 }
+                rep.tool_calls = tstate.tool_calls_count;
+                rep.output_chars = tstate.output_chars;
                 const partial = subagent_mod.formatReport(tstate.text.items, rep);
                 return partial;
             }
@@ -500,6 +524,8 @@ pub fn runSubagent(m: *tui.Model, task: subagent_mod.Task, rep: *subagent_mod.Re
                 const n = std.mem.print(&idnote, "[subagent id: {s} — pass resume=\"{s}\" to continue, or fork=\"{s}\" to copy]", .{ subagent_id, subagent_id, subagent_id }) catch "";
                 if (n.len > 0 and rep.note().len == 0) rep.setNote(n);
             }
+            rep.tool_calls = tstate.tool_calls_count;
+            rep.output_chars = tstate.output_chars;
             const out = subagent_mod.formatReport(tstate.text.items, rep);
             return out;
         }
@@ -543,7 +569,7 @@ pub fn runSubagent(m: *tui.Model, task: subagent_mod.Task, rep: *subagent_mod.Re
             }
 
             const tool_allowed = if (task.is_teammate)
-                agentroles.teammateAllowsTool(call.name, false)
+                agentroles.teammateAllowsTool(call.name, m.team.writesGranted(task.name))
             else if (task.allow_writes)
                 std.mem.eql(u8, call.name, "write") or std.mem.eql(u8, call.name, "edit") or
                     subagent_mod.allowsTool(call.name)
@@ -606,6 +632,20 @@ pub fn runSubagent(m: *tui.Model, task: subagent_mod.Task, rep: *subagent_mod.Re
                     continue;
                 }
             }
+            // The verify role's bash gets the same mediation when the
+            // command actually mutates: read-only bash (the suite's
+            // evidence gathering) flows freely, a mutating command goes
+            // through the caller's write gate like a tester write.
+            if (role) |r| {
+                if (r == .verify and std.mem.eql(u8, call.name, "bash") and
+                    !tool_exec_policy.callReadsOnly(call.name, call.args_json, sarena))
+                {
+                    if (ops.pipeline_write_gate(m, sarena, call.name, call.args_json)) |refusal| {
+                        msgs.append(sarena, .{ .role = "tool", .content = refusal, .tool_call_id = call.id }) catch break;
+                        continue;
+                    }
+                }
+            }
             if (role_memory_write) {
                 if (role) |r| {
                     var md_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -631,6 +671,7 @@ pub fn runSubagent(m: *tui.Model, task: subagent_mod.Task, rep: *subagent_mod.Re
                     &m.tasks,
                     ops.perm_rules,
                     &m.team,
+                    task.name,
                 )
             else
                 tools_mod.execute(
@@ -689,6 +730,8 @@ pub fn runSubagent(m: *tui.Model, task: subagent_mod.Task, rep: *subagent_mod.Re
             const n = std.mem.print(&idnote, "[subagent id: {s} — pass resume=\"{s}\" to continue, or fork=\"{s}\" to copy]", .{ subagent_id, subagent_id, subagent_id }) catch "";
             if (n.len > 0 and rep.note().len == 0) rep.setNote(n);
         }
+        rep.tool_calls = tstate.tool_calls_count;
+        rep.output_chars = tstate.output_chars;
         const out = subagent_mod.formatReport(tstate.text.items, rep);
         return out;
     }
@@ -703,6 +746,8 @@ pub fn runSubagent(m: *tui.Model, task: subagent_mod.Task, rep: *subagent_mod.Re
         const n = std.mem.print(&idnote, "[subagent id: {s} — pass resume=\"{s}\" to continue, or fork=\"{s}\" to copy]", .{ subagent_id, subagent_id, subagent_id }) catch "";
         if (n.len > 0 and rep.note().len == 0) rep.setNote(n);
     }
+    rep.tool_calls = tstate.tool_calls_count;
+    rep.output_chars = tstate.output_chars;
     return subagent_mod.refused("it ran out of steps without reporting anything", rep);
 }
 
@@ -717,6 +762,9 @@ const SubTurn = struct {
     m: *tui.Model,
     text: std.ArrayList(u8) = .empty,
     calls: std.ArrayList(TurnCtx.Call) = .empty,
+    /// Run counts for the timeline's done-word (see Report.countsSummary).
+    tool_calls_count: usize = 0,
+    output_chars: usize = 0,
 
     fn deinit(self: *SubTurn, gpa: std.mem.Allocator) void {
         self.clearCalls(gpa);
@@ -736,11 +784,13 @@ const SubTurn = struct {
         const t: *SubTurn = @ptrCast(@alignCast(ud.?));
         // The report is accumulated silently. Painting it would put the
         // subagent's half-formed sentences in the middle of the user's history.
+        t.output_chars += delta.len;
         t.text.appendSlice(t.m.allocator, delta) catch {};
     }
 
     fn subOnToolCall(ud: ?*anyopaque, id: []const u8, name: []const u8, args_json: []const u8) void {
         const t: *SubTurn = @ptrCast(@alignCast(ud.?));
+        t.tool_calls_count += 1;
         const gpa = t.m.allocator;
         // One copy each, and `clearCalls` frees exactly those lengths: the rule
         // that `gpa.free(list.items)` is an "Invalid free" in 0.16 because `items`

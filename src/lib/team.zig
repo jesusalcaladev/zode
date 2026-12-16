@@ -125,6 +125,27 @@ pub const Team = struct {
         return self.indexOf(name) != null;
     }
 
+    /// Whether any mail is waiting for `name` (the lead pseudo-recipient
+    /// included). Pure peek: nothing is drained.
+    pub fn hasPendingFor(self: *const Team, name: []const u8) bool {
+        for (self.mailbox.items) |msg| {
+            if (std.mem.eql(u8, msg.to, name)) return true;
+        }
+        return false;
+    }
+
+    /// Whether this teammate may write/edit (granted at spawn by the lead).
+    pub fn writesGranted(self: *const Team, name: []const u8) bool {
+        const idx = self.indexOf(name) orelse return false;
+        return self.members.items[idx].writes_granted;
+    }
+
+    /// Grants (never revokes) write access for a teammate.
+    pub fn grantWrites(self: *Team, name: []const u8) void {
+        const idx = self.indexOf(name) orelse return;
+        self.members.items[idx].writes_granted = true;
+    }
+
     /// Adds a teammate. `writes_granted` is false by default — teammates are
     /// read-only unless the lead explicitly grants more.
     pub fn add(self: *Team, name: []const u8, writes_granted: bool) TeamError!void {
@@ -155,6 +176,12 @@ pub const Team = struct {
         if (std.mem.eql(u8, to, "*")) {
             targets = self.members.items.len;
             if (targets == 0) return error.UnknownTeammate;
+        } else if (std.mem.eql(u8, to, "lead")) {
+            // The lead is a pseudo-recipient: its mail drains into a leader
+            // harness prompt at the top of the next iteration. Teammates are
+            // TOLD to report to "lead", so refusing it here made the
+            // instructed channel a dead end.
+            targets = 1;
         } else {
             if (self.indexOf(to) == null) return error.UnknownTeammate;
             targets = 1;
@@ -301,7 +328,7 @@ pub const Team = struct {
         if (msgs.len == 0) return "";
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(arena);
-        try out.appendSlice(arena, "[team message from the lead]\n");
+        try out.appendSlice(arena, "[team messages]\n");
         for (msgs) |msg| {
             try out.print(arena, "{s}: {s}\n", .{ msg.from, msg.text });
         }

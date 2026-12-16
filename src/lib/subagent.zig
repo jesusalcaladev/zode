@@ -264,6 +264,9 @@ pub const Task = struct {
     /// `~/.config/zode/agents/`. When set, the definition's tools/model/effort
     /// override the defaults (the definition's tools must still be read-only).
     definition: []const u8 = "",
+    /// The definition's markdown body, appended to the subagent system
+    /// prompt by the runner (filled by prepareTask from the definition).
+    definition_body: []const u8 = "",
     /// Built-in role name (`explore`, `plan`, `verify`). Unknown names fall back
     /// to the default (no role).
     role: []const u8 = "",
@@ -278,6 +281,9 @@ pub const Task = struct {
     name: []const u8 = "",
     /// Team name this teammate belongs to (Phase 20).
     team_name: []const u8 = "",
+    /// The lead granted this teammate write/edit (`writes: true` on the
+    /// task call). Only meaningful with `name`; plain subagents ignore it.
+    writes: bool = false,
     /// Set by the harness when it wakes a teammate (not by the model). Enables
     /// the teammate tool set and the shared stores in `runSubagent`.
     is_teammate: bool = false,
@@ -357,6 +363,11 @@ pub fn parseTask(arena: std.mem.Allocator, args_json: []const u8) ParseError!Tas
         if (v == .bool) run_in_background = v.bool;
     }
 
+    var writes: bool = false;
+    if (obj.get("writes")) |v| {
+        if (v == .bool) writes = v.bool;
+    }
+
     return .{
         .description = description,
         .prompt = prompt,
@@ -367,6 +378,7 @@ pub fn parseTask(arena: std.mem.Allocator, args_json: []const u8) ParseError!Tas
         .name = name,
         .team_name = team_name,
         .run_in_background = run_in_background,
+        .writes = writes,
     };
 }
 
@@ -389,6 +401,22 @@ pub const Report = struct {
     /// on a stack buffer, which is dead by the time the report is read.
     note_buf: [400]u8 = undefined,
     note_len: usize = 0,
+    /// What the run actually did: tool calls issued and output characters
+    /// streamed (tokens are estimated chars/4, the same instrument the
+    /// context budget uses). For the timeline's done-word.
+    tool_calls: usize = 0,
+    output_chars: usize = 0,
+
+    /// `report · N tool uses · ~T tok`, or null when nothing was counted.
+    pub fn countsSummary(self: *const Report, arena: std.mem.Allocator) ?[]u8 {
+        if (self.tool_calls == 0 and self.output_chars == 0) return null;
+        const tok = (self.output_chars + 2) / 4;
+        return std.fmt.allocPrint(arena, "report \u{b7} {d} tool use{s} \u{b7} ~{d} tok", .{
+            self.tool_calls,
+            if (self.tool_calls == 1) "" else "s",
+            tok,
+        }) catch null;
+    }
 
     pub fn slice(self: *const Report) []const u8 {
         return self.buf[0..self.len];

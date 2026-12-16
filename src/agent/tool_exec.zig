@@ -162,7 +162,7 @@ pub fn runParallelBatch(
                 paint(ctx, a, null);
                 return;
             }
-            const text = tools_mod.executeTeam(ctx.io, ctx.call.name, ctx.call.args_json, a, &ctx.m.bg, &ctx.m.reads, &ctx.m.tasks, ctx.perm_rules, &ctx.m.team) catch |err| {
+            const text = tools_mod.executeTeam(ctx.io, ctx.call.name, ctx.call.args_json, a, &ctx.m.bg, &ctx.m.reads, &ctx.m.tasks, ctx.perm_rules, &ctx.m.team, "lead") catch |err| {
                 ctx.out.err = true;
                 // The same described error the serial path sends the model
                 // (what failed + the remedy), not the raw error name: in a
@@ -356,6 +356,16 @@ pub fn execToolCalls(
             break;
         }
         const call = t.calls.items[i];
+
+        // A todo/task-graph write restarts the open-work reminder clock
+        // (loop_iter re-injects the list after 10 quiet iterations).
+        if (std.mem.eql(u8, call.name, "todo") or
+            std.mem.eql(u8, call.name, "task_create") or
+            std.mem.eql(u8, call.name, "task_update") or
+            std.mem.eql(u8, call.name, "task_stop"))
+        {
+            m.iters_since_task_write = 0;
+        }
 
         if (std.mem.eql(u8, call.name, "ask")) {
             i += 1;
@@ -837,7 +847,7 @@ pub fn execOneCall(
             return 0;
         }
     } else {
-        res = tools_mod.executeTeam(state.io, call.name, exec_args, arena, &m.bg, &m.reads, &m.tasks, state.perm_rules, &m.team) catch |err| {
+        res = tools_mod.executeTeam(state.io, call.name, exec_args, arena, &m.bg, &m.reads, &m.tasks, state.perm_rules, &m.team, "lead") catch |err| {
             const ms = elapsedMs(state.io, call_t0);
             const emsg = tools_mod.describeError(arena, err, call.name, call.args_json);
             const with_notes = firePostToolUseFailure(m, state, call, emsg, arena);

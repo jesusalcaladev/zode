@@ -60,6 +60,11 @@ pub const Entry = struct {
     path: []const u8,
     /// "project" for `.zode/agents/`, "user" for `~/.config/zode/agents/`.
     source: []const u8,
+    /// The markdown body after the frontmatter: the job description the
+    /// template tells users to write. Appended to the subagent's system
+    /// prompt when this definition runs (it was parsed and discarded
+    /// before, which made the template a lie).
+    body: []const u8 = "",
 };
 
 /// Directories, in shadowing order: project first, user second.

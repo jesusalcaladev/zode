@@ -139,6 +139,8 @@ fn addDefinition(
     errdefer gpa.free(desc);
     const model = if (fm.meta.model.len > 0) gpa.dupe(u8, fm.meta.model) catch "" else "";
     const effort = if (fm.meta.effort.len > 0) gpa.dupe(u8, fm.meta.effort) catch "" else "";
+    const body = gpa.dupe(u8, std.mem.trim(u8, fm.body, " \t\r\n")) catch "";
+    errdefer if (body.len > 0) gpa.free(body);
 
     seen.append(gpa, name_copy) catch return;
     entries.append(gpa, .{
@@ -149,6 +151,7 @@ fn addDefinition(
         .effort = effort,
         .path = path_copy,
         .source = if (project_cwd.len > 0 and std.mem.startsWith(u8, root, project_cwd)) "project" else "user",
+        .body = body,
     }) catch {
         _ = seen.pop();
         gpa.free(name_copy);
@@ -156,6 +159,7 @@ fn addDefinition(
         gpa.free(desc);
         if (model.len > 0) gpa.free(model);
         if (effort.len > 0) gpa.free(effort);
+        if (body.len > 0) gpa.free(body);
         gpa.free(tools);
     };
 }
@@ -475,4 +479,24 @@ test "discovery: loader paths survive the function that built them" {
     try std.testing.expect(std.mem.startsWith(u8, st.project_dir, cwd));
     try std.testing.expect(std.mem.indexOf(u8, sk.project_dir, ".zode/skills") != null);
     try std.testing.expect(std.mem.indexOf(u8, st.project_dir, ".zode/output-styles") != null);
+}
+
+test "discovery: an agent definition's body is kept, not discarded" {
+    const io = std.testing.io;
+    const root = "/tmp/opencode/zode-agentdefs-body-test";
+    std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    try std.Io.Dir.cwd().createDirPath(io, root ++ "/.zode/agents");
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = root ++ "/.zode/agents/reviewer.md",
+        .data = "---\nname: reviewer\ndescription: Reviews diffs\ntools: read,grep\n---\n\nYou only report findings, never fixes.\nSecond body line.\n",
+    });
+    resetAgentDefs();
+    defer resetAgentDefs();
+    // The cache is process-lifetime by design; page_allocator keeps the
+    // test's leak checker out of it.
+    const defs = ensureAgentDefs(std.heap.page_allocator, io, null, root);
+    const def = agentdefs.find(defs, "reviewer") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, def.body, "You only report findings, never fixes.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, def.body, "Second body line.") != null);
 }

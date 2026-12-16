@@ -874,7 +874,7 @@ fn execHeadless(
     }
 
     // Execute the tool.
-    var res = try tools_mod.executeTeam(io, name, exec_args, arena, bg, null, tasks, null, team);
+    var res = try tools_mod.executeTeam(io, name, exec_args, arena, bg, null, tasks, null, team, "lead");
 
     // PostToolUse hooks: append non-blocking notes/context to the tool result.
     {
