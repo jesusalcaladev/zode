@@ -3895,6 +3895,20 @@ fn onToolCall(ud: ?*anyopaque, id: []const u8, name: []const u8, args_json: []co
         .name = gpa.dupe(u8, canonical) catch return,
         .args_json = gpa.dupe(u8, args_json) catch return,
     }) catch {};
+    // The write barrier, recorded for EVERY call before pre-execution is
+    // considered: once a write (or anything whose write-ness cannot be
+    // ruled out — unknown tool, mutating github/mcp/config operation) has
+    // been seen in this message, no later call may race the stream.
+    if (!t.seen_write) {
+        const is_write = blk: {
+            const d = tools_registry.find(canonical) orelse break :blk true;
+            if (!d.read_only) break :blk true;
+            var ast = std.heap.ArenaAllocator.init(gpa);
+            defer ast.deinit();
+            break :blk tools_registry.callWrites(canonical, args_json, ast.allocator());
+        };
+        if (is_write) t.seen_write = true;
+    }
     // The call's JSON just validated: a concurrency-safe read can start NOW,
     // while the model keeps streaming, instead of after `finish`.
     maybePreExecute(t, t.calls.items[t.calls.items.len - 1]);
@@ -3952,6 +3966,10 @@ fn maybePreExecute(t: *TurnCtx, call: TurnCtx.Call) void {
     // racing the stream and keeps the ordinary path.
     if (!tools_registry.isSearchOrRead(call.name)) return;
     if (hooks_set.hooks.len > 0) return;
+    // The write barrier (set in onToolCall for every call, this one
+    // included): racing a read ahead of a write already in this message
+    // returns stale content. The serial path keeps message order.
+    if (t.seen_write) return;
     var astate = std.heap.ArenaAllocator.init(gpa);
     defer astate.deinit();
     const a = astate.allocator();
@@ -3959,6 +3977,23 @@ fn maybePreExecute(t: *TurnCtx, call: TurnCtx.Call) void {
     if (tool_exec.permDecisionWithPolicy(perm_rules, call.name, subjects)) |d| {
         if (d.action != .allow) return;
     }
+    // The permission union: a call whose decomposed permission set needs
+    // an ask (or is denied) never races the stream — that is exactly the
+    // dialog the serial path would have shown. `github` mutating ops and
+    // qualified `mcp` calls land here (and in the barrier above).
+    for (tools_registry.callPermissionTools(call.name, call.args_json, a)) |pt| {
+        if (!tools_registry.needsPermission(pt)) continue;
+        const d = tool_exec.permDecisionWithPolicy(perm_rules, pt, subjects) orelse return;
+        if (d.action != .allow) return;
+    }
+    // Cap concurrent pre-executions: an unbounded thread per admitted call
+    // lets a 20-read message spawn 20 threads. Past the cap the call
+    // simply takes the ordinary in-order path.
+    var running: usize = 0;
+    for (t.pre.items) |pr| {
+        if (pr.thread != null and !pr.joined) running += 1;
+    }
+    if (running >= 3) return;
     if (tools_mod.riskyPaths(call.name, call.args_json, a).len > 0) return;
     if (std.mem.eql(u8, call.name, "read")) {
         const path = filePathOf(call.args_json, a) orelse return;
@@ -4804,8 +4839,8 @@ fn applyTier1Compaction(
                 const original = msgs0[idx].content;
                 if (original.len < 1024) continue;
                 if (ss.path) |spath| {
-                    const stored = toolstore.storeResult(arena, io_global, spath, ss.tool_result_next, original);
-                    ss.tool_result_next += 1;
+                    const key = comp.msgs[idx].tool_call_id orelse "elided";
+                    const stored = toolstore.storeResult(arena, io_global, spath, key, original);
                     if (stored.stored) {
                         if (stored.path) |p| {
                             comp.msgs[idx].content = std.fmt.allocPrint(
@@ -6114,6 +6149,7 @@ fn toolDispatchCtx() tool_dispatch.Ctx {
     return .{
         .io = io_global,
         .perm_rules = perm_rules,
+        .hooks_loaded = hooks_set.hooks.len > 0,
         .ask = askCall,
         .skill = skillCall,
         .review = reviewCall,
@@ -12951,4 +12987,37 @@ test "onToolCall: writes and image reads are never pre-executed during the strea
     onToolCall(@ptrCast(&t), "c2", "read", "{\"path\":\"shot.png\"}");
     try std.testing.expectEqual(@as(usize, 0), t.pre.items.len);
     try std.testing.expectEqual(@as(usize, 2), t.calls.items.len);
+}
+
+test "onToolCall: a write bars later pre-execution, and github writes never race" {
+    const saved_io = io_global;
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    io_global = threaded.io();
+    defer io_global = saved_io;
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    const saved_hooks = hooks_set;
+    const saved_rules = perm_rules;
+    hooks_set = .{};
+    perm_rules = .{};
+    defer {
+        hooks_set = saved_hooks;
+        perm_rules = saved_rules;
+    }
+    var t = TurnCtx{ .m = &m };
+    defer t.deinit();
+    // A plain read before any write is admitted.
+    onToolCall(@ptrCast(&t), "w1", "read", "{\"path\":\"AGENTS.md\"}");
+    try std.testing.expectEqual(@as(usize, 1), t.pre.items.len);
+    // The write itself is never admitted, and bars everything after it.
+    onToolCall(@ptrCast(&t), "w2", "edit", "{\"path\":\"AGENTS.md\",\"old\":\"a\",\"new\":\"b\"}");
+    try std.testing.expectEqual(@as(usize, 1), t.pre.items.len);
+    onToolCall(@ptrCast(&t), "w3", "read", "{\"path\":\"AGENTS.md\"}");
+    try std.testing.expectEqual(@as(usize, 1), t.pre.items.len);
+    // A mutating github op is a write by SYLLABLE (read_only flag says
+    // otherwise) — it must neither race (no dialog would ever show) nor
+    // be admitted.
+    onToolCall(@ptrCast(&t), "w4", "github", "{\"operation\":\"pr_create\",\"owner\":\"o\",\"repo\":\"r\",\"title\":\"t\"}");
+    try std.testing.expectEqual(@as(usize, 1), t.pre.items.len);
 }

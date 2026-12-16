@@ -4,15 +4,17 @@
 const std = @import("std");
 const resultcap = @import("resultcap.zig");
 
-pub var max_result_bytes: usize = 400_000;
 pub var summary_max_len: usize = 50;
 pub var preview_bytes: usize = 2 * 1024;
 
 /// The per-tool and per-message caps live in `resultcap` (the single cap
-/// layer); this store only owns what persistence adds: how much of an
-/// oversized result is written to disk (`max_result_bytes`), the preview size
-/// shown to the model (`preview_bytes`) and the stored-summary length
-/// (`summary_max_len`).
+/// layer); this store only owns what persistence adds: the FULL oversized
+/// result is written to disk (no silent tail truncation — a stored path
+/// that does not hold the whole result is a lie the model cannot detect),
+/// the preview size shown to the model (`preview_bytes`) and the
+/// stored-summary length (`summary_max_len`). Files are named by the
+/// sanitized tool-call id, never a session counter: a counter resets on
+/// resume and would overwrite results older messages still point to.
 const tool_results_subdir: []const u8 = "tool-results";
 // Keep the historical "read the part you need" phrase: compaction/tests and
 // old sessions extract the path by matching it.
@@ -41,22 +43,21 @@ pub fn sessionToolResultsDir(arena: std.mem.Allocator, session_path: []const u8)
 }
 
 /// Stores an oversized result in the session's tool-results directory.
-/// `session_path` is the session JSONL path; results are isolated per session.
+/// `session_path` is the session JSONL path; results are isolated per
+/// session. `key` is the tool-call id (sanitized into the file name), so
+/// the same call always lands on the same path across resumes.
 pub fn storeResult(
     arena: std.mem.Allocator,
     io: ?std.Io,
     session_path: []const u8,
-    index: usize,
+    key: []const u8,
     result: []const u8,
 ) Stored {
     if (result.len <= resultcap.default_max_result_chars) {
         return .{ .text = result, .cut = false, .stored = false };
     }
 
-    var to_store: []const u8 = result;
-    if (result.len > max_result_bytes) {
-        to_store = result[0..max_result_bytes];
-    }
+    const to_store: []const u8 = result;
 
     const tool_dir = sessionToolResultsDir(arena, session_path) catch {
         return capResultFallback(arena, result);
@@ -69,8 +70,15 @@ pub fn storeResult(
         const cwd = std.Io.Dir.cwd();
         _ = cwd.createDirPathStatus(io_val, tool_dir, @fromBackingInt(@intCast(0o700))) catch {};
 
-        const file_name = std.fmt.allocPrint(arena, "{d}.txt", .{index}) catch {
-            return capResultFallback(arena, result);
+        const file_name = blk: {
+            var name: std.ArrayList(u8) = .empty;
+            for (key) |c| {
+                const ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '_';
+                name.append(arena, if (ok) c else '_') catch return capResultFallback(arena, result);
+            }
+            if (name.items.len == 0) name.appendSlice(arena, "result") catch return capResultFallback(arena, result);
+            name.appendSlice(arena, ".txt") catch return capResultFallback(arena, result);
+            break :blk name.toOwnedSlice(arena) catch return capResultFallback(arena, result);
         };
         const file_path = std.fs.path.join(arena, &.{ tool_dir, file_name }) catch {
             return capResultFallback(arena, result);
@@ -86,7 +94,9 @@ pub fn storeResult(
         fw.interface.flush() catch {};
         file.close(io_val);
 
-        const preview = if (to_store.len > preview_bytes) to_store[0..preview_bytes] else to_store;
+        // UTF-8-safe preview: a raw byte cut can end mid-character, and
+        // the preview goes straight onto the wire.
+        const preview = to_store[0..resultcap.validPrefixBytes(to_store, preview_bytes)];
         var out: std.ArrayList(u8) = .empty;
         out.appendSlice(arena, preview) catch return capResultFallback(arena, result);
         out.appendSlice(arena, "\n") catch return capResultFallback(arena, result);
@@ -176,7 +186,7 @@ test "storeResult: under cap returns text untouched, not stored" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const result = "small result";
-    const out = storeResult(arena, null, "sessions/zode-s1.jsonl", 1, result);
+    const out = storeResult(arena, null, "sessions/zode-s1.jsonl", "1", result);
     try std.testing.expectEqualStrings(result, out.text);
     try std.testing.expect(!out.cut);
     try std.testing.expect(!out.stored);
@@ -192,7 +202,7 @@ test "storeResult: over cap falls back to inline truncation when no Io handle" {
     for (&big, 0..) |*b, i| b.* = @intCast('A' + (i % 26));
     const result = big[0..];
 
-    const out = storeResult(arena, null, "sessions/zode-s1.jsonl", 1, result);
+    const out = storeResult(arena, null, "sessions/zode-s1.jsonl", "1", result);
     try std.testing.expect(out.cut);
     try std.testing.expect(!out.stored);
     try std.testing.expect(out.path == null);
@@ -214,7 +224,7 @@ test "storeResult: hard cap truncates before writing" {
     for (&giant) |*b| b.* = 'Z';
     const result = giant[0..];
 
-    const out = storeResult(arena, null, "sessions/zode-s1.jsonl", 2, result);
+    const out = storeResult(arena, null, "sessions/zode-s1.jsonl", "2", result);
     try std.testing.expect(out.cut);
     try std.testing.expect(!out.stored);
     try std.testing.expect(out.path == null);
@@ -230,8 +240,8 @@ test "storeResult: unique index never collides" {
     for (&big, 0..) |*b, i| b.* = @intCast('A' + (i % 26));
     const result = big[0..];
 
-    const a = storeResult(arena, null, "sessions/zode-s1.jsonl", 1, result);
-    const b = storeResult(arena, null, "sessions/zode-s1.jsonl", 2, result);
+    const a = storeResult(arena, null, "sessions/zode-s1.jsonl", "1", result);
+    const b = storeResult(arena, null, "sessions/zode-s1.jsonl", "2", result);
     // With no Io handle, both fall back to inline truncation: same behaviour,
     // but both are cut and neither is stored.
     try std.testing.expect(a.cut);
@@ -240,6 +250,42 @@ test "storeResult: unique index never collides" {
     try std.testing.expect(!b.stored);
     try std.testing.expect(a.path == null);
     try std.testing.expect(b.path == null);
+}
+
+test "storeResult: the full result is persisted under the call key, preview is UTF-8 safe" {
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const root = "/tmp/opencode/zode-toolstore-test";
+    std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // 500k result whose 2048-byte preview boundary falls mid-character:
+    // 2047 'a' then a 2-byte 'é' straddling the cut.
+    var big: [500_000]u8 = undefined;
+    @memset(&big, 'Z');
+    @memset(big[0..2047], 'a');
+    big[2047] = 0xC3;
+    big[2048] = 0xA9;
+
+    const out = storeResult(arena, io, root ++ "/zode-t1.jsonl", "call/42:x", big[0..]);
+    try std.testing.expect(out.stored);
+    try std.testing.expect(out.cut);
+    const path = out.path orelse return error.TestUnexpectedResult;
+    // Sanitized call-id name: deterministic across resumes, no counter.
+    try std.testing.expect(std.mem.indexOf(u8, path, "call_42_x.txt") != null);
+    // Preview (everything before the stored notice) is valid UTF-8 and
+    // stops before the straddling character.
+    try std.testing.expect(std.unicode.utf8ValidateSlice(out.text));
+    try std.testing.expect(std.mem.indexOf(u8, out.text, "result stored at") != null);
+    // The whole result is on disk, tail included — no silent truncation.
+    const on_disk = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(600_000)) catch return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 500_000), on_disk.len);
+    try std.testing.expectEqualStrings(big[0..], on_disk);
 }
 
 test "summarize: one line under summary_max_len" {

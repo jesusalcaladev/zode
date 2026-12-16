@@ -16,6 +16,9 @@ const ResultBudget = turn_types.ResultBudget;
 pub const Ctx = struct {
     io: std.Io,
     perm_rules: permrules.Set,
+    /// Any user hooks loaded: parallel workers cannot run hooks, so a
+    /// loaded hook set forces the serial path (which fires them).
+    hooks_loaded: bool = false,
     ask: *const fn (*tui.Model, *session_mod.Session, Call, std.mem.Allocator, *ResultBudget) usize,
     skill: *const fn (*tui.Model, *session_mod.Session, Call, std.mem.Allocator, *ResultBudget) usize,
     review: *const fn (*tui.Model, *session_mod.Session, Call, std.mem.Allocator, *ResultBudget) usize,
@@ -138,6 +141,7 @@ pub fn execToolCalls(m: *tui.Model, s: *session_mod.Session, t: *TurnCtx, ctx: C
         .execOneCall = S.execOneCallW,
         .parallel = pops,
         .perm_rules = sctx.ctx.perm_rules,
+        .hooks_loaded = sctx.ctx.hooks_loaded,
     };
     return tool_exec.execToolCalls(m, s, t, sctx.ctx.io, tcops);
 }

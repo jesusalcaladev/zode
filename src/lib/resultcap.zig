@@ -60,7 +60,7 @@ pub fn capResult(
 /// The largest `n <= max_bytes` such that `text[0..n]` is valid UTF-8.
 /// Never includes a dangling leading byte or a continuation byte without its
 /// lead, so the result is always valid UTF-8.
-fn validPrefixBytes(text: []const u8, max_bytes: usize) usize {
+pub fn validPrefixBytes(text: []const u8, max_bytes: usize) usize {
     var n: usize = 0;
     while (n < text.len) {
         if (n >= max_bytes) break;

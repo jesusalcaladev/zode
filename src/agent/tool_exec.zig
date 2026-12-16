@@ -164,7 +164,15 @@ pub fn runParallelBatch(
             }
             const text = tools_mod.executeTeam(ctx.io, ctx.call.name, ctx.call.args_json, a, &ctx.m.bg, &ctx.m.reads, &ctx.m.tasks, ctx.perm_rules, &ctx.m.team) catch |err| {
                 ctx.out.err = true;
-                ctx.out.text = @constCast(@errorName(err));
+                // The same described error the serial path sends the model
+                // (what failed + the remedy), not the raw error name: in a
+                // parallel batch the model acts on this text alone.
+                if (ctx.m.allocator.dupe(u8, tools_mod.describeError(a, err, ctx.call.name, ctx.call.args_json))) |described| {
+                    ctx.out.text = described;
+                    ctx.out.owned = true;
+                } else |_| {
+                    ctx.out.text = @constCast(@errorName(err));
+                }
                 ctx.out.ms = elapsedMs(ctx.io, call_t0);
                 paint(ctx, a, null);
                 return;
@@ -226,7 +234,10 @@ pub fn runParallelBatch(
             m.pushToolDone(call.name, summary, r.ms, r.text, !r.err and !tool_summaries.resultIsFailure(call.name, r.text));
         }
         ops.capStoreAppendToolResult(ops.ctx, call.id, call.name, r.text, arena, budget);
-        if (!r.err) m.allocator.free(r.text);
+        // Success text is a fresh dupe (free always); error text is a
+        // static name UNLESS the worker described it (owned) — free
+        // exactly the owned ones, never the static name.
+        if (!r.err or r.owned) m.allocator.free(r.text);
     }
 
     const total_ms = elapsedMs(io, t0);
@@ -271,6 +282,9 @@ pub const ToolCallsOps = struct {
     execOneCall: *const fn (*anyopaque, *tui.Model, *session_mod.Session, TurnCtx.Call, std.mem.Allocator, *usize, *ResultBudget) usize,
     parallel: ParallelOps,
     perm_rules: permrules.Set,
+    /// Any user hooks loaded: parallel workers cannot run hooks, so a
+    /// loaded hook set forces the serial path (which fires them).
+    hooks_loaded: bool = false,
 };
 
 pub const cancelled_result = "cancelled by the user (ESC) before the tool ran";
@@ -287,6 +301,27 @@ pub fn appendCancelledResults(s: *session_mod.Session, calls: []const TurnCtx.Ca
         n += 1;
     }
     return n;
+}
+
+/// Whether a call may run in a parallel worker batch. Workers call
+/// `executeTeam` directly — no dialog, no hooks — so only a call the
+/// serial path would run WITHOUT either is clean: no hooks loaded at all,
+/// no deny/ask rule on the tool or anywhere in its permission union, and
+/// no risky path. Anything else takes the serial path, which asks and
+/// fires hooks exactly as it always has.
+pub fn parallelClean(hooks_loaded: bool, rules: permrules.Set, call: TurnCtx.Call, arena: std.mem.Allocator) bool {
+    if (hooks_loaded) return false;
+    const subjects = tools_registry.callSubjects(call.name, call.args_json, arena);
+    if (permDecisionWithPolicy(rules, call.name, subjects)) |d| {
+        if (d.action != .allow) return false;
+    }
+    for (tools_registry.callPermissionTools(call.name, call.args_json, arena)) |pt| {
+        if (!tools_registry.needsPermission(pt)) continue;
+        const d = permDecisionWithPolicy(rules, pt, subjects) orelse return false;
+        if (d.action != .allow) return false;
+    }
+    if (tools_registry.riskyPaths(call.name, call.args_json, arena).len > 0) return false;
+    return true;
 }
 
 pub fn execToolCalls(
@@ -383,7 +418,21 @@ pub fn execToolCalls(
         var batch: usize = i;
         while (batch < t.calls.items.len and tools_mod.isParallelSafe(t.calls.items[batch].name)) batch += 1;
 
-        if (batch - i > 1) {
+        // A parallel-safe RUN only goes parallel when every call in it is
+        // preflight-clean (no dialog would be skipped, no hook bypassed).
+        // One unclean call sends the whole run through the serial path,
+        // one call at a time, results still in order.
+        var run_clean = batch - i > 1;
+        if (run_clean) {
+            for (t.calls.items[i..batch]) |c| {
+                if (!parallelClean(ops.hooks_loaded, ops.perm_rules, c, arena)) {
+                    run_clean = false;
+                    break;
+                }
+            }
+        }
+
+        if (run_clean) {
             const n = runParallelBatch(m, s, t, i, batch, arena, &budget, io, ops.perm_rules, ops.parallel);
             ran += n.ok;
             denied += n.denied;
@@ -461,16 +510,14 @@ pub fn capStoreAppendToolResult(
 ) void {
     const tool_cap = tools_registry.resultCap(tool_name);
     var result_text: []const u8 = result;
+    // Spill only capped tools. cap==0 (`read`) is unbounded by design and
+    // is never persisted: spilling it recreated the read→spill→read loop
+    // the unbounded cap exists to avoid. The aggregate budget below still
+    // bounds what reaches the wire. Files are named by call id, so a
+    // resumed session can never overwrite an earlier stored result.
     if (tool_cap != 0 and result.len > tool_cap) {
         if (s.path) |spath| {
-            const stored = toolstore.storeResult(arena, io, spath, s.tool_result_next, result);
-            s.tool_result_next += 1;
-            if (stored.stored) result_text = stored.text;
-        }
-    } else if (tool_cap == 0 and result.len > resultcap.default_max_result_chars) {
-        if (s.path) |spath| {
-            const stored = toolstore.storeResult(arena, io, spath, s.tool_result_next, result);
-            s.tool_result_next += 1;
+            const stored = toolstore.storeResult(arena, io, spath, call_id, result);
             if (stored.stored) result_text = stored.text;
         }
     }
@@ -551,6 +598,32 @@ pub fn permDecisionWithPolicy(perm_rules: permrules.Set, tool: []const u8, subje
     return null;
 }
 
+/// Fires PostToolUseFailure for a failed call and returns the result text
+/// with any hook notes appended (the model sees them; the painted body is
+/// the same text). The subject is the failure text, UTF-8-safely clipped —
+/// hook matchers read it, command hooks do not need the whole result.
+fn firePostToolUseFailure(
+    m: *tui.Model,
+    state: ExecState,
+    call: TurnCtx.Call,
+    text: []const u8,
+    arena: std.mem.Allocator,
+) []const u8 {
+    const trimmed = std.mem.trimStart(u8, text, " \t\r\n");
+    const subject = trimmed[0..resultcap.validPrefixBytes(trimmed, 2000)];
+    const hook_res = hooks_mod.fire(m.allocator, state.hooks_set, .{
+        .event = .PostToolUseFailure,
+        .tool = call.name,
+        .subject = subject,
+    }, state.io) catch return text;
+    defer if (hook_res.len > 0) hooks_mod.freeResults(m.allocator, hook_res);
+    if (hooks_mod.notesText(m.allocator, hook_res) catch null) |note| {
+        defer m.allocator.free(note);
+        return std.fmt.allocPrint(arena, "{s}\n\n[hook note]\n{s}", .{ text, note }) catch text;
+    }
+    return text;
+}
+
 pub fn execOneCall(
     m: *tui.Model,
     s: *session_mod.Session,
@@ -582,6 +655,16 @@ pub fn execOneCall(
         m.plan_write_blocked_this_turn = true;
         ops.pushToolDone(ops.ctx, m, call.name, "blocked by plan mode", 0, tool_exec_policy.read_only_text, false);
         capStoreAppendToolResult(s, state.io, call.id, call.name, tool_exec_policy.read_only_text, arena, budget);
+        return 0;
+    }
+
+    // Schema validation BEFORE any dialog: asking permission for a call
+    // that cannot run wastes the user's decision and teaches the model
+    // that malformed calls get asked about. The message names the field;
+    // the model retries with corrected arguments.
+    if (tools_registry.validateArgsMessage(arena, call.name, call.args_json)) |vmsg| {
+        ops.pushToolDone(ops.ctx, m, call.name, "invalid arguments", 0, vmsg, false);
+        capStoreAppendToolResult(s, state.io, call.id, call.name, vmsg, arena, budget);
         return 0;
     }
 
@@ -720,6 +803,7 @@ pub fn execOneCall(
         // same "failed" pair the catch below paints for a live error.
         res = arena.dupe(u8, pt) catch pt;
         if (state.pre_err) {
+            res = firePostToolUseFailure(m, state, call, res, arena);
             ops.pushToolDone(ops.ctx, m, call.name, "failed", state.pre_ms, res, false);
             s.appendToolResult(call.id, call.name, res) catch {};
             return 0;
@@ -728,8 +812,9 @@ pub fn execOneCall(
         res = tools_mod.executeTeam(state.io, call.name, exec_args, arena, &m.bg, &m.reads, &m.tasks, state.perm_rules, &m.team) catch |err| {
             const ms = elapsedMs(state.io, call_t0);
             const emsg = tools_mod.describeError(arena, err, call.name, call.args_json);
-            ops.pushToolDone(ops.ctx, m, call.name, "failed", ms, emsg, false);
-            s.appendToolResult(call.id, call.name, emsg) catch {};
+            const with_notes = firePostToolUseFailure(m, state, call, emsg, arena);
+            ops.pushToolDone(ops.ctx, m, call.name, "failed", ms, with_notes, false);
+            s.appendToolResult(call.id, call.name, with_notes) catch {};
             return 0;
         };
     }
@@ -767,23 +852,22 @@ pub fn execOneCall(
             diff_shown = true;
         }
     }
+    // PostToolUseFailure classification is presentation-level (the tool's
+    // own result text starts with a failure word), never an invented exit
+    // state. Fired BEFORE painting so hook notes land in the same text the
+    // model and the transcript both see; results are freed (the old code
+    // discarded them unfreed).
+    {
+        const trimmed_res = std.mem.trimStart(u8, res, " \t\r\n");
+        if (std.ascii.startsWithIgnoreCase(trimmed_res, "error") or
+            std.ascii.startsWithIgnoreCase(trimmed_res, "failed") or
+            std.ascii.startsWithIgnoreCase(trimmed_res, "denied"))
+        {
+            res = firePostToolUseFailure(m, state, call, res, arena);
+        }
+    }
     const summary: []const u8 = if (diff_shown) "applied" else ops.toolResultSummary(ops.ctx, call.name, res, arena);
     ops.pushToolDone(ops.ctx, m, call.name, summary, ms, res, !tool_summaries.resultIsFailure(call.name, res));
-    // 50.2: PostToolUseFailure is a separate event from PostToolUse so an
-    // observer can react to failures without parsing the result text itself.
-    // The classification is presentation-level (the tool's own summary),
-    // never an invented exit state.
-    const trimmed_res = std.mem.trimStart(u8, res, " \t\r\n");
-    if (std.ascii.startsWithIgnoreCase(trimmed_res, "error") or
-        std.ascii.startsWithIgnoreCase(trimmed_res, "failed") or
-        std.ascii.startsWithIgnoreCase(trimmed_res, "denied"))
-    {
-        _ = hooks_mod.fire(m.allocator, state.hooks_set, .{
-            .event = .PostToolUseFailure,
-            .tool = call.name,
-            .subject = trimmed_res,
-        }, state.io) catch &[_]hooks_mod.RunResult{};
-    }
     if (ops.filePathOf(ops.ctx, call.args_json, arena)) |pth| {
         if (tool_exec_policy.isWriteTool(call.name)) {
             m.reads.invalidate(pth);
@@ -828,6 +912,24 @@ test "tool_exec: a task batch ends after the consecutive task calls" {
     try std.testing.expectEqual(@as(usize, 2), taskBatchEnd(&calls, 1));
     try std.testing.expectEqual(@as(usize, 4), taskBatchEnd(&calls, 2));
     try std.testing.expectEqual(@as(usize, 4), taskBatchEnd(&calls, 3));
+}
+
+test "parallelClean: hooks, asks and risky paths all force the serial path" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const no_rules = permrules.Set{};
+    const read_call = TurnCtx.Call{ .id = "1", .name = "read", .args_json = "{\"path\":\"src/main.zig\"}" };
+    // Clean: no hooks, no rules, safe path.
+    try std.testing.expect(parallelClean(false, no_rules, read_call, a));
+    // Loaded hooks: workers cannot fire them, so never clean.
+    try std.testing.expect(!parallelClean(true, no_rules, read_call, a));
+    // A risky path (git hook file) forces a decision serially.
+    const risky = TurnCtx.Call{ .id = "2", .name = "read", .args_json = "{\"path\":\".git/hooks/pre-commit\"}" };
+    try std.testing.expect(!parallelClean(false, no_rules, risky, a));
+    // A write-needing tool is never clean without an explicit allow.
+    const write_call = TurnCtx.Call{ .id = "3", .name = "edit", .args_json = "{\"path\":\"src/main.zig\"}" };
+    try std.testing.expect(!parallelClean(false, no_rules, write_call, a));
 }
 
 test "tool_exec: protected paths force a decision even with no matching rule" {

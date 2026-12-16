@@ -17,6 +17,11 @@ pub const TurnCtx = struct {
     calls: std.ArrayList(Call) = .empty,
     /// Pre-executions started during the stream, in arrival order.
     pre: std.ArrayList(*PreResult) = .empty,
+    /// A write (or a call whose write-ness cannot be ruled out) has been
+    /// seen in this assistant message. Once set, stream-time pre-execution
+    /// stops: a read racing ahead of the write it follows would return
+    /// stale content, and the serial order is the only correct one.
+    seen_write: bool = false,
     /// A tool in flight: its header is already painted and the line has to be
     /// closed.
     tool_open: bool = false,
@@ -108,6 +113,7 @@ pub const TurnCtx = struct {
             gpa.free(c.args_json);
         }
         self.calls.clearRetainingCapacity();
+        self.seen_write = false;
         self.text.clearRetainingCapacity();
         self.reasoning.clearRetainingCapacity();
         self.reasoning_first_ns = 0;

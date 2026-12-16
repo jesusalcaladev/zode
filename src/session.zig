@@ -215,10 +215,6 @@ pub const Session = struct {
     /// Suppress running-summary/meta rewrites during bulk resume replay.
     suppress_summary_update: bool = false,
 
-    /// Next index for a stored tool result (`sessions/<id>/tool-results/<n>.txt`).
-    /// Per session: each session id gets its own tool-results directory, so a
-    /// counter starting at zero never collides within a session.
-    tool_result_next: usize = 0,
     /// Frozen result-cap decisions (34.2): re-applied on every turn/resume for
     /// cache-prefix stability. Persisted as a sidecar next to the session file.
     result_caps: resultcap.Caps = .{},

@@ -11,11 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - cost notice, ranked picker, per-tool summaries, fractional bar (parity) [`4899e2f5`](https://github.com/jesusalcaladev/zode/commit/4899e2f5)
 - search highlight, stash restore, exit arm, sticky guard (tui) [`139005bd`](https://github.com/jesusalcaladev/zode/commit/139005bd)
-- stop-hook notes painted, cache breakpoint on last message, context percents, sticky normalization (parity) [`abb138fc`](https://github.com/jesusalcaladev/zode/commit/abb138fc)
+- stop-hook notes painted, cache breakpoint on last message, context percents, sticky normalization (parity) [`98d7f38a`](https://github.com/jesusalcaladev/zode/commit/98d7f38a)
 
 ### Bug Fixes
 
 - the closing Done card is earned, not automatic (summary) [`118f3416`](https://github.com/jesusalcaladev/zode/commit/118f3416)
+- close pre-execution and parallel-policy bypasses, faithful spill (pipeline) [`d0e63eff`](https://github.com/jesusalcaladev/zode/commit/d0e63eff)
 
 ## [0.9.0] - 2026-12-13
 
