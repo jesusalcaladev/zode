@@ -635,6 +635,32 @@ pub fn buildLinesBase(
         }
     }
 
+    if (para.unseen_divider) {
+        // The inline unseen divider: a full-width rule naming how many
+        // turns arrived since the reader scrolled away, painted as this
+        // paragraph's first row (its height is part of the paragraph's,
+        // measured by layoutOne like any other line).
+        var label_buf: [48]u8 = undefined;
+        const label = std.mem.print(&label_buf, " {d} new message{s} ", .{
+            para.unseen_count,
+            if (para.unseen_count == 1) "" else "s",
+        }) catch " new ";
+        const total_w: usize = width;
+        var full: std.ArrayList(u8) = .empty;
+        if (total_w > label.len) {
+            const left = (total_w - label.len) / 2;
+            const right = total_w - label.len - left;
+            for (0..left) |_| try full.appendSlice(pa, "\u{2500}");
+            try full.appendSlice(pa, label);
+            for (0..right) |_| try full.appendSlice(pa, "\u{2500}");
+        } else {
+            try full.appendSlice(pa, label);
+        }
+        const cells = try pa.alloc(CellRun, 1);
+        cells[0] = .{ .text = full.items, .w = @intCast(@min(total_w, 65535)), .style = theme.line };
+        try lines.insertSlice(pa, 0, &.{.{ .cells = cells, .w = @intCast(@min(total_w, 65535)) }});
+    }
+
     if (lines.items.len == 0) {
         const one = try pa.alloc(PLine, 1);
         one[0] = .{ .cells = &.{}, .w = 0 };

@@ -1129,6 +1129,11 @@ pub const Model = struct {
     /// counter must keep counting while the reader reads, not reset because
     /// the view did not move.
     was_away: bool = false,
+    /// Which paragraph the cached divider state belongs to (see
+    /// layoutWindow): the baseline para index + whether its cached parse
+    /// included the divider row. A flip evicts that parse.
+    divider_cache_para: usize = std.math.maxInt(usize),
+    divider_cache_shown: bool = false,
     /// What the LAST frame painted, published for the `↓ N` indicator and for
     /// the tests. `max_offset - first_visible` is what has to be shown to the
     /// user: the raw offset used to be shown, debt included.
@@ -1822,6 +1827,12 @@ pub const Model = struct {
         /// in clean/compact mode. A paragraph the user asked to see must get a
         /// real height in BOTH the layout tree and the paint loop.
         force_visible: bool = false,
+        /// This paragraph is the first unseen one: its painted block starts
+        /// with the inline unseen divider row. Set per-frame by the layout
+        /// (see layoutWindow) from the reader's scroll state, never stored.
+        unseen_divider: bool = false,
+        /// The unseen count the divider names (valid when unseen_divider).
+        unseen_count: u16 = 0,
         /// The text, or the COMPRESSED text when the paragraph is cold.
         ///
         /// See `is_cold`. A cold paragraph keeps its bytes as `zjsonl`
@@ -5881,6 +5892,38 @@ pub const Model = struct {
         last_visible: usize,
     ) !void {
         self.ensureParaHeights();
+        // Unseen divider state sync: the baseline paragraph carries the
+        // inline divider row while the reader is away and something new
+        // arrived. When the baseline or the shown state flips, evict the
+        // stale cached parse of the affected paragraph(s) so the next
+        // parse includes (or drops) the divider row, height included.
+        {
+            const base = self.unseen_base_para;
+            const want = self.was_away and base < self.paras.items.len and self.unseenTurns() > 0;
+            if (self.divider_cache_para != base or self.divider_cache_shown != want) {
+                const stale = [_]?usize{
+                    if (self.divider_cache_para < self.paras.items.len) self.divider_cache_para else null,
+                    if (base < self.paras.items.len) base else null,
+                };
+                for (stale) |maybe_idx| {
+                    const idx = maybe_idx orelse continue;
+                    var ci: usize = 0;
+                    while (ci < self.seg_cache.items.len) {
+                        if (self.seg_cache.items[ci].para_idx == idx) {
+                            self.evictCached(ci);
+                            break;
+                        }
+                        ci += 1;
+                    }
+                }
+                self.divider_cache_para = base;
+                self.divider_cache_shown = want;
+            }
+            if (base < self.paras.items.len) {
+                self.paras.items[base].unseen_divider = want;
+                self.paras.items[base].unseen_count = @intCast(@min(self.unseenTurns(), 65535));
+            }
+        }
         self.layout_iters = 0;
         self.layout_overflow = false;
         self.frame_counter += 1;
@@ -13994,6 +14037,14 @@ pub fn drawNewMessagesPill(
     const unseen = self.unseenTurns();
     if (unseen == 0) return;
     if (history_h < 2 or width < 20) return;
+    // When the inline divider itself is on screen, the pill has nothing
+    // left to say — two counters for one fact read as a bug.
+    if (self.was_away and self.unseen_base_para < self.paras.items.len and
+        self.unseen_base_para < self.para_heights.items.len)
+    {
+        const base_row = self.heightPrefix(self.unseen_base_para);
+        if (base_row >= self.first_visible and base_row < self.first_visible + history_h) return;
+    }
 
     var buf: [32]u8 = undefined;
     const label = if (unseen == 1)

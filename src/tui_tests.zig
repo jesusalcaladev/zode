@@ -8530,6 +8530,53 @@ test "unseen: tool-only arrivals while away floor the counter at one" {
     try std.testing.expectEqual(@as(usize, 1), m.unseenTurns());
 }
 
+test "unseen: an inline divider row names the arrivals at the baseline paragraph" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    agent.setAnswering("");
+    agent.cur_model = "";
+
+    var i: usize = 0;
+    while (i < 20) : (i += 1) {
+        m.pushKind(.assistant, "an answer with enough text to be its own row");
+    }
+    _ = try drawTest(&m, arena, 100, 30);
+    // Scroll away: the baseline is paragraph 20 (the next one to arrive).
+    m.scrollBy(5);
+    try std.testing.expect(!m.follow_bottom);
+    try std.testing.expect(m.was_away);
+    try std.testing.expectEqual(@as(usize, 20), m.unseen_base_para);
+
+    // Twenty answers arrive while away. The first of them carries the
+    // divider, now mid-history; the reader scrolls down to it (not to the
+    // bottom) and the divider names the whole unseen run inline.
+    m.pushKind(.assistant, "the unseen answer body");
+    var k: usize = 0;
+    while (k < 19) : (k += 1) {
+        m.pushInfoFmt("later arrival {d}", .{k});
+        m.pushKind(.assistant, "a later answer with enough text to fill its row");
+    }
+    _ = try drawTest(&m, arena, 100, 30);
+    try std.testing.expectEqual(@as(usize, 20), m.unseenTurns());
+
+    m.scrollTo(m.heightPrefix(20));
+    try std.testing.expect(!m.follow_bottom);
+
+    const s = try drawTest(&m, arena, 100, 30);
+    var buf: [512]u8 = undefined;
+    var found_divider = false;
+    var r: u16 = 0;
+    while (r < s.size.height) : (r += 1) {
+        const row = rowText(s, r, &buf);
+        if (std.mem.indexOf(u8, row, "\u{2500}") != null and std.mem.indexOf(u8, row, "20 new messages") != null) found_divider = true;
+    }
+    try std.testing.expect(found_divider);
+    try std.testing.expect(findRow(s, "the unseen answer body") != null);
+}
+
 test "reasoning: a long block keeps its full text behind the folded header" {
     var m = Model.init(std.testing.allocator);
     defer m.deinit();
