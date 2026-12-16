@@ -19,7 +19,10 @@ pub fn handleRunOneTurnLoopError(m: *tui.Model, err: anyerror, iterations: usize
     }
     ops.reportErr(m, err);
     ops.notePoolState(m);
-    return .{ .iterations = iterations, .capped = false, .reason = .done };
+    // A stream error is a FAILURE, not a natural end: bench, the summary
+    // card and analytics must be able to tell "the model died" from "the
+    // model finished". (This used to report `.done`.)
+    return .{ .iterations = iterations, .capped = false, .reason = .failed };
 }
 
 pub const FinishOps = struct {
@@ -50,6 +53,32 @@ pub fn finishAgentLoopOutcome(
         .capped = capped.*,
         .reason = reason.*,
     };
+}
+
+test "a stream error ends the turn as failed, a cancel as cancelled" {
+    const t = @import("std").testing;
+    var m = tui.Model.init(t.allocator);
+    defer m.deinit();
+    const C = struct {
+        var stopped: usize = 0;
+        var reported: bool = false;
+        fn pushStopped(_: *tui.Model) void {
+            stopped += 1;
+        }
+        fn reportErr(_: *tui.Model, _: anyerror) void {
+            reported = true;
+        }
+        fn notePool(_: *tui.Model) void {}
+    };
+    C.stopped = 0;
+    C.reported = false;
+    const ops: ErrorOps = .{ .pushStopped = C.pushStopped, .reportErr = C.reportErr, .notePoolState = C.notePool };
+    const failed = handleRunOneTurnLoopError(&m, error.ServerError, 2, ops);
+    try t.expectEqual(taskloop.StopReason.failed, failed.reason);
+    try t.expect(C.reported);
+    const cancelled = handleRunOneTurnLoopError(&m, error.Cancelled, 2, ops);
+    try t.expectEqual(taskloop.StopReason.cancelled, cancelled.reason);
+    try t.expectEqual(@as(usize, 1), C.stopped);
 }
 
 test "a gate-exhausted turn still gets its closing call under the hard wall" {

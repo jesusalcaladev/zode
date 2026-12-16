@@ -10,6 +10,16 @@ const loop_success = @import("loop_success.zig");
 
 pub const TurnOutcome = agent_types.TurnOutcome;
 
+/// Why the last iteration continued (or how the turn started). Recorded at
+/// every continue site so a turn's shape is observable after the fact —
+/// bench/analytics and tests can name the path, not just the outcome.
+pub const Transition = enum {
+    turn_start,
+    next_turn,
+    guard_continue,
+    goal_contract_continue,
+};
+
 pub const State = struct {
     iterations: usize = 0,
     limit: usize,
@@ -21,6 +31,7 @@ pub const State = struct {
     policy: ?taskloop.Policy = null,
     last_mark: ?loop_evidence.LoopMark = null,
     reason: taskloop.StopReason = .done,
+    transition: Transition = .turn_start,
 };
 
 pub const InitOps = struct {
@@ -85,12 +96,18 @@ pub fn run(m: *tui.Model, user_text: []const u8, ops: RunOps) TurnOutcome {
             &st.plan_gate_asks,
             &st.reason,
         )) {
-            .continue_loop => continue,
+            .continue_loop => {
+                st.transition = if (again) .next_turn else .guard_continue;
+                continue;
+            },
             .break_loop => break,
             .proceed => {
                 switch (ops.applyGoalContractAndEnd(m, &st.reason)) {
                     .proceed => {},
-                    .continue_loop => continue,
+                    .continue_loop => {
+                        st.transition = .goal_contract_continue;
+                        continue;
+                    },
                     .break_loop => break,
                 }
             },

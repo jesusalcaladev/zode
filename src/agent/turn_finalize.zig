@@ -79,12 +79,29 @@ pub fn run(
     const partial = isTruncatedFinish(finish);
     if (partial) ops.setStatusWithZo(m, .warn, "Interrupted");
 
+    if (tstate.calls.items.len > 0) {
+        // A tool-bearing iteration made real progress: the truncation
+        // recovery budget refills instead of being spent by an earlier cut.
+        m.truncation_continuations = 0;
+    }
+
     if (tstate.calls.items.len == 0) {
         // A truncated reply used to fall through the nudges (they all require
         // empty or very short text) and be reported as `done`, leaving the
-        // user with half a sentence. Continue it instead, at most twice so a
-        // provider that always truncates cannot spin the loop forever.
-        if (partial and m.truncation_continuations < 2) {
+        // user with half a sentence. Recovery, in order: FIRST escalate
+        // the output cap once (the same continuation, but with 64k of
+        // headroom — most truncations are a too-small cap meeting a long
+        // answer, not a model that cannot finish), THEN up to three plain
+        // resume continuations. Bounded so a provider that always
+        // truncates cannot spin the loop forever.
+        if (partial and !m.max_output_escalated) {
+            m.max_output_escalated = true;
+            m.output_cap_override = 65536;
+            ops.appendHarnessPrompt(m, "Your last reply was cut off at the output limit. Continue exactly where you stopped and finish it in this same turn; do not repeat what you already wrote.");
+            ops.refreshContextUsage(m);
+            return true;
+        }
+        if (partial and m.truncation_continuations < 3) {
             m.truncation_continuations += 1;
             ops.appendHarnessPrompt(m, "Your last reply was cut off at the output limit. Continue exactly where you stopped and finish it in this same turn; do not repeat what you already wrote.");
             ops.refreshContextUsage(m);
@@ -135,6 +152,106 @@ pub fn run(
     try ops.execToolCalls(m, s, tstate);
     ops.refreshContextUsage(m);
     return true;
+}
+
+const fin_stub = struct {
+    var prompts: usize = 0;
+    var execs: usize = 0;
+    fn noopTps(_: usize, _: i128, _: u32) void {}
+    fn noopUsage(_: *tui.Model, _: chat.Usage, _: chat.ProviderKind, _: []const u8) void {}
+    fn noCallsJson(_: std.mem.Allocator, _: []const TurnCtx.Call) ?[]const u8 {
+        return null;
+    }
+    fn countPrompt(_: *tui.Model, _: []const u8) void {
+        prompts += 1;
+    }
+    fn noopRefresh(_: *tui.Model) void {}
+    fn noImpl(_: []const u8) bool {
+        return false;
+    }
+    fn zero() usize {
+        return 0;
+    }
+    fn zeroMs(_: i128) u64 {
+        return 0;
+    }
+    fn noopStatus(_: *tui.Model, _: tui.StatusKind, _: []const u8) void {}
+    fn countExec(_: *tui.Model, _: *session_mod.Session, _: *TurnCtx) anyerror!void {
+        execs += 1;
+    }
+    fn ops() Ops {
+        return .{
+            .finishTps = noopTps,
+            .recordSessionUsage = noopUsage,
+            .toolCallsJsonFromCalls = noCallsJson,
+            .appendHarnessPrompt = countPrompt,
+            .refreshContextUsage = noopRefresh,
+            .userWantsImplementation = noImpl,
+            .filesWrittenCount = zero,
+            .toolsRunCount = zero,
+            .elapsedMs = zeroMs,
+            .setStatusWithZo = noopStatus,
+            .execToolCalls = countExec,
+        };
+    }
+};
+
+test "truncation: first cut escalates the cap, then three resumes, then it stops" {
+    const providers = @import("../lib/providers.zig");
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    var s = session_mod.Session.init(std.testing.allocator);
+    defer s.deinit();
+    const oc = providers.byId("opencode").?;
+    const pick: Target = .{ .def = oc, .model = "m", .kind = .openai, .base_url = oc.base_url, .key = null };
+    fin_stub.prompts = 0;
+    fin_stub.execs = 0;
+
+    const mkTurn = struct {
+        fn f(gpa: std.mem.Allocator, m_: *tui.Model) TurnCtx {
+            var t = TurnCtx{ .m = m_ };
+            t.text.appendSlice(gpa, "half a sen") catch {};
+            @memcpy(t.finish[0..6], "length");
+            t.finish_len = 6;
+            return t;
+        }
+    }.f;
+
+    // First truncation: escalate (cap raised), no continuation spent.
+    {
+        var t = mkTurn(std.testing.allocator, &m);
+        defer t.deinit();
+        try std.testing.expect(try run(&m, std.testing.allocator, &s, &t, pick, "hi", 0, 0, fin_stub.ops()));
+        try std.testing.expect(m.max_output_escalated);
+        try std.testing.expectEqual(@as(u32, 65536), m.output_cap_override);
+        try std.testing.expectEqual(@as(u8, 0), m.truncation_continuations);
+    }
+    // Three plain resumes, then the turn is allowed to end.
+    var i: usize = 0;
+    while (i < 3) : (i += 1) {
+        var t = mkTurn(std.testing.allocator, &m);
+        defer t.deinit();
+        try std.testing.expect(try run(&m, std.testing.allocator, &s, &t, pick, "hi", 0, 0, fin_stub.ops()));
+    }
+    try std.testing.expectEqual(@as(u8, 3), m.truncation_continuations);
+    {
+        var t = mkTurn(std.testing.allocator, &m);
+        defer t.deinit();
+        try std.testing.expect(!(try run(&m, std.testing.allocator, &s, &t, pick, "hi", 0, 0, fin_stub.ops())));
+    }
+    // A tool-bearing iteration refills the recovery budget.
+    {
+        var t = mkTurn(std.testing.allocator, &m);
+        defer t.deinit();
+        try t.calls.append(std.testing.allocator, .{
+            .id = try std.testing.allocator.dupe(u8, "c1"),
+            .name = try std.testing.allocator.dupe(u8, "read"),
+            .args_json = try std.testing.allocator.dupe(u8, "{}"),
+        });
+        try std.testing.expect(try run(&m, std.testing.allocator, &s, &t, pick, "hi", 0, 0, fin_stub.ops()));
+        try std.testing.expectEqual(@as(u8, 0), m.truncation_continuations);
+        try std.testing.expectEqual(@as(usize, 1), fin_stub.execs);
+    }
 }
 
 test "a reply cut at the output limit is recognised across providers" {

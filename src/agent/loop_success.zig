@@ -8,7 +8,7 @@ pub const LoopFlowAction = loop_end_checks.LoopFlowAction;
 
 pub const Ops = struct {
     applyExitGateCheck: *const fn (*tui.Model, *u8, u8) loop_guards.ExitGateAction,
-    applyStopHookGuard: *const fn (*tui.Model) bool,
+    applyStopHookGuard: *const fn (*tui.Model, *u8, u8) bool,
     applyRepeatGuard: *const fn (*tui.Model, *repeats_mod.Recovery) loop_guards.LoopGuardAction,
     applyNaturalTurnEndChecks: *const fn (*tui.Model, *u8, *taskloop.StopReason) LoopFlowAction,
 };
@@ -39,7 +39,7 @@ pub fn handle(
         }
 
         // Stop hook may claim the turn only after exit gate passes.
-        if (ops.applyStopHookGuard(m)) return .continue_loop;
+        if (ops.applyStopHookGuard(m, gate_continue_count, gate_continue_limit)) return .continue_loop;
     }
 
     switch (ops.applyRepeatGuard(m, repeat_recovery)) {
@@ -73,7 +73,7 @@ test "the exit gate is not asked mid-work: tool results already continue the loo
             gate += 1;
             return .proceed;
         }
-        fn hookFn(_: *tui.Model) bool {
+        fn hookFn(_: *tui.Model, _: *u8, _: u8) bool {
             hook += 1;
             return false;
         }

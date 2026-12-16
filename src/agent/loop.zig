@@ -3,6 +3,7 @@ const session_mod = @import("../session.zig");
 const models_mod = @import("../lib/models.zig");
 const hooks_mod = @import("../lib/hooks.zig");
 const analytics = @import("../lib/analytics.zig");
+const loop_guards = @import("loop_guards.zig");
 
 pub const harness_pipeline_marker = "[zode-harness:pipeline]";
 
@@ -76,9 +77,16 @@ pub fn endTurn(
     ops: EndTurnOps(Model),
 ) void {
     {
-        const stop_res = hooks_mod.fire(allocator, hooks_set, .{ .event = .Stop }, io) catch &[_]hooks_mod.RunResult{};
-        defer if (stop_res.len > 0) hooks_mod.freeResults(allocator, stop_res);
-        paintStopHookResults(Model, m, allocator, stop_res);
+        // Stop hooks fire ONCE per turn-end attempt: the loop guard fires
+        // (and paints) them before deciding whether the turn may end; this
+        // stamp check keeps the end-of-turn fallback from firing twice.
+        // Paths that reach endTurn without the guard (errors) still paint.
+        if (m.stop_hook_turn != m.bench.turns) {
+            const stop_res = hooks_mod.fire(allocator, hooks_set, .{ .event = .Stop }, io) catch &[_]hooks_mod.RunResult{};
+            defer if (stop_res.len > 0) hooks_mod.freeResults(allocator, stop_res);
+            m.stop_hook_turn = m.bench.turns;
+            loop_guards.paintStopHookResults(m, allocator, stop_res);
+        }
     }
     m.last_turn_end_ns = std.Io.Timestamp.now(io, .real).nanoseconds;
     m.bench.noteTurn(turn_iterations, elapsed_ms, ttft_ms, capped);
@@ -87,60 +95,6 @@ pub fn endTurn(
     ops.finishAutoCheck(m);
     ops.maybeProposeMemories(m);
     ops.pushTurnSummary(m);
-}
-
-/// Surfaces what Stop hooks said. Successful notes aggregate into one
-/// `[stop hook]` paragraph (the same aggregator PostToolUse notes use);
-/// blocked/timed-out/failed hooks each paint a one-line verdict with the
-/// first line of their output. Previously the aggregated note was computed
-/// and thrown away, so a project's Stop hook could speak only to nobody.
-pub fn paintStopHookResults(comptime Model: type, m: *Model, allocator: std.mem.Allocator, results: []const hooks_mod.RunResult) void {
-    if (hooks_mod.notesText(allocator, results) catch null) |note| {
-        defer allocator.free(note);
-        const text = std.fmt.allocPrint(allocator, "[stop hook]\n{s}", .{note}) catch note;
-        if (text.ptr != note.ptr) {
-            defer allocator.free(text);
-            m.pushInfo(text);
-        } else {
-            m.pushInfo(text);
-        }
-    }
-    for (results) |r| {
-        if (!r.ran) continue;
-        const verdict: ?[]const u8 = if (r.blocked) "blocked" else if (r.timed_out) "timed out" else if (r.exit_code != 0) "failed" else null;
-        const word = verdict orelse continue;
-        const src: []const u8 = if (r.output.len > 0) r.output else r.system_message;
-        const line_end = std.mem.indexOfScalar(u8, src, '\n') orelse src.len;
-        const line = src[0..@min(line_end, 160)];
-        if (line.len > 0) {
-            m.pushInfoFmt("stop hook {s}: {s}", .{ word, line });
-        } else {
-            m.pushInfoFmt("stop hook {s}", .{word});
-        }
-    }
-}
-
-test "paintStopHookResults: notes and failures reach the transcript instead of being discarded" {
-    const tui = @import("app").tui;
-    var m = tui.Model.init(std.testing.allocator);
-    defer m.deinit();
-    const results = [_]hooks_mod.RunResult{
-        .{ .ran = true, .output = "remember to update the changelog" },
-        .{ .ran = true, .blocked = true, .output = "tests are red, do not stop\nextra detail" },
-        .{ .ran = true, .exit_code = 3, .output = "lint exploded" },
-        .{ .ran = false },
-    };
-    paintStopHookResults(tui.Model, &m, std.testing.allocator, &results);
-    var joined: std.ArrayList(u8) = .empty;
-    defer joined.deinit(std.testing.allocator);
-    for (m.pending.items) |p| {
-        try joined.appendSlice(std.testing.allocator, p.text);
-        try joined.appendSlice(std.testing.allocator, "\n");
-    }
-    try std.testing.expect(std.mem.indexOf(u8, joined.items, "[stop hook]") != null);
-    try std.testing.expect(std.mem.indexOf(u8, joined.items, "remember to update the changelog") != null);
-    try std.testing.expect(std.mem.indexOf(u8, joined.items, "stop hook blocked: tests are red") != null);
-    try std.testing.expect(std.mem.indexOf(u8, joined.items, "stop hook failed: lint exploded") != null);
 }
 
 /// Internal pipeline/control prompts that must reach the model via the session

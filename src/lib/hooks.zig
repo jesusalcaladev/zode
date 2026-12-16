@@ -137,6 +137,13 @@ pub const MatchCtx = struct {
     subject: []const u8 = "",
     /// Prompt text for UserPromptSubmit.
     prompt: []const u8 = "",
+    /// Raw tool-call arguments JSON (Pre/PostToolUse): what the model sent,
+    /// so a hook can see the actual command/path set, not just the subject.
+    args_json: []const u8 = "",
+    /// The tool_use id this hook context belongs to.
+    tool_use_id: []const u8 = "",
+    /// Tool result text (PostToolUse/PostToolUseFailure).
+    result_text: []const u8 = "",
 };
 
 /// 34.14: hook answer to a permission request (also usable from PreToolUse).
@@ -265,6 +272,14 @@ pub fn freeResults(gpa: std.mem.Allocator, results: []const RunResult) void {
 /// Aggregate: did any PreToolUse hook block, and what's the combined note?
 pub fn blockedReason(gpa: std.mem.Allocator, results: []const RunResult, event: Event) !?[]const u8 {
     if (event != .PreToolUse) return null;
+    return failureReason(gpa, results);
+}
+
+/// The combined failure reason for a finished hook batch (any event):
+/// timed out, denied, or non-zero exit, with each hook's output clipped
+/// into one text. Null when nothing failed. This is what a blocking Stop
+/// hook hands back to the loop.
+pub fn failureReason(gpa: std.mem.Allocator, results: []const RunResult) !?[]const u8 {
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(gpa);
     var blocked = false;
@@ -341,7 +356,14 @@ pub fn updatedInput(results: []const RunResult) ?[]const u8 {
 /// `subject` is usually a shell command, so a hand-rolled `"{s}"` produced
 /// invalid JSON on the first quote or newline.
 pub fn httpPayload(gpa: std.mem.Allocator, ctx: MatchCtx) ![]u8 {
-    const payload = .{ .event = ctx.event.name(), .tool = ctx.tool, .subject = ctx.subject };
+    const payload = .{
+        .event = ctx.event.name(),
+        .tool = ctx.tool,
+        .subject = ctx.subject,
+        .tool_use_id = ctx.tool_use_id,
+        .args_json = ctx.args_json,
+        .result_text = ctx.result_text,
+    };
     return std.json.Stringify.valueAlloc(gpa, payload, .{});
 }
 
@@ -362,20 +384,50 @@ fn runHttp(gpa: std.mem.Allocator, hook: Hook, ctx: MatchCtx, io: ?std.Io) RunRe
     return .{ .ran = true, .exit_code = if (res.status >= 200 and res.status < 300) 0 else 1 };
 }
 
+/// Environment for a command hook: the parent environment (read from
+/// /proc/self/environ on Linux) plus the hook context as ZODE_HOOK_* vars,
+/// so a shell hook can inspect the actual tool args/result instead of only
+/// its exit code and stdout. Null when the context carries no payload —
+/// the historical inherit-environment behavior stays untouched then.
+fn hookEnviron(gpa: std.mem.Allocator, io: std.Io, ctx: MatchCtx) ?std.process.Environ.Map {
+    if (ctx.args_json.len == 0 and ctx.tool_use_id.len == 0 and ctx.result_text.len == 0) return null;
+    var map = std.process.Environ.Map.init(gpa);
+    if (std.Io.Dir.cwd().readFileAlloc(io, "/proc/self/environ", gpa, .limited(1024 * 1024))) |data| {
+        defer gpa.free(data);
+        var it = std.mem.splitScalar(u8, data, 0);
+        while (it.next()) |entry| {
+            if (entry.len == 0) continue;
+            const eq = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
+            map.put(entry[0..eq], entry[eq + 1 ..]) catch {};
+        }
+    } else |_| {
+        map.put("PATH", "/usr/local/bin:/usr/bin:/bin") catch {};
+    }
+    map.put("ZODE_HOOK_EVENT", ctx.event.name()) catch {};
+    map.put("ZODE_HOOK_TOOL", ctx.tool) catch {};
+    map.put("ZODE_HOOK_SUBJECT", ctx.subject) catch {};
+    map.put("ZODE_HOOK_TOOL_USE_ID", ctx.tool_use_id) catch {};
+    map.put("ZODE_HOOK_ARGS_JSON", ctx.args_json) catch {};
+    map.put("ZODE_HOOK_RESULT", ctx.result_text) catch {};
+    return map;
+}
+
 fn runCommand(gpa: std.mem.Allocator, hook: Hook, ctx: MatchCtx, io: ?std.Io) RunResult {
     const io_val = io orelse return .{ .ran = false };
-    _ = ctx;
     // Run via `sh -c` so hooks are shell commands (v1). `timeout_ms` is
     // clamped BEFORE the rounding: `timeout_ms + 999` overflowed u64 for a
     // huge value from the config file (a panic in safe builds).
     const timeout_ms: u64 = clampTimeout(hook.timeout_ms);
     const timeout_s: u64 = @max(@as(u64, 1), (timeout_ms + 999) / 1000);
     const argv = [_][]const u8{ "sh", "-c", hook.command };
+    var hook_env = hookEnviron(gpa, io_val, ctx);
+    defer if (hook_env) |*e| e.deinit();
     const result = std.process.run(gpa, io_val, .{
         .argv = &argv,
         .stdout_limit = .limited(64 * 1024),
         .stderr_limit = .limited(64 * 1024),
         .reserve_amount = 4096,
+        .environ_map = if (hook_env) |*e| e else null,
         .timeout = .{ .duration = .{ .raw = .fromSeconds(@intCast(timeout_s)), .clock = .awake } },
     }) catch |err| {
         const msg = std.fmt.allocPrint(gpa, "hook failed to start: {t}", .{err}) catch dupe(gpa, "hook failed to start");
@@ -722,6 +774,37 @@ test "hooks 34.6: parses additionalContext and updatedInput from JSON stdout" {
     try t.expect(note != null);
     defer t.allocator.free(note.?);
     try t.expect(std.mem.indexOf(u8, note.?, "remember this") != null);
+}
+
+test "hooks: command hooks receive the tool context as ZODE_HOOK_* env vars" {
+    const io = std.testing.io;
+    var env_hooks = [_]Hook{
+        .{ .event = .PostToolUse, .matcher = "write", .command = "printf '%s|%s' \"$ZODE_HOOK_TOOL_USE_ID\" \"$ZODE_HOOK_ARGS_JSON\"", .timeout_ms = 5000 },
+    };
+    var env_set = Set.init(&env_hooks);
+    const res = try fire(t.allocator, &env_set, .{
+        .event = .PostToolUse,
+        .tool = "write",
+        .subject = "src/a.zig",
+        .args_json = "{\"path\":\"src/a.zig\"}",
+        .tool_use_id = "call-9",
+        .result_text = "written",
+    }, io);
+    defer freeResults(t.allocator, res);
+    try t.expectEqual(@as(usize, 1), res.len);
+    try t.expect(res[0].ran);
+    try t.expectEqualStrings("call-9|{\"path\":\"src/a.zig\"}", std.mem.trim(u8, res[0].output, " \t\r\n"));
+    // The HTTP payload carries the same fields as JSON.
+    const payload = try httpPayload(t.allocator, .{
+        .event = .PreToolUse,
+        .tool = "bash",
+        .subject = "ls",
+        .args_json = "{\"command\":\"ls\"}",
+        .tool_use_id = "c1",
+    });
+    defer t.allocator.free(payload);
+    try t.expect(std.mem.indexOf(u8, payload, "\"tool_use_id\":\"c1\"") != null);
+    try t.expect(std.mem.indexOf(u8, payload, "command") != null);
 }
 
 test "hooks 34.6: PreToolUse updatedInput and permissionDecision deny" {

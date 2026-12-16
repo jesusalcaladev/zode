@@ -8,6 +8,10 @@ const cost_mod = @import("../lib/cost.zig");
 
 pub const LoopFlowAction = enum { proceed, continue_loop, break_loop };
 
+fn noOutputTokens(_: *const tui.Model) u64 {
+    return 0;
+}
+
 pub const Ops = struct {
     appendHarnessPrompt: *const fn (*tui.Model, []const u8) void,
     pushError: *const fn (*tui.Model, []const u8) void,
@@ -23,6 +27,9 @@ pub const Ops = struct {
     turnCostUsd: *const fn (*const tui.Model) f64,
     /// Whether the turn passed its declared wall-clock deadline.
     turnDeadlineExceeded: *const fn (*const tui.Model) bool,
+    /// Output tokens produced this turn so far (the token-budget curve's
+    /// measure; meaningful even when the model is unpriced).
+    turnOutputTokens: *const fn (*const tui.Model) u64 = noOutputTokens,
 };
 
 pub fn applyGoalContractAndEnd(
@@ -130,6 +137,7 @@ pub fn applyLoopV2BudgetCheckpoint(
         // The ceilings the turn declared, measured fresh at every checkpoint:
         // spend from priced usage, deadline from the turn's own clock.
         p.cost_usd = ops.turnCostUsd(m);
+        p.output_tokens = ops.turnOutputTokens(m);
         p.deadline_exceeded = ops.turnDeadlineExceeded(m);
         p.note(iterations, changed);
         last_mark.* = mark;
@@ -147,6 +155,11 @@ pub fn applyLoopV2BudgetCheckpoint(
                     break :blk std.fmt.bufPrint(&budget_note, " Budget so far: {s} of {s}.", .{
                         cost_mod.formatUsd(&spent_buf, p.cost_usd),
                         cost_mod.formatUsd(&cap_buf, p.budget.budget_usd),
+                    }) catch "";
+                } else if (p.budget.budget_tokens > 0 and p.output_tokens > 0) blk: {
+                    break :blk std.fmt.bufPrint(&budget_note, " Token budget so far: ~{d}k of ~{d}k output tokens.", .{
+                        @divTrunc(p.output_tokens + 500, 1000),
+                        @divTrunc(p.budget.budget_tokens + 500, 1000),
                     }) catch "";
                 } else "";
                 const prompt = std.fmt.allocPrint(

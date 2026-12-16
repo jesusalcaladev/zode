@@ -96,6 +96,15 @@ pub fn costNoticeUsd(ctx: Ctx) f64 {
     return if (std.math.isFinite(v) and v > 0) v else 0;
 }
 
+/// Declared per-turn OUTPUT-token budget (`ZODE_TOKEN_BUDGET`), 0 = none.
+/// The token twin of `turnBudgetUsd`: unlike USD it means something for
+/// unpriced/free models, whose spend stays 0 and whose cost curve is inert.
+pub fn turnBudgetTokens(ctx: Ctx) u64 {
+    const raw = ctx.env_get(ctx.env, "ZODE_TOKEN_BUDGET") orelse return 0;
+    const v = std.fmt.parseInt(u64, raw, 10) catch return 0;
+    return v;
+}
+
 /// Declared per-turn wall-clock ceiling (`ZODE_TURN_DEADLINE_S`), 0 = none.
 pub fn turnDeadlineS(ctx: Ctx) u64 {
     return loopEnvUsize(ctx, "ZODE_TURN_DEADLINE_S", 0);
@@ -114,6 +123,7 @@ pub fn adjustForKind(ctx: Ctx, b: *taskloop.Budget, kind: taskloop.Kind) void {
 
 fn applyTurnCeilings(ctx: Ctx, b: *taskloop.Budget) void {
     b.budget_usd = turnBudgetUsd(ctx);
+    b.budget_tokens = turnBudgetTokens(ctx);
     b.deadline_s = @intCast(turnDeadlineS(ctx));
 }
 
@@ -188,6 +198,19 @@ test "costNoticeUsd: unset is the $5 default, declared values gate it" {
     try std.testing.expectEqual(@as(f64, 0), costNoticeUsd(stubCtx(&map, &override)));
     try map.put("ZODE_COST_NOTICE_USD", "soon");
     try std.testing.expectEqual(@as(f64, 0), costNoticeUsd(stubCtx(&map, &override)));
+}
+
+test "turnBudgetTokens: unset and malformed are none, declared parses" {
+    var map = std.process.Environ.Map.init(std.testing.allocator);
+    defer map.deinit();
+    var override: usize = 0;
+    try std.testing.expectEqual(@as(u64, 0), turnBudgetTokens(stubCtx(&map, &override)));
+    try map.put("ZODE_TOKEN_BUDGET", "250000");
+    try std.testing.expectEqual(@as(u64, 250_000), turnBudgetTokens(stubCtx(&map, &override)));
+    try map.put("ZODE_TOKEN_BUDGET", "soon");
+    try std.testing.expectEqual(@as(u64, 0), turnBudgetTokens(stubCtx(&map, &override)));
+    try map.put("ZODE_TOKEN_BUDGET", "-5");
+    try std.testing.expectEqual(@as(u64, 0), turnBudgetTokens(stubCtx(&map, &override)));
 }
 
 test "loopV2: off, 0 and false disable the task-scoped loop" {

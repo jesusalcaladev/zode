@@ -946,6 +946,9 @@ pub const Model = struct {
     /// tool dumps beyond the recent few are elided before it. 0 = no turn
     /// has ended yet. Written by the loop's end-of-turn hook.
     last_turn_end_ns: i128 = 0,
+    /// Bench turn count at which Stop hooks last fired (the guard and the
+    /// end-of-turn painter share one firing per turn). maxInt = never.
+    stop_hook_turn: u64 = std.math.maxInt(u64),
     /// Nanoseconds the user spent deciding this turn (permission and
     /// question dialogs), accumulated at the two wait choke points and
     /// stored atomic because the paint thread's clock reads it while the
@@ -1050,6 +1053,13 @@ pub const Model = struct {
     /// at its output limit. Bounded so a provider that always truncates cannot
     /// spin the loop forever.
     truncation_continuations: u8 = 0,
+    /// Max-output escalation spent this turn: the first truncation raises
+    /// the request cap (see `output_cap_override`) before plain resume
+    /// continuations are spent. Reset per turn.
+    max_output_escalated: bool = false,
+    /// Per-turn output cap override (0 = provider/model default). Set by
+    /// the truncation escalate; read when the request body is built.
+    output_cap_override: u32 = 0,
     /// Set true when a real allocation failure stopped stream_buf growth.
     stream_truncated: bool = false,
 

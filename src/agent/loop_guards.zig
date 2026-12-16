@@ -1,5 +1,6 @@
 const std = @import("std");
 const tui = @import("app").tui;
+const hooks_mod = @import("../lib/hooks.zig");
 const goal_mod = @import("../lib/goal.zig");
 const repeats_mod = @import("../lib/repeat_guard.zig");
 const review_mod = @import("../lib/review.zig");
@@ -28,16 +29,65 @@ pub const UiOps = struct {
     /// owe suite+review evidence — unless it actually wrote a lot, in which
     /// case the classification was wrong and the size rule overrides it.
     isProbeTurn: *const fn () bool,
+    /// The project's hook set, for the Stop guard. Null (tests, headless
+    /// seams) disables the guard entirely.
+    hooks_set: ?*hooks_mod.Set = null,
 };
 
-/// Stop hook guard: may claim the turn only after exit gate passes.
-pub fn applyStopHookGuard(m: *tui.Model, ops: UiOps) bool {
-    if (m.auto_check.stopHookCheck("turn_end", m.allocator)) |refusal| {
-        ops.pushError(m, refusal);
-        ops.appendHarnessPrompt(m, "The harness will not end this turn yet: a stop hook is in force. Resolve it and end the turn, or remove the hook.");
-        return true; // continue loop
+/// Surfaces what Stop hooks said: successful notes aggregate into one
+/// `[stop hook]` paragraph; blocked/timed-out/failed hooks each paint a
+/// one-line verdict with the first line of their output.
+pub fn paintStopHookResults(m: *tui.Model, allocator: std.mem.Allocator, results: []const hooks_mod.RunResult) void {
+    if (hooks_mod.notesText(allocator, results) catch null) |note| {
+        defer allocator.free(note);
+        const text = std.fmt.allocPrint(allocator, "[stop hook]\n{s}", .{note}) catch note;
+        if (text.ptr != note.ptr) {
+            defer allocator.free(text);
+            m.pushInfo(text);
+        } else {
+            m.pushInfo(text);
+        }
     }
-    return false;
+    for (results) |r| {
+        if (!r.ran) continue;
+        const verdict: ?[]const u8 = if (r.blocked) "blocked" else if (r.timed_out) "timed out" else if (r.exit_code != 0) "failed" else null;
+        const word = verdict orelse continue;
+        const src: []const u8 = if (r.output.len > 0) r.output else r.system_message;
+        const line_end = std.mem.indexOfScalar(u8, src, '\n') orelse src.len;
+        const line = src[0..@min(line_end, 160)];
+        if (line.len > 0) {
+            m.pushInfoFmt("stop hook {s}: {s}", .{ word, line });
+        } else {
+            m.pushInfoFmt("stop hook {s}", .{word});
+        }
+    }
+}
+
+/// Stop hook guard: may claim the turn only after the exit gate passes.
+/// Fires the project's Stop hooks ONCE for this turn-end attempt (the
+/// end-of-turn paint checks `stop_hook_turn` and does not re-fire). A
+/// blocking hook appends its exact reason to the session — the model
+/// reads it and must resolve it in-turn — bounded by the same continue
+/// budget as the exit gate, so a hook that always blocks cannot hold
+/// the turn forever.
+pub fn applyStopHookGuard(m: *tui.Model, count: *u8, limit: u8, ops: UiOps) bool {
+    const set = ops.hooks_set orelse return false;
+    if (set.hooks.len == 0) return false;
+    const res = hooks_mod.fire(m.allocator, set, .{ .event = .Stop }, ops.io) catch return false;
+    defer if (res.len > 0) hooks_mod.freeResults(m.allocator, res);
+    m.stop_hook_turn = m.bench.turns;
+    paintStopHookResults(m, m.allocator, res);
+    const reason = hooks_mod.failureReason(m.allocator, res) catch null orelse return false;
+    defer m.allocator.free(reason);
+    if (count.* >= limit) {
+        ops.appendHarnessPrompt(m, "A stop hook blocked ending this turn, but the harness stop-hook budget is spent; ending anyway. The exact reason is in the message above.");
+        ops.pushError(m, reason);
+        return false;
+    }
+    count.* += 1;
+    ops.appendHarnessPrompt(m, reason);
+    ops.appendHarnessPrompt(m, "The harness will not end this turn yet: a stop hook is in force (its exact reason is in the message above). Resolve it and end the turn, or remove the hook from .zode/hooks.json.");
+    return true;
 }
 
 /// Repeated tool-call guard.
@@ -331,4 +381,70 @@ test "exit gate: an unavailable reviewer fails open to the author's own review, 
     var saw_fallback = false;
     for (cap.prompts.items) |p| if (std.mem.indexOf(u8, p, "falling back to your own review") != null) { saw_fallback = true; };
     try std.testing.expect(saw_fallback);
+}
+
+test "paintStopHookResults: notes and failures reach the transcript instead of being discarded" {
+    var m = tui.Model.init(std.testing.allocator);
+    defer m.deinit();
+    const results = [_]hooks_mod.RunResult{
+        .{ .ran = true, .output = "remember to update the changelog" },
+        .{ .ran = true, .blocked = true, .output = "tests are red, do not stop\nextra detail" },
+        .{ .ran = true, .exit_code = 3, .output = "lint exploded" },
+        .{ .ran = false },
+    };
+    paintStopHookResults(&m, std.testing.allocator, &results);
+    var joined: std.ArrayList(u8) = .empty;
+    defer joined.deinit(std.testing.allocator);
+    for (m.pending.items) |p| {
+        try joined.appendSlice(std.testing.allocator, p.text);
+        try joined.appendSlice(std.testing.allocator, "\n");
+    }
+    try std.testing.expect(std.mem.indexOf(u8, joined.items, "[stop hook]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, joined.items, "remember to update the changelog") != null);
+    try std.testing.expect(std.mem.indexOf(u8, joined.items, "stop hook blocked: tests are red") != null);
+    try std.testing.expect(std.mem.indexOf(u8, joined.items, "stop hook failed: lint exploded") != null);
+}
+
+test "stop hook guard: a blocking hook holds the turn with its reason, bounded by the budget" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    g_gpa = arena_state.allocator();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var m = tui.Model.init(g_gpa);
+    defer m.deinit();
+
+    var cap = Capture{};
+    g_capture = &cap;
+    defer g_capture = null;
+
+    var hooks_arr = [_]hooks_mod.Hook{.{ .event = .Stop, .matcher = "", .command = "echo changelog-not-updated; exit 2", .timeout_ms = 5000 }};
+    var set = hooks_mod.Set.init(&hooks_arr);
+    var ops = testOps(threaded.io());
+    ops.hooks_set = &set;
+
+    var count: u8 = 0;
+    try std.testing.expect(applyStopHookGuard(&m, &count, 3, ops));
+    try std.testing.expectEqual(@as(u8, 1), count);
+    // The stamp marks this turn's single firing (endTurn must not re-fire).
+    try std.testing.expectEqual(m.bench.turns, m.stop_hook_turn);
+    var saw_reason = false;
+    var saw_hold = false;
+    for (cap.prompts.items) |p| {
+        if (std.mem.indexOf(u8, p, "changelog-not-updated") != null) saw_reason = true;
+        if (std.mem.indexOf(u8, p, "stop hook is in force") != null) saw_hold = true;
+    }
+    try std.testing.expect(saw_reason);
+    try std.testing.expect(saw_hold);
+
+    // Budget spent: the guard lets the turn end (with a named note), it
+    // does not hold forever.
+    count = 3;
+    const before = cap.prompts.items.len;
+    try std.testing.expect(!applyStopHookGuard(&m, &count, 3, ops));
+    var saw_ending = false;
+    for (cap.prompts.items[before..]) |p| {
+        if (std.mem.indexOf(u8, p, "ending anyway") != null) saw_ending = true;
+    }
+    try std.testing.expect(saw_ending);
 }

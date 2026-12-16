@@ -615,6 +615,9 @@ fn firePostToolUseFailure(
         .event = .PostToolUseFailure,
         .tool = call.name,
         .subject = subject,
+        .args_json = call.args_json,
+        .tool_use_id = call.id,
+        .result_text = text,
     }, state.io) catch return text;
     defer if (hook_res.len > 0) hooks_mod.freeResults(m.allocator, hook_res);
     if (hooks_mod.notesText(m.allocator, hook_res) catch null) |note| {
@@ -679,6 +682,46 @@ pub fn execOneCall(
     const rule_allowed = rp.allowed;
     const rule_match_text = rp.ask_text;
 
+    // PreToolUse hooks run BEFORE any dialog (the reference order): a
+    // block here spares the user a permission question about a call that
+    // will not run; an `allow` still goes through the rule re-check below
+    // before it may skip the dialog; `updatedInput` rewrites the args the
+    // dialog and the execution both see. The ctx carries the raw args and
+    // the tool_use id, so a hook can decide on more than the subject line.
+    const call_t0 = std.Io.Timestamp.now(state.io, .real).nanoseconds;
+    var exec_args: []const u8 = call.args_json;
+    var hook_allow = false;
+    {
+        const hook_subj = if (subjects.len > 0) subjects[0] else "";
+        const hook_res = hooks_mod.fire(m.allocator, state.hooks_set, .{
+            .event = .PreToolUse,
+            .tool = call.name,
+            .subject = hook_subj,
+            .args_json = call.args_json,
+            .tool_use_id = call.id,
+        }, state.io) catch &[_]hooks_mod.RunResult{};
+        defer if (hook_res.len > 0) hooks_mod.freeResults(m.allocator, hook_res);
+        if (hooks_mod.blockedReason(m.allocator, hook_res, .PreToolUse) catch null) |reason| {
+            defer m.allocator.free(reason);
+            const ms = elapsedMs(state.io, call_t0);
+            ops.pushToolDone(ops.ctx, m, call.name, "blocked by hook", ms, reason, false);
+            capStoreAppendToolResult(s, state.io, call.id, call.name, reason, arena, budget);
+            return 0;
+        }
+        if (hooks_mod.updatedInput(hook_res)) |ui| exec_args = arena.dupe(u8, ui) catch exec_args;
+        if (hooks_mod.permissionDecision(hook_res)) |pd| {
+            if (pd == .allow) hook_allow = true;
+        }
+    }
+    // A hook `allow` earns the dialog skip only if the (possibly rewritten)
+    // call still does not ask under the rules: deny rules already returned
+    // above; an ask verdict on the new args reinstates the dialog.
+    const hook_skip_dialog = hook_allow and blk: {
+        const subjects2 = tools_registry.callSubjects(call.name, exec_args, arena);
+        const d2 = permDecisionWithPolicy(state.perm_rules, call.name, subjects2);
+        break :blk d2 == null or d2.?.action == .allow;
+    };
+
     const risky = tools_mod.riskyPaths(call.name, call.args_json, arena);
     var risky_allowed = false;
     if (risky.len > 0 and !state.yolo and !rule_allowed) {
@@ -711,8 +754,7 @@ pub fn execOneCall(
     const perm_tools = tools_mod.callPermissionTools(call.name, call.args_json, arena);
     const auto_allowed = ops.permAutoAllowed(ops.ctx, call.name, arg, call.args_json, arena);
     const no_dialog = reads_only;
-    var exec_args: []const u8 = call.args_json;
-    if (tool_exec_preflight.needsPermissionDialog(state.yolo, auto_allowed, risky_allowed, rule_allowed, no_dialog, ops.permNeedsDialog(ops.ctx, perm_tools))) {
+    if (!hook_skip_dialog and tool_exec_preflight.needsPermissionDialog(state.yolo, auto_allowed, risky_allowed, rule_allowed, no_dialog, ops.permNeedsDialog(ops.ctx, perm_tools))) {
         var dbuf: [384]u8 = undefined;
         var detail: []const u8 = if (std.mem.eql(u8, call.name, "batch"))
             tools_mod.batchPermissionDetail(call.args_json, arena)
@@ -756,7 +798,6 @@ pub fn execOneCall(
         }
     }
 
-    const call_t0 = std.Io.Timestamp.now(state.io, .real).nanoseconds;
     var before: ?[]const u8 = null;
     if (std.mem.eql(u8, call.name, "batch")) {
         for (tools_mod.callTouchedPaths(call.name, call.args_json, arena)) |pth| ops.snapshotForUndo(ops.ctx, m, pth, arena);
@@ -781,20 +822,7 @@ pub fn execOneCall(
     if (std.mem.eql(u8, call.name, "todo")) ops.applyPlanCall(ops.ctx, m, call.args_json, arena);
     if (std.mem.eql(u8, call.name, "goal")) ops.applyGoalCall(ops.ctx, m, call.args_json, arena);
 
-    // PreToolUse hooks
-    {
-        const hook_subj = if (subjects.len > 0) subjects[0] else "";
-        const hook_res = hooks_mod.fire(m.allocator, state.hooks_set, .{ .event = .PreToolUse, .tool = call.name, .subject = hook_subj }, state.io) catch &[_]hooks_mod.RunResult{};
-        defer if (hook_res.len > 0) hooks_mod.freeResults(m.allocator, hook_res);
-        if (hooks_mod.blockedReason(m.allocator, hook_res, .PreToolUse) catch null) |reason| {
-            defer m.allocator.free(reason);
-            const ms = elapsedMs(state.io, call_t0);
-            ops.pushToolDone(ops.ctx, m, call.name, "blocked by hook", ms, reason, false);
-            capStoreAppendToolResult(s, state.io, call.id, call.name, reason, arena, budget);
-            return 0;
-        }
-        if (hooks_mod.updatedInput(hook_res)) |ui| exec_args = arena.dupe(u8, ui) catch exec_args;
-    }
+    // (PreToolUse hooks already ran above, before any dialog.)
 
     var res: []const u8 = undefined;
     if (state.pre_text) |pt| {
@@ -821,7 +849,14 @@ pub fn execOneCall(
     // PostToolUse hooks
     {
         const hook_subj = if (subjects.len > 0) subjects[0] else "";
-        const hook_res = hooks_mod.fire(m.allocator, state.hooks_set, .{ .event = .PostToolUse, .tool = call.name, .subject = hook_subj }, state.io) catch &[_]hooks_mod.RunResult{};
+        const hook_res = hooks_mod.fire(m.allocator, state.hooks_set, .{
+            .event = .PostToolUse,
+            .tool = call.name,
+            .subject = hook_subj,
+            .args_json = exec_args,
+            .tool_use_id = call.id,
+            .result_text = res,
+        }, state.io) catch &[_]hooks_mod.RunResult{};
         defer if (hook_res.len > 0) hooks_mod.freeResults(m.allocator, hook_res);
         if (hooks_mod.notesText(m.allocator, hook_res) catch null) |note| {
             defer m.allocator.free(note);

@@ -2902,6 +2902,7 @@ fn resetTurnStatsForNormalTurn(m: *tui.Model, io: std.Io) void {
     resume_iter_offset = 0;
     ptl_compact_attempted = false;
     ptl_force_compact = false;
+    turn_start_completion_tokens = cache_stats.session.completion_tokens;
     turn_kind_announced = false;
     tui.setStatusBudget(m, "");
     turn_stats.reset(m.allocator, std.Io.Timestamp.now(io, .real).nanoseconds);
@@ -2997,6 +2998,7 @@ fn loopEndChecksOps() loop_end_checks.Ops {
         .progressText = progressText,
         .turnCostUsd = turnCostUsd,
         .turnDeadlineExceeded = turnDeadlineExceeded,
+        .turnOutputTokens = turnOutputTokens,
     };
 }
 
@@ -3040,6 +3042,16 @@ fn publishTurnBudget(m: *tui.Model, policy: *?taskloop.Policy) void {
 /// USD spent this turn (0 when the model publishes no price).
 fn turnCostUsd(_: *const tui.Model) f64 {
     return turn_stats.cost_usd;
+}
+
+/// Session completion tokens at this turn's start (reset per turn), so the
+/// token-budget curve measures THIS turn's output: session cumulative
+/// minus the snapshot. Meaningful for unpriced models, where cost is 0.
+var turn_start_completion_tokens: i64 = 0;
+
+fn turnOutputTokens(_: *const tui.Model) u64 {
+    const delta = cache_stats.session.completion_tokens - turn_start_completion_tokens;
+    return if (delta > 0) @intCast(delta) else 0;
 }
 
 /// Whether the turn passed its declared `ZODE_TURN_DEADLINE_S` wall. The
@@ -3152,6 +3164,7 @@ fn loopGuardsOps() loop_guards.UiOps {
                 return current_turn_kind == .probe;
             }
         }.f,
+        .hooks_set = &hooks_set,
     };
 }
 
@@ -3179,8 +3192,8 @@ fn applyLoopV2BudgetCheckpoint(
     return stopped;
 }
 
-fn applyStopHookGuard(m: *tui.Model) bool {
-    return loop_guards.applyStopHookGuard(m, loopGuardsOps());
+fn applyStopHookGuard(m: *tui.Model, count: *u8, limit: u8) bool {
+    return loop_guards.applyStopHookGuard(m, count, limit, loopGuardsOps());
 }
 
 fn applyRepeatGuard(m: *tui.Model, repeat_recovery: *repeats_mod.Recovery) LoopGuardAction {

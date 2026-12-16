@@ -44,6 +44,10 @@ pub const Budget = struct {
     /// caller measures elapsed time (this module stays clock-free) and sets
     /// `Policy.deadline_exceeded`.
     deadline_s: u64 = 0,
+    /// Declared OUTPUT-token budget for one turn (0 = none). The token twin
+    /// of `budget_usd`: it curves even when the model is unpriced (free
+    /// pool), where the USD curve is provably inert.
+    budget_tokens: u64 = 0,
 
     pub fn init(soft: usize, hard: usize) Budget {
         const clamped_soft = @max(soft, 4);
@@ -116,6 +120,10 @@ pub const Continuation = struct {
     count: u8 = 0,
     last_delta_usd: f64 = 0,
     last_total_usd: f64 = 0,
+    /// Token-twin counters (same curve, token units).
+    tok_count: u8 = 0,
+    tok_last_delta: u64 = 0,
+    tok_last_total: u64 = 0,
 
     pub const CurveVerdict = enum { none, continue_turn, stop };
 
@@ -139,6 +147,29 @@ pub const Continuation = struct {
         }
         return .none;
     }
+
+    /// Output tokens bought since the previous consideration below this
+    /// counts as "almost nothing": the reference curve's 500-token floor.
+    pub const diminishing_delta_tokens: u64 = 500;
+
+    /// The token-denominated twin of `consider`: same 90% / three-
+    /// continuations / two-small-deltas curve, in output tokens. Works
+    /// for unpriced models (spend 0), where the USD curve cannot.
+    pub fn considerTokens(self: *Continuation, used_tokens: u64, budget_tokens: u64) CurveVerdict {
+        if (budget_tokens == 0 or used_tokens == 0) return .none;
+        const delta = used_tokens -| self.tok_last_total;
+        const diminishing = self.tok_count >= 3 and
+            delta < diminishing_delta_tokens and
+            self.tok_last_delta < diminishing_delta_tokens;
+        if (diminishing) return .stop;
+        if (@as(f64, @floatFromInt(used_tokens)) < @as(f64, @floatFromInt(budget_tokens)) * completion_pct) {
+            self.tok_count += 1;
+            self.tok_last_delta = delta;
+            self.tok_last_total = used_tokens;
+            return .continue_turn;
+        }
+        return .none;
+    }
 };
 
 pub const Policy = struct {
@@ -149,6 +180,9 @@ pub const Policy = struct {
     /// usage. 0 with an unknown price, which is why an unpriced model can
     /// never trip the USD ceiling.
     cost_usd: f64 = 0,
+    /// Output tokens produced so far this turn, fed by the caller beside
+    /// `cost_usd` (works unpriced, where cost stays 0).
+    output_tokens: u64 = 0,
     /// Set by the caller when the turn's wall-clock deadline has passed.
     deadline_exceeded: bool = false,
     /// Budget continuation curve state (see `Continuation`).
@@ -190,6 +224,13 @@ pub const Policy = struct {
         // bounded number of times); spinning cheaply past that bound stops
         // here, named budget, instead of stalling without a reason.
         switch (self.continuation.consider(self.cost_usd, self.budget.budget_usd)) {
+            .continue_turn => return .checkpoint,
+            .stop => return .{ .stop = .budget },
+            .none => {},
+        }
+        // The token twin gets the same last word when the USD curve is
+        // inert (unpriced model) or its budget is spent.
+        switch (self.continuation.considerTokens(self.output_tokens, self.budget.budget_tokens)) {
             .continue_turn => return .checkpoint,
             .stop => return .{ .stop = .budget },
             .none => {},
@@ -339,6 +380,21 @@ test "continuation: three nudges buying almost nothing stop as diminishing retur
     try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.consider(0.102, 1.0));
     // Fourth look: three continuations spent, both deltas under half a cent.
     try t.expectEqual(Continuation.CurveVerdict.stop, c.consider(0.103, 1.0));
+}
+
+test "continuation tokens: the curve works when spend is zero (unpriced)" {
+    var c = Continuation{};
+    try t.expectEqual(Continuation.CurveVerdict.none, c.considerTokens(1000, 0)); // no budget declared
+    try t.expectEqual(Continuation.CurveVerdict.none, c.considerTokens(0, 100_000)); // nothing produced yet
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.considerTokens(10_000, 100_000));
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.considerTokens(10_300, 100_000));
+    try t.expectEqual(Continuation.CurveVerdict.continue_turn, c.considerTokens(10_600, 100_000));
+    // Three nudges, deltas of 300 tokens each: diminishing returns.
+    try t.expectEqual(Continuation.CurveVerdict.stop, c.considerTokens(10_900, 100_000));
+    // At/above 90% the curve stands down (the token stop is its own note,
+    // decided by the caller reading the same numbers).
+    var hot = Continuation{};
+    try t.expectEqual(Continuation.CurveVerdict.none, hot.considerTokens(95_000, 100_000));
 }
 
 test "continuation: real spend between nudges resets the diminishing clock" {

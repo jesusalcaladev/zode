@@ -12,12 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - cost notice, ranked picker, per-tool summaries, fractional bar (parity) [`4899e2f5`](https://github.com/jesusalcaladev/zode/commit/4899e2f5)
 - search highlight, stash restore, exit arm, sticky guard (tui) [`139005bd`](https://github.com/jesusalcaladev/zode/commit/139005bd)
 - stop-hook notes painted, cache breakpoint on last message, context percents, sticky normalization (parity) [`98d7f38a`](https://github.com/jesusalcaladev/zode/commit/98d7f38a)
+- stop hooks hold the turn, token budget curve, output escalation, honest reasons (loop) [`c6989198`](https://github.com/jesusalcaladev/zode/commit/c6989198)
 
 ### Bug Fixes
 
 - the closing Done card is earned, not automatic (summary) [`118f3416`](https://github.com/jesusalcaladev/zode/commit/118f3416)
 - close pre-execution and parallel-policy bypasses, faithful spill (pipeline) [`1179a0d2`](https://github.com/jesusalcaladev/zode/commit/1179a0d2)
-- repair summarizer breaker, absolute resume cutoff, PTL recovery, idle clearing (context) [`e9f3c62f`](https://github.com/jesusalcaladev/zode/commit/e9f3c62f)
+- repair summarizer breaker, absolute resume cutoff, PTL recovery, idle clearing (context) [`af73d6fd`](https://github.com/jesusalcaladev/zode/commit/af73d6fd)
 
 ## [0.9.0] - 2026-12-13
 

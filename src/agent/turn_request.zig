@@ -56,6 +56,11 @@ pub fn prepareTurnRequest(
     // once and read from there by every later iteration, instead of the
     // newest messages being re-sent fresh until they turn interior.
     chat.markCachePrefix(msgs_wire, 0);
+    // Truncation escalation: once per turn, a cut-off reply raises the cap
+    // for the continuation instead of spending a resume retry at the same
+    // limit that just failed.
+    const cap_default = model_catalog.outputCapFor(pick.def, ops.env());
+    const cap = if (m.output_cap_override > 0) @max(cap_default, m.output_cap_override) else cap_default;
     const body = try chat.buildBodyMessagesCapped(
         body_buf,
         pick.model,
@@ -63,7 +68,7 @@ pub fn prepareTurnRequest(
         chat.effectiveEffort(pick.model, ops.current_effort()),
         schema,
         pick.kind,
-        model_catalog.outputCapFor(pick.def, ops.env()),
+        cap,
     );
 
     return .{

@@ -20,6 +20,7 @@ pub fn stopLabel(r: taskloop.StopReason) ?[]const u8 {
         .deadline => "Stopped · deadline",
         .ceiling => "Stopped · ceiling",
         .stalled => "Stopped · stalled",
+        .failed => "Failed",
         else => null,
     };
 }
