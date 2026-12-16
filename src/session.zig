@@ -223,6 +223,14 @@ pub const Session = struct {
     /// avoiding re-sending summarized history after resume.
     compact_summary: ?[]const u8 = null,
     compact_tail_keep: usize = 0,
+    /// Absolute index into `messages` where the preserved post-compaction
+    /// tail starts, recorded when the boundary is set. Null for sidecars
+    /// written before this field existed (snapshot falls back to the
+    /// legacy sliding `compact_tail_keep` window for those). A count-based
+    /// tail FIXED at compaction time is wrong the moment the session
+    /// grows: every new message pushes the oldest preserved message out
+    /// of the snapshot, uncovered by either the summary or the tail.
+    compact_from: ?usize = null,
 
     pub fn init(allocator: std.mem.Allocator) Session {
         return .{
@@ -337,6 +345,7 @@ pub const Session = struct {
         if (self.compact_summary) |s| self.allocator.free(s);
         self.compact_summary = self.allocator.dupe(u8, summary) catch null;
         self.compact_tail_keep = tail_keep;
+        self.compact_from = self.messages.items.len -| tail_keep;
         self.saveCompactSidecar();
     }
 
@@ -363,6 +372,10 @@ pub const Session = struct {
         }
         w.writeAll("\",\"tail_keep\":") catch return;
         w.print("{d}", .{self.compact_tail_keep}) catch return;
+        if (self.compact_from) |from| {
+            w.writeAll(",\"from\":") catch return;
+            w.print("{d}", .{from}) catch return;
+        }
         w.writeAll("}") catch return;
         std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = w.buffered() }) catch {};
     }
@@ -391,6 +404,15 @@ pub const Session = struct {
         if (self.compact_summary) |s| self.allocator.free(s);
         self.compact_summary = self.allocator.dupe(u8, sv.string) catch null;
         self.compact_tail_keep = tail;
+        // Absent in legacy sidecars: null keeps the sliding-tail fallback.
+        self.compact_from = null;
+        if (parsed.object.get("from")) |fv| {
+            self.compact_from = switch (fv) {
+                .integer => |i| if (i >= 0) @intCast(i) else null,
+                .string => std.fmt.parseInt(usize, fv.string, 10) catch null,
+                else => null,
+            };
+        }
     }
 
     fn capsSidecarPath(self: *const Session, buf: []u8) ?[]const u8 {
@@ -949,6 +971,7 @@ pub const Session = struct {
             self.compact_summary = null;
         }
         self.compact_tail_keep = 0;
+        self.compact_from = null;
         if (self.summary.len > 0) {
             self.allocator.free(self.summary);
             self.summary = "";

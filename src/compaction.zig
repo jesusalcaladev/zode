@@ -627,11 +627,14 @@ pub fn elideTier(
     }
 
     var res = Compacted{ .msgs = out, .elided = elided, .snipped = snipped, .elided_at = elided_at.items };
-    // Tier 2 (LLM summary) never fires for big windows: a 256k+ model keeps
-    // almost everything verbatim. Summarizing is lossy and only worth it when
-    // the window is small enough that compaction actually saves money.
-    const may_summarize = model_ctx < 256_000;
-    if (estimated > budget and compaction_mode == .full and may_summarize) {
+    // Tier 2 fires at ANY window size when snip+elision could not reach the
+    // budget (the `estimated > budget` check below runs after both): a
+    // 256k+ window with prose-heavy history has nothing else that can bring
+    // the wire under budget, and a hard size gate turned that into a dead
+    // end instead. The summary policy's gap+breaker bound how often a
+    // summarizer is paid for.
+    _ = model_ctx;
+    if (estimated > budget and compaction_mode == .full) {
         res.needs_summary = true;
         // Suggest summarizing everything after system and before the window,
         // but never include a critical message (goal, plan, prior summary) in
@@ -642,6 +645,77 @@ pub fn elideTier(
         }
     }
     return res;
+}
+
+/// Idle-gap threshold in minutes (`ZODE_IDLE_CLEAR_MIN`): after this long
+/// since the last turn ended, old tool results are cleared before the next
+/// request. Unset means 60; `0` or a malformed value disables it.
+pub fn idleClearMinutes(env: ?*const std.process.Environ.Map) i64 {
+    const raw = (env orelse return 60).get("ZODE_IDLE_CLEAR_MIN") orelse return 60;
+    return std.fmt.parseInt(i64, raw, 10) catch return 0;
+}
+
+/// Time-based idle clearing: keep the most recent `keep_last` tool results
+/// verbatim and elide older non-critical ones (stored ones keep a
+/// recoverable path in the marker). After a long idle gap the provider
+/// cache is cold regardless, so the rewrite costs nothing it was not
+/// already paying, and the dumps stop riding every later request. Returns
+/// how many were elided. Mutates contents in the caller's slice, like
+/// `elideTier`.
+pub fn idleElide(arena: std.mem.Allocator, msgs: []chat.ChatMessage, keep_last: usize) !usize {
+    var tool_idx: std.ArrayList(usize) = .empty;
+    defer tool_idx.deinit(arena);
+    for (msgs, 0..) |mm, i| {
+        if (std.mem.eql(u8, mm.role, "tool")) try tool_idx.append(arena, i);
+    }
+    if (tool_idx.items.len <= keep_last) return 0;
+    const cut = tool_idx.items.len - keep_last;
+    var n: usize = 0;
+    for (tool_idx.items[0..cut]) |idx| {
+        const mm = &msgs[idx];
+        if (isCriticalMessage(mm.*)) continue;
+        if (mm.content.len < 256) continue;
+        if (std.mem.indexOf(u8, mm.content, "[tool result elided:") != null) continue;
+        mm.content = if (toolstore.extractStoredPath(mm.content)) |stored_path|
+            try std.fmt.allocPrint(arena, "[tool result elided: {d} bytes — recoverable via read path={s}]", .{ mm.content.len, stored_path })
+        else
+            try std.fmt.allocPrint(arena, "[tool result elided: {d} bytes — re-run the tool if you need it]", .{mm.content.len});
+        n += 1;
+    }
+    return n;
+}
+
+test "idleElide: keeps the most recent tool results, elides older non-critical ones" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var msgs = try arena.alloc(chat.ChatMessage, 8);
+    msgs[0] = .{ .role = "system", .content = "sys" };
+    msgs[1] = .{ .role = "user", .content = "go" };
+    var i: usize = 2;
+    while (i < 8) : (i += 1) {
+        msgs[i] = .{ .role = "tool", .content = &repeat.rep("x", 400), .tool_call_id = "c" };
+    }
+    // 6 tool results, keep last 2 → 4 elided; system/user untouched.
+    try std.testing.expectEqual(@as(usize, 4), try idleElide(arena, msgs, 2));
+    try std.testing.expectEqualStrings("sys", msgs[0].content);
+    try std.testing.expect(std.mem.indexOf(u8, msgs[2].content, "[tool result elided:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, msgs[7].content, "[tool result elided:") == null);
+    // Idempotent: a second pass elides nothing new.
+    try std.testing.expectEqual(@as(usize, 0), try idleElide(arena, msgs, 2));
+}
+
+test "idleClearMinutes: unset is 60, zero and malformed disable" {
+    try std.testing.expectEqual(@as(i64, 60), idleClearMinutes(null));
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try std.testing.expectEqual(@as(i64, 60), idleClearMinutes(&env));
+    try env.put("ZODE_IDLE_CLEAR_MIN", "30");
+    try std.testing.expectEqual(@as(i64, 30), idleClearMinutes(&env));
+    try env.put("ZODE_IDLE_CLEAR_MIN", "0");
+    try std.testing.expectEqual(@as(i64, 0), idleClearMinutes(&env));
+    try env.put("ZODE_IDLE_CLEAR_MIN", "soon");
+    try std.testing.expectEqual(@as(i64, 0), idleClearMinutes(&env));
 }
 
 /// Tier 1 as a no-op, for `ZODE_COMPACT=off`.
@@ -1084,11 +1158,12 @@ test "the budget, warm and hot thresholds scale by window; env vars still win" {
     try std.testing.expectEqual(@as(i64, 70), hotPct(&env, 1_000_000));
 }
 
-test "tier-2 summarization never fires for windows of 256k or more" {
-    // Summarizing is LOSSY, and a big window can keep nearly everything
-    // verbatim: the request spent and the information dropped buy nothing
-    // there. Under 256k the old behavior stands (the `needs_summary` tests
-    // above cover that branch).
+test "tier-2 summarization fires at any window when tier 1 cannot reach the budget" {
+    // Summarizing is LOSSY, but once snip+elision have elided everything
+    // they may touch and the estimate is STILL over budget, a summary is
+    // the only way back under it — at 256k+ exactly as at 128k. The old
+    // hard window gate turned that into a dead end (provider rejection).
+    // The summary policy's gap+breaker bound how often it is paid for.
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1107,19 +1182,19 @@ test "tier-2 summarization never fires for windows of 256k or more" {
         msgs[i] = .{ .role = "tool", .content = &repeat.rep("x", 4000), .tool_call_id = "c" };
     }
 
-    // Budget a tenth of the content: tier 1 alone cannot reach it, so the
-    // small window asks for the summary and the big one refuses.
+    // Budget a tenth of the content: tier 1 alone cannot reach it, so
+    // every window size asks for the summary.
     const tiny = try elideTier(arena, msgs, 100, &env, 128_000, .full);
     try std.testing.expect(tiny.needs_summary);
 
     const big = try elideTier(arena, msgs, 100, &env, 256_000, .full);
-    try std.testing.expect(!big.needs_summary);
+    try std.testing.expect(big.needs_summary);
     // Tier 1 still works there: eliding is free and it is what keeps the
     // prefix cacheable.
     try std.testing.expect(big.elided > 0);
 
     const huge = try elideTier(arena, msgs, 100, &env, 1_000_000, .full);
-    try std.testing.expect(!huge.needs_summary);
+    try std.testing.expect(huge.needs_summary);
 }
 
 test "with no model and no env var the limit is EXACTLY what it was before" {

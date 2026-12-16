@@ -2062,6 +2062,8 @@ fn handleTurnStreamError(
         .noteTurnFailure = noteTurnFailure,
         .setAnswering = setAnswering,
         .pushCheapFallbackInfo = pushCheapFallbackInfo,
+        .compactForRetry = forceCompactForPtl,
+        .ptl_attempted = &ptl_compact_attempted,
     });
 }
 
@@ -2274,8 +2276,18 @@ pub fn snapshotMsgs(arena: std.mem.Allocator) []chat.ChatMessage {
         }
         const note = std.fmt.allocPrint(arena, "{s}\n{s}", .{ compaction.summary_note_prefix, summary }) catch summary;
         out.append(arena, .{ .role = "user", .content = note }) catch return msgs;
-        const tail_keep = @min(s.compact_tail_keep, msgs.len);
-        const tail_from = msgs.len - tail_keep;
+        // Absolute cutoff when the boundary recorded one: everything from
+        // `compact_from` onward is the preserved tail, however long the
+        // session has grown since. Legacy sidecars (no `from`) keep the
+        // sliding last-N window they were written with. `trimToBoundary`
+        // may have sliced the front off `msgs`, so shift by that offset.
+        const tail_from: usize = if (s.compact_from) |from0| blk: {
+            const offset = msgs_mut.len - msgs.len;
+            break :blk @min(from0 -| offset, msgs.len);
+        } else blk: {
+            const tail_keep = @min(s.compact_tail_keep, msgs.len);
+            break :blk msgs.len - tail_keep;
+        };
         var j: usize = tail_from;
         while (j < msgs.len) : (j += 1) {
             // Avoid duplicating system messages if tail reaches into them.
@@ -2873,10 +2885,23 @@ fn chatWorker(job: *ChatJob) void {
     });
 }
 
+/// Prompt-too-long recovery state: the provider rejected the request as
+/// oversized once this turn; the retry forces one aggressive compaction
+/// pass (half budget, full mode, summary gates bypassed) and never loops.
+var ptl_compact_attempted: bool = false;
+var ptl_force_compact: bool = false;
+
+fn forceCompactForPtl(m: *tui.Model) void {
+    ptl_force_compact = true;
+    m.pushInfo("\u{b7} the provider rejected the request as too long; forcing compaction and retrying once");
+}
+
 fn resetTurnStatsForNormalTurn(m: *tui.Model, io: std.Io) void {
     // Belt for the finish-path clear above: an offset that somehow survived
     // its turn must never leak into an unrelated prompt's counting.
     resume_iter_offset = 0;
+    ptl_compact_attempted = false;
+    ptl_force_compact = false;
     turn_kind_announced = false;
     tui.setStatusBudget(m, "");
     turn_stats.reset(m.allocator, std.Io.Timestamp.now(io, .real).nanoseconds);
@@ -4696,13 +4721,38 @@ fn applyTier2CompactionSummary(
     comp: compaction.Compacted,
     msgs_wire: *[]chat.ChatMessage,
 ) void {
-    if (!comp.needs_summary or comp.summary_upto <= 1 or !maySummarize(iteration)) return;
+    // A forced PTL recovery consumes its flag here (win or lose): the
+    // summary gates (gap/breaker) are bypassed for this one attempt,
+    // because the alternative is a rejected request, not a cheaper turn.
+    const force_ptl = ptl_force_compact;
+    ptl_force_compact = false;
+    if (!comp.needs_summary or comp.summary_upto <= 1) return;
+    if (!force_ptl and !maySummarize(iteration)) return;
     const upto = @min(comp.summary_upto, comp.msgs.len);
     var sum_from: usize = 1; // never the system message
     while (sum_from < upto and compaction.isCriticalMessage(comp.msgs[sum_from])) {
         sum_from += 1;
     }
     if (upto <= sum_from + 1) return;
+
+    // Critical messages INSIDE the summary range (a skill invocation, a
+    // read result, the goal) stay verbatim: they are excluded from the
+    // summarizer's input and re-inserted after the note, in order. The
+    // range edges were already trimmed of criticals; the middle was not —
+    // a summary is lossy by design and these are the messages the design
+    // promises to keep word-for-word.
+    var sum_in: std.ArrayList(chat.ChatMessage) = .empty;
+    defer sum_in.deinit(arena);
+    var keep_verbatim: std.ArrayList(chat.ChatMessage) = .empty;
+    defer keep_verbatim.deinit(arena);
+    for (comp.msgs[sum_from..upto]) |mm| {
+        if (compaction.isCriticalMessage(mm)) {
+            keep_verbatim.append(arena, mm) catch {};
+        } else {
+            sum_in.append(arena, mm) catch {};
+        }
+    }
+    if (sum_in.items.len <= 1) return;
 
     fireLifecycleHook(gpa, .PreCompact, "tier-2 summary");
 
@@ -4726,7 +4776,7 @@ fn applyTier2CompactionSummary(
         sp.kind,
         sp.model,
         chat.effectiveEffort(sp.model, current_effort),
-        comp.msgs[sum_from..upto],
+        sum_in.items,
         arena,
         sum_extra_headers,
         outputCapFor(sp.def, environ_global),
@@ -4756,13 +4806,18 @@ fn applyTier2CompactionSummary(
         }
         if (nm.appendSlice(arena, comp.msgs[0..sum_from])) |_| {
             if (nm.append(arena, .{ .role = "user", .content = note_msg })) |_| {
-                if (nm.appendSlice(arena, comp.msgs[upto..])) |_| {
-                    msgs_wire.* = nm.items;
+                // Verbatim criticals from inside the range, then the tail.
+                if (nm.appendSlice(arena, keep_verbatim.items)) |_| {
+                    if (nm.appendSlice(arena, comp.msgs[upto..])) |_| {
+                        msgs_wire.* = nm.items;
+                    } else |_| {}
                 } else |_| {}
             } else |_| {}
         } else |_| {}
     } else {
-        summary_policy.noteSummarized(iteration);
+        // A failure is an attempt for the gap throttle and a breaker
+        // failure — never a success (that reset used to disarm the breaker).
+        summary_policy.noteAttempt(iteration);
         m.pushInfo("\u{b7} the summary failed; carrying on with the messages as they are");
     }
 }
@@ -4786,9 +4841,37 @@ fn applyTier1Compaction(
         _ = compaction.tryLaunchBg(&compact_bg, gpa, msgs0, m.environ, curModelContext());
     }
 
+    // Idle clearing: after a long gap since the last turn ended, the cache
+    // is cold anyway — elide all but the most recent few tool results
+    // before this request instead of re-sending (and re-writing) them.
+    if (cmode != .off and m.last_turn_end_ns > 0) {
+        const idle_min = compaction.idleClearMinutes(m.environ);
+        if (idle_min > 0) {
+            const now_ns = std.Io.Timestamp.now(io_global, .real).nanoseconds;
+            const gap_ns: i128 = @as(i128, idle_min) * std.time.ns_per_min;
+            if (now_ns - m.last_turn_end_ns > gap_ns) {
+                const n = compaction.idleElide(arena, msgs0, 5) catch 0;
+                if (n > 0) m.pushInfoFmt("\u{b7} {d} idle tool results cleared after the gap", .{n});
+            }
+        }
+    }
+
     var used_bg = false;
     var comp = compaction.nothingElided(msgs0);
-    if (cmode != .off) {
+    if (ptl_force_compact) {
+        // PTL recovery: the provider already rejected this wire once.
+        // Elide against HALF the usual budget in full mode, whatever the
+        // mode/pct gates say — the retry must send materially less.
+        const full_budget = compaction.budgetFor(m.environ, cur_ctx);
+        comp = compaction.elideTier(
+            arena,
+            msgs0,
+            @max(@as(i64, 1024), @divTrunc(full_budget, 2)),
+            m.environ,
+            cur_ctx,
+            .full,
+        ) catch compaction.nothingElided(msgs0);
+    } else if (cmode != .off) {
         if (ctx_pct_now >= hot_pct) {
             if (compaction.tryCollectBg(&compact_bg)) |bg| {
                 used_bg = true;
@@ -10683,9 +10766,11 @@ test "tier 2 compaction is a BUDGET with a gap, not a switch that turns off fore
     // turn forever — was sound. The conclusion was one step too far: "not every turn" is
     // not "only ever once", and a bool can only say the second thing.
     //
-    // So the flag is gone and there are two numbers instead, and they answer different
-    // questions: how OFTEN (the gap, so a long turn does not pay per iteration) and how
-    // MANY (the cap, so a session that keeps filling the context does not pay forever).
+    // So the flag is gone and the throttle is a gap plus a breaker: how
+    // OFTEN (the gap, so a long turn does not pay per iteration) and whether
+    // the summarizer works at all (the breaker after 3 consecutive
+    // failures). A lifetime count cap was removed: it left a still-filling
+    // session with no way back under budget.
     const saved = .{ summary_policy.summaries_done, summary_policy.summarized_at_iteration };
     defer {
         summary_policy.summaries_done = saved[0];
@@ -10707,22 +10792,69 @@ test "tier 2 compaction is a BUDGET with a gap, not a switch that turns off fore
     // At the gap it goes back.
     try std.testing.expect(maySummarize(summary_gap));
 
-    // Up to the cap, and then never again: past this the user is better served by
-    // `/new` or a bigger window than by zode quietly spending a request per summary
-    // forever, each one thrown away by the next.
+    // There is no lifetime cap any more: past this many summaries a still-
+    // filling session may summarize again after the gap (the breaker, not a
+    // count, is what stops a summarizer that keeps failing). A hard cap
+    // left prose-heavy sessions with no way back under budget at all.
     var it: usize = summary_gap;
-    while (summary_policy.summaries_done < summary_max) {
+    while (summary_policy.summaries_done < summary_max + 2) {
         try std.testing.expect(maySummarize(it));
         summary_policy.noteSummarized(it);
         it += summary_gap;
     }
-    try std.testing.expect(!maySummarize(it));
-    try std.testing.expect(!maySummarize(it + 100));
+    try std.testing.expect(maySummarize(it));
+
+    // Three failed attempts trip the breaker (noteAttempt records the
+    // failure instead of resetting it as a success used to).
+    summary_policy.resetSummaries();
+    summary_policy.noteAttempt(0);
+    summary_policy.noteAttempt(summary_gap);
+    try std.testing.expect(maySummarize(2 * summary_gap));
+    summary_policy.noteAttempt(2 * summary_gap);
+    try std.testing.expect(summary_policy.tripped());
+    try std.testing.expect(!maySummarize(10 * summary_gap));
 
     // A new session gets the whole budget back, which is the only thing that made the
     // old flag's reset make sense.
     summary_policy.resetSummaries();
     try std.testing.expect(maySummarize(0));
+}
+
+test "snapshotMsgs: the preserved tail starts at the recorded cutoff, however long the session grew" {
+    const saved_session = session;
+    defer session = saved_session;
+    var fake = session_mod.Session.init(std.testing.allocator);
+    defer fake.deinit();
+    session = &fake;
+    // system + 4 turns, compact with tail_keep=2 (last turn preserved).
+    try fake.append(.system, "be terse");
+    try fake.append(.user, "summarized-away question");
+    try fake.append(.assistant, "summarized-away answer");
+    try fake.append(.user, "preserved question");
+    try fake.append(.assistant, "preserved answer");
+    fake.setCompactionBoundary("the summary so far", 2);
+    // The session GROWS past the boundary: with the old sliding window the
+    // preserved pair would be pushed out of the snapshot, uncovered.
+    try fake.append(.user, "later question");
+    try fake.append(.assistant, "later answer");
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const msgs = snapshotMsgs(arena_state.allocator());
+    var joined: std.ArrayList(u8) = .empty;
+    defer joined.deinit(std.testing.allocator);
+    for (msgs) |mm| {
+        try joined.appendSlice(std.testing.allocator, mm.content);
+        try joined.appendSlice(std.testing.allocator, "\n");
+    }
+    // The summarized stretch is absent, the note appears exactly once, and
+    // the preserved tail (plus everything after it) is still there.
+    try std.testing.expect(std.mem.indexOf(u8, joined.items, "summarized-away") == null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, joined.items, "the summary so far"));
+    try std.testing.expect(std.mem.indexOf(u8, joined.items, "preserved question") != null);
+    try std.testing.expect(std.mem.indexOf(u8, joined.items, "preserved answer") != null);
+    try std.testing.expect(std.mem.indexOf(u8, joined.items, "later answer") != null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, joined.items, "be terse"));
 }
 
 test "the gate stops re-checking after its budget, and says the code is not verified" {

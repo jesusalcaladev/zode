@@ -80,6 +80,7 @@ pub fn endTurn(
         defer if (stop_res.len > 0) hooks_mod.freeResults(allocator, stop_res);
         paintStopHookResults(Model, m, allocator, stop_res);
     }
+    m.last_turn_end_ns = std.Io.Timestamp.now(io, .real).nanoseconds;
     m.bench.noteTurn(turn_iterations, elapsed_ms, ttft_ms, capped);
     analytics.record(.{ .kind = .turn, .name = if (capped) "capped" else "done", .value = elapsed_ms });
     m.bench.read_hits = read_hits;

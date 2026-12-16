@@ -941,6 +941,11 @@ pub const Model = struct {
     /// Moment the current turn started, in nanoseconds, for the footer's
     /// clock. 0 = no turn. Written by `streamStart`.
     busy_started_ns: i128 = 0,
+    /// Moment the last turn ENDED (ns), for idle-gap context clearing: a
+    /// request after a long idle gap re-sends a cold cache anyway, so old
+    /// tool dumps beyond the recent few are elided before it. 0 = no turn
+    /// has ended yet. Written by the loop's end-of-turn hook.
+    last_turn_end_ns: i128 = 0,
     /// Nanoseconds the user spent deciding this turn (permission and
     /// question dialogs), accumulated at the two wait choke points and
     /// stored atomic because the paint thread's clock reads it while the
