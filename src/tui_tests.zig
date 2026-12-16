@@ -11565,6 +11565,42 @@ test "clock: user wait time is accumulated and excluded from the busy clock" {
     try std.testing.expectEqual(@as(u64, 7000), m.userWaitMillis());
 }
 
+test "footer: cumulative output estimate appears only after 30s of streaming" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.attachIo(threaded.io());
+    const saved_chars = agent.turn_output_chars;
+    const saved_tps = agent.tps_live;
+    defer {
+        agent.turn_output_chars = saved_chars;
+        agent.tps_live = saved_tps;
+    }
+    agent.turn_output_chars = 40_000; // ~10.0k tokens estimated
+    agent.tps_live = 0;
+    agent.setAnswering("");
+    agent.cur_model = "";
+
+    m.streamStart();
+    const now = std.Io.Timestamp.now(m.io, .real).nanoseconds;
+    var buf: [512]u8 = undefined;
+
+    // 10 seconds in: no cumulative segment yet.
+    m.busy_started_ns = now - 10 * std.time.ns_per_s;
+    const early = try drawTest(&m, arena_state.allocator(), 110, 24);
+    const early_row = rowText(early, early.size.height - 1, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, early_row, "tok") == null or std.mem.indexOf(u8, early_row, "~10.0k tok") == null);
+
+    // Past 30s: the cumulative estimate joins the rate segment area.
+    m.busy_started_ns = now - 31 * std.time.ns_per_s;
+    const late = try drawTest(&m, arena_state.allocator(), 110, 24);
+    const late_row = rowText(late, late.size.height - 1, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, late_row, "~10.0k tok") != null);
+}
+
 test "queue: only a plain prompt may ride mid-turn as an attachment" {
     var m = Model.init(std.testing.allocator);
     defer m.deinit();
@@ -11592,6 +11628,126 @@ test "queue: only a plain prompt may ride mid-turn as an attachment" {
     m.queue_view_active = false;
     const late = m.takeQueuedAttachment() orelse return error.TestUnexpectedResult;
     std.testing.allocator.free(late);
+}
+
+test "footer: elapsed tips appear at 30s and 30min, once each" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.attachIo(threaded.io());
+    agent.setAnswering("");
+    agent.cur_model = "";
+    m.streamStart();
+    const now = std.Io.Timestamp.now(m.io, .real).nanoseconds;
+    var buf: [512]u8 = undefined;
+
+    m.busy_started_ns = now - 10 * std.time.ns_per_s;
+    const early = try drawTest(&m, arena_state.allocator(), 110, 24);
+    const early_row = rowText(early, early.size.height - 1, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, early_row, "/btw") == null);
+
+    m.busy_started_ns = now - 31 * std.time.ns_per_s;
+    const mid = try drawTest(&m, arena_state.allocator(), 110, 24);
+    const mid_row = rowText(mid, mid.size.height - 1, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, mid_row, "/btw") != null);
+
+    m.busy_started_ns = now - 31 * std.time.ns_per_min;
+    const late = try drawTest(&m, arena_state.allocator(), 110, 24);
+    const late_row = rowText(late, late.size.height - 1, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, late_row, "/compact frees") != null);
+}
+
+test "toast: the notification stack anchors above the prompt, not at the top" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    m.pushKind(.user, "hello");
+    m.pushKind(.assistant, "an answer with several lines\nof transcript so the history\nfills the viewport nicely");
+    m.pushNotification("anchored-toast-marker");
+    const s = try drawTest(&m, arena_state.allocator(), 100, 24);
+    var buf: [512]u8 = undefined;
+    var found_row: ?u16 = null;
+    var r: u16 = 0;
+    while (r < s.size.height) : (r += 1) {
+        const row = rowText(s, r, &buf);
+        if (std.mem.indexOf(u8, row, "anchored-toast-marker") != null) found_row = r;
+    }
+    const fr = found_row orelse return error.TestUnexpectedResult;
+    // Bottom-anchored over the last history rows: in the lower half, and
+    // never over the banner/sticky rows at the top.
+    try std.testing.expect(fr >= s.size.height / 2);
+    try std.testing.expect(fr < s.size.height - 2);
+}
+
+test "bash preview: folded result shows the first output lines inline, capped" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var m = Model.init(std.testing.allocator);
+    defer m.deinit();
+    agent.setAnswering("");
+    agent.cur_model = "";
+
+    m.pushToolStart("bash", "make");
+    m.toolRunEnd();
+    m.pushToolDone(
+        "bash",
+        "exit 0 · stdout 5 lines · stderr 1 line",
+        12,
+        "exit=0\n--- stdout ---\nout-one\nout-two\nout-three\nout-four\nout-five\n--- stderr ---\nerr-one\nerr-two\nerr-three\n",
+        true,
+    );
+    const s = try drawTest(&m, arena, 100, 24);
+    try std.testing.expect(findRow(s, "out-one") != null);
+    try std.testing.expect(findRow(s, "out-three") != null);
+    try std.testing.expect(findRow(s, "out-four") == null);
+    try std.testing.expect(findRow(s, "stderr: err-one") != null);
+    try std.testing.expect(findRow(s, "err-two") != null);
+    try std.testing.expect(findRow(s, "err-three") == null);
+}
+
+test "queue pop-to-edit: Up recalls the front queued prompt, Esc while busy never steals the cancel" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    var m = Model.init(arena);
+    defer m.deinit();
+    var ctx = keyTestCtx(arena, &threaded);
+
+    _ = m.enqueueTurn(.{ .text = try arena.dupe(u8, "first queued") });
+    _ = m.enqueueTurn(.{ .text = try arena.dupe(u8, "second queued") });
+    try std.testing.expect(m.follow_bottom);
+
+    // ↑ on the empty box pops the front queued prompt into the composer.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.up } });
+    try std.testing.expectEqualStrings("first queued", m.ed.text());
+    try std.testing.expectEqual(@as(usize, 1), m.queuedCount());
+    m.ed.clear();
+
+    // Esc while idle pops the next one.
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.escape } });
+    try std.testing.expectEqualStrings("second queued", m.ed.text());
+    try std.testing.expectEqual(@as(usize, 0), m.queuedCount());
+    m.ed.clear();
+
+    // While busy, Esc keeps its cancel meaning and never pops.
+    _ = m.enqueueTurn(.{ .text = try arena.dupe(u8, "third queued") });
+    m.streamStart();
+    defer m.streamEnd();
+    // The busy Esc below sets the global cancel flag (its real job); put it
+    // back, or later tests in this process inherit a cancelled world.
+    const chat_mod = @import("chat.zig");
+    defer chat_mod.cancel_current.store(false, .seq_cst);
+    try typeErasedEventHandler(&m, &ctx, .{ .key_press = .{ .codepoint = vaxis.Key.escape } });
+    try std.testing.expect(m.ed.isEmpty());
+    try std.testing.expectEqual(@as(usize, 1), m.queuedCount());
+    if (m.takeQueued()) |q| arena.free(q.text);
 }
 
 test "stream: discardStream drops the failed attempt's text, keeps only the retry" {

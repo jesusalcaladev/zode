@@ -776,6 +776,15 @@ pub fn maySummarize(iteration: usize) bool {
 pub var tps_live: f64 = 0;
 pub var tps_last: f64 = 0;
 
+/// Output characters streamed THIS turn (all iterations), for the footer's
+/// cumulative estimate. Reset per turn beside the other turn counters.
+pub var turn_output_chars: u64 = 0;
+
+pub fn turnOutputTokenEstimate() u64 {
+    // turn_metrics.estTokens(chars) without the float round-trip.
+    return turn_output_chars / 4;
+}
+
 /// Context tokens used and the percentage of the limit.
 ///
 /// Cached here because the status bar reads it EVERY FRAME, and walking the
@@ -2952,6 +2961,7 @@ fn resetTurnStatsForNormalTurn(m: *tui.Model, io: std.Io) void {
     ptl_compact_attempted = false;
     ptl_force_compact = false;
     turn_start_completion_tokens = cache_stats.session.completion_tokens;
+    turn_output_chars = 0;
     turn_kind_announced = false;
     tui.setStatusBudget(m, "");
     turn_stats.reset(m.allocator, std.Io.Timestamp.now(io, .real).nanoseconds);
@@ -3940,6 +3950,7 @@ fn onDelta(ud: ?*anyopaque, delta: []const u8) void {
     const t: *TurnCtx = @ptrCast(@alignCast(ud.?));
     t.text.appendSlice(t.m.allocator, delta) catch {};
     t.chars += delta.len;
+    turn_output_chars += delta.len;
     const now_ns = std.Io.Timestamp.now(io_global, .real).nanoseconds;
     const r = runtime_state.updateTpsWindow(now_ns, t.stream_start_ns, t.chars, t.tps_win_ns, t.tps_win_chars, tps_live, tps_last, tps_sample_ns);
     if (r.stream_started) t.stream_start_ns = now_ns;

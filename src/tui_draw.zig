@@ -554,7 +554,12 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
         notif_y += 4;
     }
 
-    // ── transient notifications (33.9): top-right stack, absolutely positioned ──
+    // ── transient notifications (33.9): bottom-anchored stack ──
+    // Painted over the last history rows just above the workspace (the
+    // gap-row convention), newest at the bottom — never over the banner or
+    // sticky header at the top. While a permission modal is up or the
+    // autocomplete popup reserves rows, the stack is PAUSED (frames do not
+    // burn): a toast that expires unseen behind a dialog helped nobody.
     {
         var i: usize = 0;
         while (i < self.notification_len) {
@@ -567,10 +572,25 @@ pub fn typeErasedDrawFn(ud: *anyopaque, ctx: vxfw.DrawContext) std.mem.Allocator
                 self.notification_len -= 1;
                 continue;
             }
-            self.notifications[i].frames -= 1;
-            const used = tui.drawNotificationToast(&p, width, height, self.notifications[i].slice(), self.notifications[i].tone, notif_y);
-            if (used > 0) notif_y +|= used + 1;
             i += 1;
+        }
+        if (!self.permActive() and ac_rows == 0 and self.notification_len > 0) {
+            var heights: [tui.max_notifications]u16 = undefined;
+            var total: u16 = 0;
+            var hn: usize = 0;
+            for (self.notifications[0..self.notification_len]) |*nf| {
+                nf.frames -= 1;
+                const h = tui.notificationToastHeight(&p, width, nf.slice());
+                heights[hn] = h;
+                hn += 1;
+                if (h > 0) total +|= h + 1;
+            }
+            var y = workspace_top -| total;
+            for (self.notifications[0..self.notification_len], 0..) |nf, k| {
+                if (heights[k] == 0) continue;
+                _ = tui.drawNotificationToast(&p, width, height, nf.slice(), nf.tone, y);
+                y +|= heights[k] + 1;
+            }
         }
     }
 

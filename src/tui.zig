@@ -1061,6 +1061,10 @@ pub const Model = struct {
     /// re-injects the open plan/task list (the model forgets its own list
     /// over a long turn). Reset by execToolCalls on todo/task writes.
     iters_since_task_write: u8 = 0,
+    /// Elapsed-threshold footer tips shown this turn (30s side-question,
+    /// 30min context-clear). Reset by streamStart.
+    tip30_shown: bool = false,
+    tip30m_shown: bool = false,
     /// Per-turn output cap override (0 = provider/model default). Set by
     /// the truncation escalate; read when the request body is built.
     output_cap_override: u32 = 0,
@@ -7329,15 +7333,15 @@ pub const Model = struct {
         self.dirty = true;
     }
 
-    /// Pulls the selected prompt into the composer. Its turn context is kept
-    /// for the re-submit, so editing a queued `/pipeline` turn does not run it
-    /// as a plain one.
-    fn queueEditSelected(self: *Model) void {
-        const idx = self.queue_view_sel;
+    /// Pulls the queued prompt at `idx` into the composer, keeping its turn
+    /// context for the re-submit. False when there is nothing there or the
+    /// text does not fit (put back, never lost). Shared by the queue editor
+    /// and the ↑/Esc pop-to-edit gesture.
+    fn queueLoadAt(self: *Model, idx: usize) bool {
         self.lock();
         if (idx >= self.queue.items.len) {
             self.unlock();
-            return;
+            return false;
         }
         const turn = self.queue.orderedRemove(idx);
         self.unlock();
@@ -7347,7 +7351,7 @@ pub const Model = struct {
             // Too big for the editor: put it back rather than lose it.
             _ = self.enqueueTurn(turn);
             self.pushInfo("queue: the prompt is too long for the composer");
-            return;
+            return false;
         };
         self.queue_edit_ctx = .{
             .mode = turn.mode,
@@ -7355,8 +7359,21 @@ pub const Model = struct {
             .expand_cmdsubst = turn.expand_cmdsubst,
         };
         self.allocator.free(turn.text);
-        self.closeQueueView();
         self.pushNotification("Queued prompt loaded · Enter runs it with its original turn context");
+        return true;
+    }
+
+    /// Pop-to-edit gesture (↑ on an empty box at the bottom, Esc while
+    /// idle): recall the FRONT queued turn into the composer.
+    pub fn queuePopFrontToComposer(self: *Model) bool {
+        return self.queueLoadAt(0);
+    }
+
+    /// Pulls the selected prompt into the composer. Its turn context is kept
+    /// for the re-submit, so editing a queued `/pipeline` turn does not run it
+    /// as a plain one.
+    fn queueEditSelected(self: *Model) void {
+        if (self.queueLoadAt(self.queue_view_sel)) self.closeQueueView();
     }
 
     /// Keys while the queue panel is open. Modal: every key is consumed.
@@ -7734,6 +7751,8 @@ pub const Model = struct {
         self.stream_buf.clearRetainingCapacity();
         self.ttft_pending = true;
         self.ttft_ms = 0;
+        self.tip30_shown = false;
+        self.tip30m_shown = false;
         self.dirty = true;
     }
 
@@ -8041,6 +8060,58 @@ pub const Model = struct {
         return @intCast(@divTrunc(now - tr.started_ns, std.time.ns_per_ms));
     }
 
+    /// Inline preview for a bash result: first stdout lines (≤3) plus the
+    /// first stderr lines (≤2, prefixed), each clipped to one visual row.
+    /// Null when the result carries no output section to preview.
+    fn bashPreviewText(result: []const u8, gpa: std.mem.Allocator) ?[]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        var section: enum { none, stdout, stderr } = .none;
+        var shown_out: usize = 0;
+        var shown_err: usize = 0;
+        var lines = std.mem.splitScalar(u8, result, '\n');
+        while (lines.next()) |raw_line| {
+            const line = std.mem.trimEnd(u8, raw_line, " \t\r");
+            if (std.mem.eql(u8, line, "--- stdout ---")) {
+                section = .stdout;
+                continue;
+            }
+            if (std.mem.eql(u8, line, "--- stderr ---")) {
+                section = .stderr;
+                continue;
+            }
+            if (line.len == 0) continue;
+            if (std.mem.startsWith(u8, line, "exit=")) continue;
+            const take: ?usize = switch (section) {
+                .stdout => if (shown_out < 3) blk: {
+                    shown_out += 1;
+                    break :blk shown_out;
+                } else null,
+                .stderr => if (shown_err < 2) blk: {
+                    shown_err += 1;
+                    break :blk shown_err;
+                } else null,
+                .none => null,
+            };
+            _ = take orelse continue;
+            var clipped: []const u8 = line;
+            if (clipped.len > 160) {
+                clipped = clipped[0..160];
+                while (clipped.len > 0 and !std.unicode.utf8ValidateSlice(clipped)) {
+                    clipped = clipped[0 .. clipped.len - 1];
+                }
+            }
+            if (out.items.len > 0) out.append(gpa, '\n') catch return null;
+            if (section == .stderr) out.appendSlice(gpa, "stderr: ") catch return null;
+            out.appendSlice(gpa, clipped) catch return null;
+        }
+        if (out.items.len == 0) {
+            out.deinit(gpa);
+            return null;
+        }
+        return out.toOwnedSlice(gpa) catch null;
+    }
+
     /// A tool result: "│  Read 1006 lines · 3ms · ^R". Stores the
     /// full result so Ctrl+R can expand it to the full transcript. When the
     /// full result equals the summary there is nothing to expand and no hint
@@ -8129,14 +8200,30 @@ pub const Model = struct {
         else
             std.mem.print(&line_buf, "*{s}* · {s}", .{ display_head, dur }) catch display_head;
 
+        // Bash preview: the folded result shows the first lines of output
+        // inline (stdout up to 3, stderr up to 2 prefixed) instead of
+        // hiding everything behind ^R. The full text stays one ^R away.
+        var preview_owned: ?[]u8 = null;
+        var folded: []const u8 = line;
+        if (can_expand and std.mem.eql(u8, tool, "bash")) {
+            if (bashPreviewText(result, self.allocator)) |prev| {
+                defer self.allocator.free(prev);
+                if (std.fmt.allocPrint(self.allocator, "{s}\n{s}", .{ line, prev })) |combined| {
+                    preview_owned = combined;
+                    folded = combined;
+                } else |_| {}
+            }
+        }
+        defer if (preview_owned) |p| self.allocator.free(p);
+
         // Three copies: the paragraph's (pending), the summary and the full
         // result (for Ctrl+R). All gpa-owned.
-        const copy = self.allocator.dupe(u8, line) catch return;
+        const copy = self.allocator.dupe(u8, folded) catch return;
         const full = self.allocator.dupe(u8, result) catch {
             self.allocator.free(copy);
             return;
         };
-        const sum = self.allocator.dupe(u8, line) catch {
+        const sum = self.allocator.dupe(u8, folded) catch {
             self.allocator.free(copy);
             self.allocator.free(full);
             return;
@@ -13104,23 +13191,10 @@ pub fn drawCopyToast(p: *Painter, width: u16, height: u16, text: []const u8) voi
     _ = p.putText(text_x, toast_y + 1, text, theme.ink);
 }
 
-/// 33.9: transient notification toast, absolutely positioned at (top-right, y).
-///
-/// The text is WRAPPED (up to three lines) instead of cut at a fixed column,
-/// and every toast is the same width: a message clipped mid-sentence ("That
-/// model was from another provider; /model picks one from") reads as a
-/// rendering bug, and a stack of differently-sized boxes reads as debris
-/// instead of a stack. Returns the rows consumed (0 = nothing was drawn).
-pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const u8, tone: Notification.Tone, y: u16) u16 {
-    if (width < 10 or height < 4) return 0;
-    const pad: u16 = 2;
-    const avail: u16 = width -| 2 * pad;
-    const toast_w: u16 = @min(avail, 66);
-    if (toast_w < 12) return 0;
-    const inner_w: u16 = toast_w - 6;
-
-    // Wrap by COLUMNS and graphemes, breaking at spaces when there is one.
-    var lines: [3][]const u8 = undefined;
+/// Wrap-to-lines shared by the toast painter and its height measure:
+/// by COLUMNS and graphemes, breaking at spaces when there is one.
+/// Returns the line count (≤3, the toast's cap).
+fn wrapToastLines(p: *Painter, text: []const u8, inner_w: u16, lines: *[3][]const u8) usize {
     var line_count: usize = 0;
     var rest = text;
     while (rest.len > 0 and line_count < lines.len) {
@@ -13146,11 +13220,54 @@ pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const
         rest = rest[take..];
         while (rest.len > 0 and rest[0] == ' ') rest = rest[1..];
     }
+    return line_count;
+}
+
+/// Rows a toast for `text` would consume (0 = nothing would be drawn).
+/// The bottom-anchored stack measures first, then paints.
+pub fn notificationToastHeight(p: *Painter, width: u16, text: []const u8) u16 {
+    if (width < 10) return 0;
+    const avail: u16 = width -| 4;
+    const toast_w: u16 = @min(avail, 66);
+    if (toast_w < 12) return 0;
+    var lines: [3][]const u8 = undefined;
+    const n = wrapToastLines(p, text, toast_w - 6, &lines);
+    if (n == 0) return 0;
+    return @intCast(n + 2);
+}
+
+/// 33.9: transient notification toast, absolutely positioned at (top-right, y).
+///
+/// The text is WRAPPED (up to three lines) instead of cut at a fixed column,
+/// and every toast is the same width: a message clipped mid-sentence ("That
+/// model was from another provider; /model picks one from") reads as a
+/// rendering bug, and a stack of differently-sized boxes reads as debris
+/// instead of a stack. Returns the rows consumed (0 = nothing was drawn).
+pub fn drawNotificationToast(p: *Painter, width: u16, height: u16, text: []const u8, tone: Notification.Tone, y: u16) u16 {
+    if (width < 10 or height < 4) return 0;
+    const pad: u16 = 2;
+    const avail: u16 = width -| 2 * pad;
+    const toast_w: u16 = @min(avail, 66);
+    if (toast_w < 12) return 0;
+    const inner_w: u16 = toast_w - 6;
+
+    var lines: [3][]const u8 = undefined;
+    const line_count = wrapToastLines(p, text, inner_w, &lines);
     if (line_count == 0) return 0;
+    const rest_nonempty = blk: {
+        // Ellipsis rule: more text remains past the third wrapped line.
+        // Recompute the remainder the same way the wrap consumed it.
+        var rest = text;
+        for (lines[0..line_count]) |ln| {
+            rest = rest[ln.len..];
+            while (rest.len > 0 and rest[0] == ' ') rest = rest[1..];
+        }
+        break :blk rest.len > 0;
+    };
     // There is more text than the three lines can hold: say so on the last one
     // instead of silently dropping it.
     var last_line_buf: [96]u8 = undefined;
-    if (rest.len > 0) {
+    if (rest_nonempty) {
         const last = lines[line_count - 1];
         const n = @min(last.len, last_line_buf.len - 3);
         @memcpy(last_line_buf[0..n], last[0..n]);
@@ -16334,6 +16451,31 @@ pub fn drawStateFooter(
             }
         }
     }
+    // Elapsed-threshold tips, once each per turn: at 30s the side-question
+    // shortcut (`/btw` keeps the turn running), at 30min the context-clear
+    // one. A pending plan step outranks the 30s tip (the next task is the
+    // more useful thing to say), so it is suppressed while one is open.
+    if (act.busy) {
+        const ms = self.busyMillis();
+        const tip: ?[]const u8 = if (ms > 30 * 60 * 1000 and !self.tip30m_shown)
+            "/compact frees context for the next stretch"
+        else if (ms > 30_000 and !self.tip30_shown and self.plan.openCount() == 0)
+            "/btw asks a side question; the turn keeps running"
+        else
+            null;
+        if (tip) |tp| {
+            if (ms > 30 * 60 * 1000) {
+                self.tip30m_shown = true;
+            } else {
+                self.tip30_shown = true;
+            }
+            var tbuf: [160]u8 = undefined;
+            detail = if (detail.len > 0)
+                std.mem.print(&tbuf, "{s} · {s}", .{ detail, tp }) catch detail
+            else
+                tp;
+        }
+    }
     // Background work gets its own suffix, appended LAST so it survives the
     // queue text: `bg #7 zig build test · 42s` answers "is something still
     // running, and what" without opening the dashboard.
@@ -16463,6 +16605,24 @@ pub fn drawStateFooter(
         // stack. This is the `&[_]u8{c}` family, and a right-aligned group is
         // exactly where a dead pointer shows up as a stray glyph.
         const owned = arena.dupe(u8, speed) catch "";
+        if (owned.len > 0 and rn + 1 < right.len) {
+            if (rn > 0) {
+                right[rn] = .{ .text = " · ", .style = theme.line };
+                rn += 1;
+            }
+            right[rn] = .{ .text = owned, .style = theme.tool };
+            rn += 1;
+        }
+    }
+    // Cumulative output estimate, only once the stream has run a while
+    // (the rate alone says nothing about how much has been produced).
+    // Placed right after the rate so tail-drop sheds it before the rate.
+    if (act.streaming and self.busyMillis() > 30_000 and agent.turn_output_chars > 0) {
+        var nb: [32]u8 = undefined;
+        var eb: [24]u8 = undefined;
+        const est = agent.turnOutputTokenEstimate();
+        const txt = std.mem.print(&nb, "~{s} tok", .{shortCount(&eb, est)}) catch "";
+        const owned = arena.dupe(u8, txt) catch "";
         if (owned.len > 0 and rn + 1 < right.len) {
             if (rn > 0) {
                 right[rn] = .{ .text = " · ", .style = theme.line };

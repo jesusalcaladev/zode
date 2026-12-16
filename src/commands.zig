@@ -25,6 +25,7 @@ const sessionindex = @import("lib/sessionindex.zig");
 const sessionpath = @import("lib/sessionpath.zig");
 const build_options = @import("build_options");
 const permrules = @import("lib/permrules.zig");
+const tools_registry = @import("tools/registry.zig");
 const hooks_mod = @import("lib/hooks.zig");
 const md = @import("lib/markdown.zig");
 const gitcmds = @import("lib/gitcmds.zig");
@@ -1783,7 +1784,95 @@ pub fn cmdDoctor(m: *tui.Model) void {
         session_mod.sessions_dir,
         agent.session_elided,
     }) catch return);
+
+    // Threshold checks with remedies, from runtime state only (no probes,
+    // no subprocesses — /doctor runs synchronously on submit): each line
+    // names the measured size and, when over budget, the fix.
+    m.pushInfo("  checks:");
+    {
+        const facts = m.factsCopy();
+        var fact_bytes: usize = 0;
+        for (facts.items[0..facts.len]) |f| fact_bytes += f.text_len + f.source_len;
+        if (fact_bytes > 40_000) {
+            m.pushInfoOwned(std.fmt.allocPrint(gpa, "  ! facts: {d} facts, {d} chars re-attached every turn — prune with /prune or drop stale facts", .{ facts.len, fact_bytes }) catch return);
+        } else {
+            m.pushInfoOwned(std.fmt.allocPrint(gpa, "  facts: {d} facts ({d} chars)", .{ facts.len, fact_bytes }) catch return);
+        }
+    }
+    {
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const a = arena_state.allocator();
+        const defs = if (m.io_ready) agent.ensureAgentDefs(a, m.io, m.environ) else &.{};
+        var desc_chars: usize = 0;
+        for (defs) |d| desc_chars += d.description.len + d.body.len;
+        const desc_tok = desc_chars / 4;
+        if (desc_tok > 15_000) {
+            m.pushInfoOwned(std.fmt.allocPrint(gpa, "  ! agents: {d} definitions, descriptions ~{d} tok — shorten them in .zode/agents/*.md", .{ defs.len, desc_tok }) catch return);
+        } else {
+            m.pushInfoOwned(std.fmt.allocPrint(gpa, "  agents: {d} definitions (~{d} tok of descriptions)", .{ defs.len, desc_tok }) catch return);
+        }
+    }
+    {
+        if (mcp_manager.isReady()) {
+            var arena_state = std.heap.ArenaAllocator.init(gpa);
+            defer arena_state.deinit();
+            const a = arena_state.allocator();
+            var err_text: mcp_manager.ErrText = .{};
+            const listing = mcp_manager.list(a, &err_text) catch "";
+            const tok = listing.len / 4;
+            if (tok > 25_000) {
+                m.pushInfoOwned(std.fmt.allocPrint(gpa, "  ! mcp: catalogue ~{d} tok — disconnect unused servers (/mcp)", .{tok}) catch return);
+            } else {
+                m.pushInfoOwned(std.fmt.allocPrint(gpa, "  mcp: ready, catalogue ~{d} tok", .{tok}) catch return);
+            }
+        } else {
+            m.pushInfo("  mcp: not connected");
+        }
+    }
+    {
+        var unreachable_count: usize = 0;
+        var first_unreachable: []const u8 = "";
+        for (agent.perm_rules.rules) |r| {
+            if (std.mem.eql(u8, r.tool, "*")) continue;
+            if (tools_registry.find(r.tool) == null) {
+                unreachable_count += 1;
+                if (first_unreachable.len == 0) first_unreachable = r.tool;
+            }
+        }
+        if (unreachable_count > 0) {
+            m.pushInfoOwned(std.fmt.allocPrint(gpa, "  ! rules: {d} unreachable permission rule(s) (first: {s}, no such tool) — fix ~/.config/zode/permissions.json", .{ unreachable_count, first_unreachable }) catch return);
+        } else {
+            m.pushInfoOwned(std.fmt.allocPrint(gpa, "  rules: {d} permission rule(s), all reachable", .{agent.perm_rules.rules.len}) catch return);
+        }
+    }
+    m.pushInfoOwned(std.fmt.allocPrint(gpa, "  grep:    {s}", .{grepTierName(m)}) catch return);
     m.pushInfoOwned("");
+}
+
+/// Which grep tier the chain will land on, by PATH lookup only (stat, never
+/// a subprocess: /doctor must not block, and grep.zig deliberately avoids
+/// probing at runtime for the same reason).
+fn grepTierName(m: *tui.Model) []const u8 {
+    if (!m.io_ready) return "unknown (no io)";
+    const path_env = (m.environ orelse return "internal fallback").get("PATH") orelse return "internal fallback";
+    const candidates = [_]struct { bin: []const u8, tier: []const u8 }{
+        .{ .bin = "rg", .tier = "ripgrep (rg)" },
+        .{ .bin = "git", .tier = "git grep" },
+        .{ .bin = "grep", .tier = "grep -rn" },
+    };
+    for (candidates) |cand| {
+        var dirs = std.mem.splitScalar(u8, path_env, ':');
+        while (dirs.next()) |dir| {
+            if (dir.len == 0) continue;
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, cand.bin }) catch continue;
+            if (std.Io.Dir.cwd().statFile(m.io, full, .{})) |_| {
+                return cand.tier;
+            } else |_| {}
+        }
+    }
+    return "internal fallback";
 }
 
 /// Phase 37: `/diag` — internal, millimetre-level runtime control. Reports
@@ -3545,6 +3634,12 @@ test "cmdDoctor runs without crashing and names itself" {
     try std.testing.expect(std.mem.indexOf(u8, text, "yolo") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "compact:") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "sessions") != null);
+    // The checks section: measured sizes with remedies, grep tier by PATH.
+    try std.testing.expect(std.mem.indexOf(u8, text, "checks:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "facts:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "agents:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "rules:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "grep:") != null);
 }
 
 test "/usage and /doctor are dispatched by submit, not just listed" {

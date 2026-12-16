@@ -570,6 +570,17 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
             // already consumed their own arrows above.
             if (!self.hasInput() and !self.permActive()) {
                 if (key.matches(vaxis.Key.up, .{})) {
+                    // Pop-to-edit: ↑ on an empty box at the bottom recalls
+                    // the front queued prompt instead of scrolling (there
+                    // is nowhere to scroll to at the bottom anyway).
+                    // Scrolled away, ↑ keeps scrolling history.
+                    if (self.follow_bottom and self.queuedCount() > 0) {
+                        if (self.queuePopFrontToComposer()) {
+                            ctx.redraw = true;
+                            try self.armTick(ctx);
+                            return;
+                        }
+                    }
                     self.scrollBy(1);
                     ctx.redraw = true;
                     try self.armTick(ctx);
@@ -627,6 +638,17 @@ pub fn typeErasedEventHandler(ud: *anyopaque, ctx: *vxfw.EventContext, event: vx
                     ctx.redraw = true;
                     try self.armTick(ctx);
                     return;
+                }
+                // Pop-to-edit, Esc spelling: idle + empty box + queued work
+                // recalls the front queued prompt instead of cancelling a
+                // turn that is not running. While a turn IS running Esc
+                // keeps its cancel meaning below — never steal it.
+                if (!self.isBusy() and self.ed.isEmpty() and !self.hasDraft() and self.queuedCount() > 0) {
+                    if (self.queuePopFrontToComposer()) {
+                        ctx.redraw = true;
+                        try self.armTick(ctx);
+                        return;
+                    }
                 }
                 const killed = agent.killForeground();
                 if (self.permActive()) self.answerPermission(.deny);
